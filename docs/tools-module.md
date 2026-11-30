@@ -1,6 +1,6 @@
 # KuroCat Tools 模块（macOS）
 
-Tools 是 KuroCat 的可扩展小工具模块。鼠标悬停到小猫上约 200ms 后，猫的左侧或右侧出现工具按钮栏；点击按钮打开对应工具。第一个内置类型是「快捷文件菜单」，灵感与部分实现来自 [SuperMenu](https://github.com/wu-starlight/SuperMenu)（MIT，见 `THIRD_PARTY_NOTICES.md`）。
+Tools 是 KuroCat 的可扩展小工具模块。鼠标悬停到小猫上约 200ms 后，猫的左侧或右侧出现工具按钮栏；点击按钮打开对应工具。内置类型包括「快捷文件菜单」（灵感与部分实现来自 [SuperMenu](https://github.com/wu-starlight/SuperMenu)，MIT）和「便签」（改编自 [Noty](https://github.com/aimen08/noty)，MIT；需要 macOS 15+），署名见 `THIRD_PARTY_NOTICES.md`。
 
 Windows / Linux 将按同一配置协议后续移植。
 
@@ -36,7 +36,7 @@ Windows / Linux 将按同一配置协议后续移植。
 |---|---|---|
 | `schemaVersion` | 是 | 目前只能为 `1`；更新格式会提示先升级 KuroCat。 |
 | `id` | 否 | 工具唯一标识。显式填写时只能包含字母、数字、`_`、`-`，最长 32 字符；不填则使用文件名（允许中文和空格）。快捷键绑定以 id 为键。 |
-| `type` | 是 | 工具类型，目前支持 `fileMenu`。 |
+| `type` | 是 | 工具类型：`fileMenu`，或 `stickyNotes`（仅 macOS 15+；旧系统会静默跳过该配置，不报错）。 |
 | `title` | 否 | 显示名称，1–40 字符，默认等于 id。 |
 | `icon` | 否 | 平台中立图标键，见下表；默认 `grid`。 |
 | `order` | 否 | rail 中的排序，默认 0。 |
@@ -67,6 +67,44 @@ Windows / Linux 将按同一配置协议后续移植。
 }
 ```
 
+### `stickyNotes` 配置（macOS 15+）
+
+| 字段 | 默认 | 说明 |
+|---|---|---|
+| `storageDir` | `~/Library/Application Support/KuroCat/notes` | 便签存储目录。支持 `~`，必须是绝对路径；不存在时自动创建。 |
+| `defaultColor` | `lemon` | 新建便签默认色卡：`lemon` / `peach` / `rose` / `lilac` / `sky` / `mint` / `sand` / `slate`（忽略大小写，未知值回退 `lemon`）。 |
+| `maxVisibleTabs` | `5` | 叠卡顶部同时展示的便签条数，钳制到 `3...8`。 |
+
+首次启动（包括从旧版本升级）且尚未存在 `stickyNotes` 配置时，KuroCat 会写入一次 `sticky-notes.json`（`order: 10`，紧跟 SuperMenu 下方），并用 `UserDefaults` 键 `KuroCat.DefaultStickyNotesSeeded` 保证只写一次；之后删除或隐藏该工具都不会自动复活。
+
+```json
+{
+  "schemaVersion": 1,
+  "id": "sticky-notes",
+  "type": "stickyNotes",
+  "title": "便签",
+  "icon": "noty",
+  "order": 10,
+  "enabled": true,
+  "config": {
+    "storageDir": "~/Library/Application Support/KuroCat/notes",
+    "defaultColor": "lemon",
+    "maxVisibleTabs": 5
+  }
+}
+```
+
+数据保存在 `<storageDir>/notes.json`（`version: 1`，人类可读）。写入为 250ms 防抖 + 原子写；文件损坏时会自动备份为 `notes.corrupt-<时间戳>.json` 并以空库启动。单条正文软上限 64 KB，最多 200 张便签。
+
+#### 便签交互（方案 A）
+
+- **平时零存在感**：不显示屏边药丸或常驻浮标。点击工具栏便签按钮在按钮旁弹出叠卡面板；按全局快捷键 `⌃⌥N` 在光标旁弹出。再次触发、点击外部或按 `Esc` 收起，并把焦点归还给打开前的 App。
+- **叠卡**：顶部彩色瓦片最多显示 `maxVisibleTabs` 张便签，超出折叠为 `+N` 抽屉；悬停瓦片显示预览卡。
+- **实时 Markdown**：非光标行隐藏 `#`、`**`、`` ` `` 等语法符，光标移入后显形；支持标题、粗体、斜体、删除线、行内代码、引用、列表与安全链接（`http` / `https` / `mailto`）。
+- **待办**：输入 `- [ ] ` / `- [x] ` 自动转为 `☐` / `☑`；点击复选框切换，完成后淡化并加删除线；`Return` 自动续行，空条目退出列表。
+- **单卡临时钉住**：点 `📌` 时叠卡收起，该便签原地撕成独立 `.floating` 浮窗，可拖动、可缩放（最小 280 × 220），最多 8 张。**仅本次运行有效**：重启 KuroCat 后钉住状态全部清零（`notes.json` 只记忆上次位置/尺寸，不记忆是否钉住）。
+- **环境联动**：进入 OBS 捕获、全屏自动隐藏、屏幕休眠或停用工具时收起叠卡并隐藏钉住浮窗；恢复后本次运行仍钉住的便签重新显示。全屏/OBS 下 `⌃⌥N` 仍可唤出叠卡。
+
 ## 图标键
 
 | 键 | macOS SF Symbol |
@@ -84,6 +122,8 @@ Windows / Linux 将按同一配置协议后续移植。
 | `download` | `arrow.down.circle` |
 | `home` | `house` |
 | `supermenu` | 内置模板图标 `MenuBarIconTemplate.pdf` |
+| `noty` | 内置模板图标 `NotyIconTemplate.pdf`（找不到时回退 SF Symbol `note.text`） |
+| `note` | `note.text` |
 
 未知键回退到 `grid`。
 
@@ -98,11 +138,11 @@ Windows / Linux 将按同一配置协议后续移植。
 
 ## 工具按钮
 
-- 左键点击：直接弹出文件列表。
+- 左键点击：打开该工具（文件菜单直接弹出列表；便签在按钮旁弹出叠卡）。
 - 右键点击：弹出工具菜单
-  - 「打开配置文件夹」：在 Finder 中打开该工具配置的 `root` 目录。
-  - 「设置…」：打开「设置 → SuperMenu」页。
-  - 「隐藏」：立即隐藏（禁用）这个工具按钮；可在「设置 → SuperMenu → 启用」重新开启。
+  - 「打开配置文件夹 / 打开便签文件夹」：在 Finder 中打开该工具的数据目录（文件菜单为 `root`，便签为 `storageDir`）。
+  - 「设置…」：打开「设置 → 工具」页，并自动选中被点击的工具。
+  - 「隐藏」：立即隐藏（禁用）这个工具按钮；可在「设置 → 工具 → 启用」重新开启。隐藏便签时会同时收起叠卡并取消全部钉住。
 
 ## 文件菜单操作
 
@@ -114,9 +154,11 @@ Windows / Linux 将按同一配置协议后续移植。
 - Finder 别名与符号链接会解析到目标；失效目标显示为「(失效)」且不可点击。
 - 空目录显示「（空文件夹）」；没有权限的目录显示「无法读取」，并提供「打开系统设置…」。
 
-## SuperMenu 设置页
+## 设置 → 工具
 
-「设置 → SuperMenu」按工具实例配置：
+第 4 页标题为「工具 / Tools / Инструменты」，顶部下拉框列出全部已加载工具（`fileMenu` + macOS 15+ 的 `stickyNotes`），右键工具按钮的「设置…」会直接选中对应工具。
+
+选中文件菜单时：
 
 - **启用**：关闭后隐藏该工具按钮并注销其快捷键，等同于右键「隐藏」。
 - **显示隐藏文件 / 排序**：覆盖该工具 JSON 里的 `showHidden`、`sort`。
@@ -125,10 +167,17 @@ Windows / Linux 将按同一配置协议后续移植。
 - **显示菜单（全局快捷键）**：录制、清除、恢复默认 `⌃⌥M`。
 - **复制完整路径 / 在终端中打开**：录制鼠标修饰键，默认 ⌘ 和 ⌥。
 
+选中便签时：
+
+- **启用**：关闭后隐藏按钮并收起叠卡、取消全部钉住。
+- **默认便签颜色**：8 种 Noty 纸感色卡，覆盖该工具 JSON 里的 `defaultColor`。
+- **打开便签文件夹 / 取消全部钉住**。
+- **显示便签（全局快捷键）**：录制、清除、恢复默认 `⌃⌥N`。
+
 ## 全局快捷键
 
-- 每个工具实例最多一个快捷键；在「设置 → SuperMenu」录制。
-- 首个 `fileMenu` 实例在用户从未配置过快捷键时默认绑定 `⌃⌥M`。清除后不会自动恢复。
+- 每个工具实例最多一个快捷键；在「设置 → 工具」录制。
+- 首个 `fileMenu` 实例在用户从未配置过快捷键时默认绑定 `⌃⌥M`；首个 `stickyNotes` 实例默认绑定 `⌃⌥N`（已被其他工具占用时留空）。清除后不会自动恢复。
 - 组合键至少需要两个修饰键（⌘/⌥/⌃/⇧），且至少包含 ⌘/⌥/⌃。`⌘C`、`⌥M` 等单修饰键组合会被拒绝；系统保留组合（`⌘⇧Q`、`⌃⌘Q`、`⌘⌥Esc`、`⌘⇧3/4/5`、`⌃⌘Space`）也会被拒绝。
 - 绑定保存在 UserDefaults（`KuroCat.ToolHotkeys`），不会写回工具 JSON；删除配置文件后绑定保留，同名 id 再次出现时恢复。
 - 按下快捷键时 KuroCat 会短暂激活（菜单栏应用，不显示 Dock 或主窗口）再在鼠标位置弹出菜单，关闭后把焦点还给原来的 App。
@@ -142,4 +191,4 @@ Windows / Linux 将按同一配置协议后续移植。
 - 任一 OBS 捕获模式、全屏自动隐藏、隐藏桌宠、拖拽或编辑时，rail 不显示。
 - 首次访问桌面 / 文稿 / 下载 / iCloud / 网络卷等目录时，macOS 会请求「文件与文件夹」权限；拒绝后菜单显示「无法读取」，不会崩溃。
 - 不发起网络请求、不执行脚本、不申请提权。配置文件只读。
-- 目前仅 macOS；Windows / Linux 按同一 JSON 协议后续实现。
+- 文件菜单目前仅 macOS；便签仅 macOS 15+（主程序仍支持 macOS 11+，旧系统静默跳过 `stickyNotes` 配置）。Windows / Linux 按同一 JSON 协议与 `notes.json` 格式后续实现。

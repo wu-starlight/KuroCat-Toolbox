@@ -3,7 +3,7 @@
 > **所有 AI Agent 与开发者在修改代码、回退提交或发版前，必须先完整阅读本文档！**  
 > 每次完成功能改动、Bug 修复或版本发布后，必须同步更新本文档对应条目。
 
-最后更新：2026-11-29（当前最新线上版本：`v1.6.2`）
+最后更新：2026-11-30（当前最新线上版本：`v1.6.2`）
 
 ---
 
@@ -69,7 +69,7 @@
 | **P2** | ✅ **已纳入 v1.6.2** | **始终保持狩猎姿态**：设置开启后保持捕猎圆眼和低伏姿势，暂停自动睡眠和摇鼠眩晕。 | macOS / Windows / Linux | [#70](https://github.com/chanke17/KuroCat/pull/70) |
 | **P2** | ✅ **已纳入 v1.6.2** | **按键气泡随系统键盘布局**：气泡显示当前布局的基础字符，猫爪和键盘动画仍依据实体键位。 | macOS / Windows / Linux | [#71](https://github.com/chanke17/KuroCat/pull/71) |
 | **P2** | 🟢 已建机制 | **官网桌宠与工坊 `renderer.js` / `spec.js` 保持单源同步**：通过 `scripts/sync-web-renderer.sh` 与 `scripts/sync-web-spec.sh` 由 `check-rig.sh` 自动卡点。 | 官网 / 工坊 | CI 已强制校验 |
-| **P2** | 🟡 macOS 已实现，待移植 | **Tools 工具模块（悬停工具栏 + 文件菜单 + 全局快捷键）**：macOS 新增可扩展工具框架；Windows / Linux 需按同一 JSON 协议补齐 rail、文件菜单和快捷键。 | macOS / Windows / Linux | 首版仅 macOS，见 [docs/tools-module.md](tools-module.md) |
+| **P2** | 🟡 macOS 已实现，待移植 | **Tools 工具模块（悬停工具栏 + 文件菜单 + 便签 + 全局快捷键）**：macOS 新增可扩展工具框架与内置「便签」（macOS 15+）；Windows / Linux 需按同一 JSON 协议补齐 rail、文件菜单和快捷键，并按 `notes.json` 格式移植便签。 | macOS / Windows / Linux | 便签改编自 [Noty](https://github.com/aimen08/noty)（MIT），见 [docs/tools-module.md](tools-module.md) |
 
 ---
 
@@ -84,7 +84,7 @@
 
 #### 快捷文件菜单（适配 SuperMenu，MIT）
 - 左键点击工具按钮直接弹出文件列表；右键弹出「打开配置文件夹 / 设置… / 隐藏」菜单，隐藏后可在设置里重新启用。
-- 设置第 4 页改为「SuperMenu」：启用、显示隐藏文件、图标大小、排序、终端、全局快捷键、复制路径/终端修饰键。
+- 设置第 4 页改为「工具 / Tools / Инструменты」：下拉切换文件菜单与便签；选中文件菜单时提供启用、显示隐藏文件、图标大小、排序、终端、全局快捷键、复制路径/终端修饰键。
 - 工具菜单打开期间小猫窗口临时降到菜单下方，子菜单不再被猫挡住。
 - 悬停小猫 200ms 后在屏幕内侧显示工具按钮；文件夹懒加载子菜单，`.app` 作为叶子项。
 - 支持 ⌘ 复制路径、⌥ 在终端打开、Finder 别名/符号链接解析、失效项提示、大目录上限与图标异步加载。
@@ -95,6 +95,14 @@
 - 每个工具实例可绑定一个全局快捷键，设置新增第 4 个「快捷键」页；首个文件菜单默认 `⌃⌥M`。
 - 组合键要求至少两个修饰键并拒绝系统保留组合；冲突时保留旧绑定并提示。
 - 快捷键通过 Carbon 注册，不新增辅助功能权限；按下时短暂激活菜单栏应用并在鼠标位置弹出，关闭后还给原 App。
+
+#### 便签（Sticky Notes，macOS 15+）
+- 新增内置工具类型 `stickyNotes`，核心编辑器、8 色纸感色卡、待办与叠卡外观改编自 [Noty](https://github.com/aimen08/noty)（MIT，见 `THIRD_PARTY_NOTICES.md`），去掉了屏边药丸、SQLite/AES-GCM、iCloud、内嵌图片与 Sparkle。
+- **平时零存在感**：点击工具栏便签按钮在按钮旁、按 `⌃⌥N` 在光标旁弹出叠卡；再次触发 / 点击外部 / `Esc` 收起并归还焦点。
+- 实时隐藏 Markdown 语法符、`☐`/`☑` 可点击待办、`- [ ] ` 自动转换、中文输入法安全、`⌘F` 页内查找。
+- **单卡临时钉住**：点 `📌` 时叠卡收起、便签原地撕成独立可拖动/缩放浮窗；仅本次运行有效，重启全部收回。OBS / 全屏 / 休眠 / 停用工具时隐藏，恢复后还原。
+- 存储改为原子写入的 `<storageDir>/notes.json`（250ms 防抖、损坏自动备份）；启动期零磁盘 IO，首次唤出才加载。老用户通过一次性标记生成默认 `sticky-notes.json`（`order: 10`），删除/隐藏后不复活。
+- 新增单色模板图标 `Resources/NotyIconTemplate.pdf`（图标键 `noty`）与 `note` → SF Symbol `note.text`；主程序构建目标仍为 macOS 11.0（arm64 + x86_64 Universal），便签全部 `@available(macOS 15.0, *)` 门控，旧系统静默跳过配置。
 
 ### `v1.6.2`（2026-11-29）
 
