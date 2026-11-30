@@ -1,6 +1,7 @@
 import Foundation
 import AppKit
 import Carbon
+import ImageIO
 
 var failures = 0
 func check(_ condition: Bool, _ message: String) {
@@ -3650,6 +3651,755 @@ do {
         "legacy overrides survive an image preference write"
     )
 }
+
+// MARK: - Image Processor Task 4: ImageCodecBridge & ImageJobCoordinator
+
+#if arch(arm64) && KURO_HAS_IMAGE_CORE
+
+func makeBitmapContext(width: Int, height: Int) -> CGContext {
+    let space = CGColorSpace(name: CGColorSpace.sRGB)!
+    return CGContext(
+        data: nil,
+        width: width,
+        height: height,
+        bitsPerComponent: 8,
+        bytesPerRow: width * 4,
+        space: space,
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            | CGBitmapInfo.byteOrder32Big.rawValue
+    )!
+}
+
+func makeCGImage(
+    width: Int,
+    height: Int,
+    pixel: (Int, Int) -> (UInt8, UInt8, UInt8, UInt8)
+) -> CGImage {
+    var bytes = [UInt8](repeating: 0, count: width * height * 4)
+    for y in 0..<height {
+        for x in 0..<width {
+            let (r, g, b, a) = pixel(x, y)
+            let offset = (y * width + x) * 4
+            bytes[offset] = r
+            bytes[offset + 1] = g
+            bytes[offset + 2] = b
+            bytes[offset + 3] = a
+        }
+    }
+    let provider = CGDataProvider(data: Data(bytes) as CFData)!
+    let space = CGColorSpace(name: CGColorSpace.sRGB)!
+    return CGImage(
+        width: width,
+        height: height,
+        bitsPerComponent: 8,
+        bitsPerPixel: 32,
+        bytesPerRow: width * 4,
+        space: space,
+        bitmapInfo: CGBitmapInfo(
+            rawValue: CGImageAlphaInfo.last.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        ),
+        provider: provider,
+        decode: nil,
+        shouldInterpolate: false,
+        intent: .defaultIntent
+    )!
+}
+
+func encodeSingleImage(
+    _ image: CGImage,
+    type: String,
+    properties: [CFString: Any]? = nil
+) -> Data {
+    let data = CFDataCreateMutable(nil, 0)!
+    let destination = CGImageDestinationCreateWithData(data, type as CFString, 1, nil)!
+    CGImageDestinationAddImage(destination, image, properties as CFDictionary?)
+    _ = CGImageDestinationFinalize(destination)
+    return data as Data
+}
+
+func encodeGIF(frames: [CGImage]) -> Data {
+    let data = CFDataCreateMutable(nil, 0)!
+    let destination = CGImageDestinationCreateWithData(
+        data,
+        "com.compuserve.gif" as CFString,
+        frames.count,
+        nil
+    )!
+    let frameProperties: [CFString: Any] = [
+        kCGImagePropertyGIFDictionary: [
+            kCGImagePropertyGIFDelayTime: 0.1,
+            kCGImagePropertyGIFUnclampedDelayTime: 0.1
+        ]
+    ]
+    for frame in frames {
+        CGImageDestinationAddImage(destination, frame, frameProperties as CFDictionary)
+    }
+    _ = CGImageDestinationFinalize(destination)
+    return data as Data
+}
+
+func rgbaBytes(of image: CGImage) -> [UInt8] {
+    let width = image.width
+    let height = image.height
+    let context = makeBitmapContext(width: width, height: height)
+    context.clear(CGRect(x: 0, y: 0, width: width, height: height))
+    context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+    let pointer = context.data!.assumingMemoryBound(to: UInt8.self)
+    return Array(UnsafeBufferPointer(start: pointer, count: width * height * 4))
+}
+
+func pixel(
+    _ bytes: [UInt8],
+    width: Int,
+    x: Int,
+    y: Int
+) -> (UInt8, UInt8, UInt8, UInt8) {
+    let offset = (y * width + x) * 4
+    guard x >= 0, y >= 0, offset >= 0, offset + 3 < bytes.count else {
+        return (0, 0, 0, 0)
+    }
+    return (bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3])
+}
+
+func pixel(
+    _ data: Data,
+    width: Int,
+    x: Int,
+    y: Int
+) -> (UInt8, UInt8, UInt8, UInt8) {
+    let offset = (y * width + x) * 4
+    guard x >= 0, y >= 0, offset >= 0, offset + 3 < data.count else {
+        return (0, 0, 0, 0)
+    }
+    return (
+        data[data.startIndex + offset],
+        data[data.startIndex + offset + 1],
+        data[data.startIndex + offset + 2],
+        data[data.startIndex + offset + 3]
+    )
+}
+
+func imageProperties(_ data: Data) -> [CFString: Any] {
+    guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+          let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+    else { return [:] }
+    return properties
+}
+
+// Review Focus #1: EXIF orientation 6 (90° CW) round-trip.
+do {
+    let stored = makeCGImage(width: 40, height: 20) { x, _ in
+        x < 20 ? (255, 0, 0, 255) : (0, 0, 255, 255)
+    }
+    let sourceProperties: [CFString: Any] = [
+        kCGImagePropertyOrientation: 6,
+        kCGImagePropertyExifDictionary: [
+            kCGImagePropertyExifUserComment: "secret-comment"
+        ],
+        kCGImagePropertyGPSDictionary: [
+            kCGImagePropertyGPSLatitude: 12.34,
+            kCGImagePropertyGPSLatitudeRef: "N"
+        ],
+        kCGImagePropertyTIFFDictionary: [
+            kCGImagePropertyTIFFMake: "TestCam",
+            kCGImagePropertyTIFFModel: "KuroCam 1"
+        ]
+    ]
+    let jpeg = encodeSingleImage(stored, type: "public.jpeg", properties: sourceProperties)
+    check(jpeg.count > 0, "synthetic orientation JPEG encodes")
+    let inputProperties = imageProperties(jpeg)
+    let inputTIFF = inputProperties[kCGImagePropertyTIFFDictionary] as? [CFString: Any]
+    check(
+        inputTIFF?[kCGImagePropertyTIFFMake] as? String == "TestCam",
+        "source JPEG really carries TIFF Make metadata"
+    )
+
+    let decoded = try ImageCodecBridge.decodeUprightRGBA(
+        from: .memory(jpeg, filename: "oriented.jpg")
+    )
+    check(decoded.width == 20 && decoded.height == 40, "EXIF orientation 6 decodes upright to 20x40")
+    check(decoded.isAnimated == false, "orientation JPEG is not animated")
+    check(decoded.hasAlpha == false, "orientation JPEG has no alpha")
+    check(decoded.rgba.count == 20 * 40 * 4, "decoded RGBA length matches the upright size")
+    check(decoded.originalBytes == jpeg.count, "decoded payload records the original byte count")
+    check(decoded.sourceFormatLabel == "JPEG", "decoded payload reports the source format")
+
+    let topRight = pixel(decoded.rgba, width: 20, x: 19, y: 0)
+    check(
+        topRight.0 > 200 && topRight.1 < 70 && topRight.2 < 70,
+        "stored top-left red lands top-right after rotation, got \(topRight)"
+    )
+    let bottomRight = pixel(decoded.rgba, width: 20, x: 19, y: 39)
+    check(
+        bottomRight.2 > 200 && bottomRight.0 < 70,
+        "stored top-right blue lands bottom-right after rotation, got \(bottomRight)"
+    )
+
+    var settings = ImageProcessSettings()
+    settings.format = .jpeg
+    settings.quality = 90
+    settings.matte = ImageMatteColor(r: 255, g: 255, b: 255)
+    let result = try ImageCodecBridge.process(decoded, settings: settings)
+    check(result.format == .jpeg, "processed orientation image reports JPEG")
+    check(result.width == 20 && result.height == 40, "processed orientation image keeps 20x40")
+    check(
+        result.previewImage.width == 20 && result.previewImage.height == 40,
+        "preview image is a real 20x40 decode"
+    )
+
+    let outputProperties = imageProperties(result.data)
+    check(
+        (outputProperties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue == 20,
+        "output JPEG pixel width is 20"
+    )
+    check(
+        (outputProperties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue == 40,
+        "output JPEG pixel height is 40"
+    )
+    let orientation = (outputProperties[kCGImagePropertyOrientation] as? NSNumber)?.intValue
+    check(orientation == nil || orientation == 1, "output JPEG has no EXIF rotation")
+    check(
+        outputProperties[kCGImagePropertyGPSDictionary] == nil,
+        "output JPEG strips the GPS dictionary"
+    )
+    let outputExif = outputProperties[kCGImagePropertyExifDictionary] as? [CFString: Any]
+    check(
+        outputExif?[kCGImagePropertyExifUserComment] == nil,
+        "output JPEG strips the EXIF comment"
+    )
+    let outputTIFF = outputProperties[kCGImagePropertyTIFFDictionary] as? [CFString: Any]
+    check(
+        outputTIFF?[kCGImagePropertyTIFFMake] == nil,
+        "output JPEG strips TIFF Make"
+    )
+} catch {
+    check(false, "EXIF orientation round-trip failed: \(error)")
+}
+
+// All eight EXIF orientations must normalize into upright pixels.
+do {
+    // Stored quadrants: top-left red, top-right green, bottom-left blue,
+    // bottom-right white. Each entry maps a source corner to display coords.
+    let quadrants = makeCGImage(width: 40, height: 20) { x, y in
+        if y < 10 {
+            return x < 20 ? (255, 0, 0, 255) : (0, 255, 0, 255)
+        }
+        return x < 20 ? (0, 0, 255, 255) : (255, 255, 255, 255)
+    }
+    let expected: [UInt32: [(String, Int, Int)]] = [
+        1: [("red", 0, 0), ("green", 39, 0), ("blue", 0, 19), ("white", 39, 19)],
+        2: [("red", 39, 0), ("green", 0, 0), ("blue", 39, 19), ("white", 0, 19)],
+        3: [("red", 39, 19), ("green", 0, 19), ("blue", 39, 0), ("white", 0, 0)],
+        4: [("red", 0, 19), ("green", 39, 19), ("blue", 0, 0), ("white", 39, 0)],
+        5: [("red", 0, 0), ("green", 0, 39), ("blue", 19, 0), ("white", 19, 39)],
+        6: [("red", 19, 0), ("green", 19, 39), ("blue", 0, 0), ("white", 0, 39)],
+        7: [("red", 19, 39), ("green", 19, 0), ("blue", 0, 39), ("white", 0, 0)],
+        8: [("red", 0, 39), ("green", 0, 0), ("blue", 19, 39), ("white", 19, 0)]
+    ]
+    func matches(_ pixel: (UInt8, UInt8, UInt8, UInt8), _ color: String) -> Bool {
+        switch color {
+        case "red": return pixel.0 > 180 && pixel.1 < 90 && pixel.2 < 90
+        case "green": return pixel.1 > 180 && pixel.0 < 90 && pixel.2 < 90
+        case "blue": return pixel.2 > 180 && pixel.0 < 90 && pixel.1 < 90
+        case "white": return pixel.0 > 180 && pixel.1 > 180 && pixel.2 > 180
+        default: return false
+        }
+    }
+    for orientation in UInt32(1)...UInt32(8) {
+        let data = encodeSingleImage(
+            quadrants,
+            type: "public.jpeg",
+            properties: [kCGImagePropertyOrientation: orientation]
+        )
+        do {
+            let decoded = try ImageCodecBridge.decodeUprightRGBA(
+                from: .memory(data, filename: "orientation-\(orientation).jpg")
+            )
+            let swapped = orientation >= 5
+            check(
+                decoded.width == (swapped ? 20 : 40)
+                    && decoded.height == (swapped ? 40 : 20),
+                "orientation \(orientation) upright dimensions"
+            )
+            for (color, x, y) in expected[orientation]! {
+                let value = pixel(decoded.rgba, width: decoded.width, x: x, y: y)
+                check(
+                    matches(value, color),
+                    "orientation \(orientation) places \(color) at (\(x),\(y)), got \(value)"
+                )
+            }
+        } catch {
+            check(false, "orientation \(orientation) decode failed: \(error)")
+        }
+    }
+}
+
+// Dimension math mirrors the Rust engine, with a pure-Swift fallback.
+do {
+    var pixels = ImageProcessSettings()
+    pixels.resizeMode = .pixels
+    pixels.targetWidth = 40
+    pixels.targetHeight = 40
+    pixels.lockAspect = true
+    pixels.noUpscale = true
+    check(
+        ImageCodecBridge.computeOutputDimensions(
+            srcWidth: 40,
+            srcHeight: 80,
+            settings: pixels
+        ) == (20, 40),
+        "pixels mode fits a portrait inside the 40x40 box"
+    )
+    check(
+        ImageCodecBridge.computeOutputDimensions(
+            srcWidth: 80,
+            srcHeight: 40,
+            settings: pixels
+        ) == (40, 20),
+        "pixels mode fits a landscape inside the 40x40 box"
+    )
+    check(
+        ImageCodecBridge.computeOutputDimensions(
+            srcWidth: 20,
+            srcHeight: 16,
+            settings: pixels
+        ) == (20, 16),
+        "noUpscale keeps a smaller image untouched"
+    )
+
+    var percent = ImageProcessSettings()
+    percent.resizeMode = .percent
+    percent.scalePercent = 50
+    check(
+        ImageCodecBridge.computeOutputDimensions(
+            srcWidth: 1001,
+            srcHeight: 500,
+            settings: percent
+        ) == (501, 250),
+        "percent mode rounds like the Rust engine"
+    )
+
+    var maxEdge = ImageProcessSettings()
+    maxEdge.resizeMode = .maxEdge
+    maxEdge.maxEdge = 100
+    maxEdge.noUpscale = true
+    check(
+        ImageCodecBridge.computeOutputDimensions(
+            srcWidth: 1001,
+            srcHeight: 500,
+            settings: maxEdge
+        ) == (100, 50),
+        "maxEdge mode scales the longest edge"
+    )
+
+    var none = ImageProcessSettings()
+    none.resizeMode = .none
+    check(
+        ImageCodecBridge.computeOutputDimensions(
+            srcWidth: 40,
+            srcHeight: 20,
+            settings: none
+        ) == (40, 20),
+        "none mode keeps the source size"
+    )
+}
+
+// Review Focus #2: Rust encode paths, white matte, PNG-8 alpha retention.
+do {
+    let source = makeCGImage(width: 64, height: 64) { x, y in
+        if x < 32 && y < 32 { return (255, 0, 0, 0) }
+        if x >= 32 && y >= 32 { return (0, 0, 255, 128) }
+        // High-entropy pixels so lossless RGBA cannot compress them away and
+        // the 32-color palette win is meaningful.
+        let hash = UInt32(truncatingIfNeeded: (x &* 374_761_393) ^ (y &* 668_265_263))
+        let mixed = (hash ^ (hash >> 13)) &* 1_274_126_177
+        return (
+            UInt8(mixed & 0xFF),
+            UInt8((mixed >> 8) & 0xFF),
+            UInt8((mixed >> 16) & 0xFF),
+            255
+        )
+    }
+    let png = encodeSingleImage(source, type: "public.png")
+    check(png.count > 0, "synthetic alpha PNG encodes")
+
+    let decoded = try ImageCodecBridge.decodeUprightRGBA(
+        from: .memory(png, filename: "alpha.png")
+    )
+    check(decoded.width == 64 && decoded.height == 64, "alpha PNG decodes 64x64")
+    check(decoded.hasAlpha, "alpha PNG reports alpha")
+    check(decoded.sourceFormatLabel == "PNG", "alpha PNG reports the source format")
+    check(
+        pixel(decoded.rgba, width: 64, x: 0, y: 0).3 == 0,
+        "decoded transparent corner keeps alpha 0"
+    )
+    check(
+        pixel(decoded.rgba, width: 64, x: 63, y: 63).3 == 128,
+        "decoded semi-transparent corner keeps alpha 128"
+    )
+
+    var jpegSettings = ImageProcessSettings()
+    jpegSettings.format = .jpeg
+    jpegSettings.quality = 80
+    jpegSettings.matte = ImageMatteColor(r: 255, g: 255, b: 255)
+    let jpegResult = try ImageCodecBridge.process(decoded, settings: jpegSettings)
+    check(jpegResult.format == .jpeg, "JPEG process reports JPEG")
+    check(
+        jpegResult.previewImage.width == 64 && jpegResult.previewImage.height == 64,
+        "JPEG preview is 64x64"
+    )
+    let jpegPixels = rgbaBytes(of: jpegResult.previewImage)
+    let matte = pixel(jpegPixels, width: 64, x: 0, y: 0)
+    check(
+        matte.0 >= 200 && matte.1 >= 200 && matte.2 >= 200,
+        "transparent pixels flatten onto the white matte, got \(matte)"
+    )
+
+    var losslessSettings = ImageProcessSettings()
+    losslessSettings.format = .png
+    losslessSettings.pngLevel = .fast
+    let lossless = try ImageCodecBridge.process(decoded, settings: losslessSettings)
+    check(lossless.format == .png, "lossless process reports PNG")
+    check(
+        lossless.previewImage.width == 64 && lossless.previewImage.height == 64,
+        "lossless PNG preview is 64x64"
+    )
+    let losslessProperties = imageProperties(lossless.data)
+    check(
+        (losslessProperties[kCGImagePropertyHasAlpha] as? NSNumber)?.boolValue == true,
+        "lossless PNG keeps alpha"
+    )
+
+    var paletteSettings = losslessSettings
+    paletteSettings.pngReducePalette = true
+    paletteSettings.pngMaxColors = 32
+    paletteSettings.pngDither = true
+    let palette = try ImageCodecBridge.process(decoded, settings: paletteSettings)
+    check(
+        palette.previewImage.width == 64 && palette.previewImage.height == 64,
+        "PNG-8 preview is 64x64"
+    )
+    check(
+        palette.data.count < lossless.data.count,
+        "PNG-8 (\(palette.data.count) B) is smaller than lossless (\(lossless.data.count) B)"
+    )
+    let paletteProperties = imageProperties(palette.data)
+    check(
+        (paletteProperties[kCGImagePropertyHasAlpha] as? NSNumber)?.boolValue == true,
+        "PNG-8 keeps an alpha channel"
+    )
+    let palettePixels = rgbaBytes(of: palette.previewImage)
+    check(
+        pixel(palettePixels, width: 64, x: 0, y: 0).3 == 0,
+        "PNG-8 keeps the fully transparent corner"
+    )
+    let semiTransparent = pixel(palettePixels, width: 64, x: 63, y: 63).3
+    check(
+        semiTransparent > 90 && semiTransparent < 170,
+        "PNG-8 keeps semi-transparent alpha, got \(semiTransparent)"
+    )
+} catch {
+    check(false, "PNG alpha / matte test failed: \(error)")
+}
+
+// Review Focus #3: unique naming and mixed-aspect batch export.
+do {
+    let directory = URL(fileURLWithPath: "/tmp/kurocat-image-output", isDirectory: true)
+    let resolve: (String, ImageOutputFormat, String, Set<String>) -> String = {
+        sourceName, format, suffix, existing in
+        ImageCodecBridge.resolveUniqueOutputURL(
+            directory: directory,
+            sourceName: sourceName,
+            format: format,
+            suffix: suffix,
+            fileExists: { existing.contains($0) }
+        ).lastPathComponent
+    }
+    check(resolve("a.png", .jpeg, "_compressed", []) == "a.jpg", "format change drops the suffix")
+    check(
+        resolve("a.png", .png, "_compressed", []) == "a_compressed.png",
+        "same format inserts the suffix"
+    )
+    check(
+        resolve("a.png", .png, "_compressed", ["a_compressed.png"]) == "a_compressed_1.png",
+        "collision numbering starts at 1"
+    )
+    check(
+        resolve(
+            "a.png",
+            .png,
+            "_compressed",
+            ["a_compressed.png", "a_compressed_1.png"]
+        ) == "a_compressed_2.png",
+        "collision numbering increments"
+    )
+    check(
+        resolve("a.jpg", .jpeg, "_compressed", []) == "a_compressed.jpg",
+        "jpg and jpeg are treated as the same extension"
+    )
+    check(
+        resolve("a.png", .jpeg, "", []) == "a.jpg",
+        "empty suffix still replaces a different extension"
+    )
+    check(resolve("a.png", .png, "", []) == "a.png", "empty suffix keeps the same name")
+    check(resolve("a.png", .png, "../x/y", []) == "a_xy.png", "suffix is sanitized")
+}
+
+do {
+    let sourceDirectory = makeTempDir("image-batch-source")
+    let outputDirectory = makeTempDir("image-batch-output")
+
+    func writePNG(width: Int, height: Int, name: String) throws -> URL {
+        let image = makeCGImage(width: width, height: height) { x, y in
+            (
+                UInt8((x * 5 + y * 11) % 256),
+                UInt8((x * 13 + y * 7) % 256),
+                UInt8((x * 3 + y * 17) % 256),
+                255
+            )
+        }
+        let url = sourceDirectory.appendingPathComponent(name)
+        try encodeSingleImage(image, type: "public.png").write(to: url)
+        return url
+    }
+
+    let portrait = try writePNG(width: 40, height: 80, name: "portrait.png")
+    let landscape = try writePNG(width: 80, height: 40, name: "landscape.png")
+    let tiny = try writePNG(width: 20, height: 16, name: "tiny.png")
+    let originals = try [portrait, landscape, tiny].map { try Data(contentsOf: $0) }
+
+    let coordinator = ImageJobCoordinator()
+    try coordinator.addSources([.file(portrait), .file(landscape), .file(tiny)])
+    check(coordinator.items.count == 3, "coordinator queues three items")
+    check(coordinator.selectedID == coordinator.items.first?.id, "first queued item is selected")
+
+    var settings = ImageProcessSettings()
+    settings.format = .png
+    settings.pngLevel = .fast
+    settings.resizeMode = .pixels
+    settings.targetWidth = 40
+    settings.targetHeight = 40
+    settings.lockAspect = true
+    settings.noUpscale = true
+    coordinator.settings = settings
+    check(
+        ImageJobCoordinator.maxBatchConcurrency == 2,
+        "batch export runs at most two jobs at once"
+    )
+
+    let semaphore = DispatchSemaphore(value: 0)
+    var summary: BatchExportSummary?
+    coordinator.exportBatch(toDirectory: outputDirectory, completion: {
+        summary = $0
+        semaphore.signal()
+    })
+    check(
+        semaphore.wait(timeout: .now() + 30) == .success,
+        "batch export completes within the timeout"
+    )
+    check(summary?.succeeded == 3, "batch export succeeds for all three images")
+    check(summary?.failed == 0, "batch export reports no failures")
+    check(summary?.outputURLs.count == 3, "batch export returns three output URLs")
+
+    let expected: [(String, Int, Int)] = [
+        ("portrait_compressed.png", 20, 40),
+        ("landscape_compressed.png", 40, 20),
+        ("tiny_compressed.png", 20, 16)
+    ]
+    for (name, width, height) in expected {
+        let url = outputDirectory.appendingPathComponent(name)
+        check(
+            FileManager.default.fileExists(atPath: url.path),
+            "batch output \(name) exists"
+        )
+        if let data = try? Data(contentsOf: url) {
+            let properties = imageProperties(data)
+            check(
+                (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue == width,
+                "\(name) width is \(width)"
+            )
+            check(
+                (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue == height,
+                "\(name) height is \(height)"
+            )
+        } else {
+            check(false, "batch output \(name) is readable")
+        }
+    }
+    let after = try [portrait, landscape, tiny].map { try Data(contentsOf: $0) }
+    check(after == originals, "batch export leaves original files untouched")
+} catch {
+    check(false, "batch export test failed: \(error)")
+}
+
+// Names reserved earlier in the same batch must not collide under concurrency.
+do {
+    let firstDirectory = makeTempDir("image-batch-a")
+    let secondDirectory = makeTempDir("image-batch-b")
+    let outputDirectory = makeTempDir("image-batch-collide")
+    let image = makeCGImage(width: 8, height: 8) { _, _ in (10, 20, 30, 255) }
+    let data = encodeSingleImage(image, type: "public.png")
+    let firstURL = firstDirectory.appendingPathComponent("same.png")
+    let secondURL = secondDirectory.appendingPathComponent("same.png")
+    try data.write(to: firstURL)
+    try data.write(to: secondURL)
+
+    let coordinator = ImageJobCoordinator()
+    try coordinator.addSources([.file(firstURL), .file(secondURL)])
+    var settings = ImageProcessSettings()
+    settings.format = .png
+    settings.pngLevel = .fast
+    coordinator.settings = settings
+
+    let semaphore = DispatchSemaphore(value: 0)
+    var summary: BatchExportSummary?
+    coordinator.exportBatch(toDirectory: outputDirectory, completion: {
+        summary = $0
+        semaphore.signal()
+    })
+    check(
+        semaphore.wait(timeout: .now() + 30) == .success,
+        "colliding batch export completes"
+    )
+    check(summary?.succeeded == 2, "colliding batch exports both files")
+    check(
+        FileManager.default.fileExists(
+            atPath: outputDirectory.appendingPathComponent("same_compressed.png").path
+        ),
+        "first colliding name is reserved"
+    )
+    check(
+        FileManager.default.fileExists(
+            atPath: outputDirectory.appendingPathComponent("same_compressed_1.png").path
+        ),
+        "second colliding name is numbered"
+    )
+} catch {
+    check(false, "colliding batch test failed: \(error)")
+}
+
+// Review Focus #5: animated detection, header bomb guard, stale generations.
+do {
+    let frameA = makeCGImage(width: 8, height: 6) { _, _ in (255, 0, 0, 255) }
+    let frameB = makeCGImage(width: 8, height: 6) { _, _ in (0, 0, 255, 255) }
+    let gif = encodeGIF(frames: [frameA, frameB])
+    check(gif.count > 0, "synthetic animated GIF encodes")
+    if let source = CGImageSourceCreateWithData(gif as CFData, nil) {
+        check(CGImageSourceGetCount(source) == 2, "synthetic GIF has two frames")
+    } else {
+        check(false, "synthetic GIF opens")
+    }
+
+    let metadata = try ImageCodecBridge.inspectMetadata(
+        from: .memory(gif, filename: "anim.gif")
+    )
+    check(metadata.isAnimated, "animated GIF metadata reports isAnimated")
+    check(
+        metadata.pixelWidth == 8 && metadata.pixelHeight == 6,
+        "animated GIF metadata reports the frame size"
+    )
+    check(metadata.thumbnail != nil, "animated GIF metadata includes a thumbnail")
+    check(metadata.sourceFormatLabel == "GIF", "animated GIF metadata reports the format")
+    check(metadata.fileBytes == gif.count, "animated GIF metadata records the file size")
+
+    let decoded = try ImageCodecBridge.decodeUprightRGBA(
+        from: .memory(gif, filename: "anim.gif")
+    )
+    check(decoded.isAnimated, "animated GIF decode reports isAnimated")
+    check(decoded.width == 8 && decoded.height == 6, "animated GIF decodes frame 0 cleanly")
+    check(decoded.rgba.count == 8 * 6 * 4, "animated GIF frame 0 has RGBA pixels")
+} catch {
+    check(false, "animated GIF test failed: \(error)")
+}
+
+do {
+    do {
+        try ImageCodecBridge.validateInput(width: 20000, height: 10, fileBytes: 1024)
+        check(false, "20000 px width is rejected before pixel allocation")
+    } catch {}
+    do {
+        try ImageCodecBridge.validateInput(width: 100, height: 100, fileBytes: 101 * 1024 * 1024)
+        check(false, "101 MB input is rejected before pixel allocation")
+    } catch {}
+    do {
+        try ImageCodecBridge.validateInput(width: 16384, height: 16384, fileBytes: 1024)
+        check(false, "100 MP pixel bomb is rejected")
+    } catch {}
+    do {
+        try ImageCodecBridge.validateInput(
+            width: 16384,
+            height: 6103,
+            fileBytes: 100 * 1024 * 1024
+        )
+    } catch {
+        check(false, "inputs inside every limit are accepted: \(error)")
+    }
+}
+
+do {
+    let coordinator = ImageJobCoordinator()
+    check(
+        ImageJobCoordinator.previewDebounceInterval == 0.15,
+        "preview debounce interval is 150 ms"
+    )
+    let first = coordinator.nextPreviewGeneration()
+    let second = coordinator.nextPreviewGeneration()
+    check(second == first + 1, "preview generation is monotonic")
+    check(
+        coordinator.shouldApplyPreview(generation: first) == false,
+        "a stale preview generation is discarded"
+    )
+    check(
+        coordinator.shouldApplyPreview(generation: second),
+        "the latest preview generation is applied"
+    )
+    coordinator.clearAll()
+    check(
+        coordinator.shouldApplyPreview(generation: second) == false,
+        "clearAll invalidates pending preview generations"
+    )
+}
+
+// Only the selected item's full RGBA buffer is ever cached.
+do {
+    let directory = makeTempDir("image-active-cache")
+    let imageA = makeCGImage(width: 40, height: 80) { _, _ in (1, 2, 3, 255) }
+    let imageB = makeCGImage(width: 80, height: 40) { _, _ in (4, 5, 6, 255) }
+    let urlA = directory.appendingPathComponent("a.png")
+    let urlB = directory.appendingPathComponent("b.png")
+    try encodeSingleImage(imageA, type: "public.png").write(to: urlA)
+    try encodeSingleImage(imageB, type: "public.png").write(to: urlB)
+
+    let coordinator = ImageJobCoordinator()
+    try coordinator.addSources([.file(urlA), .file(urlB)])
+    check(coordinator.items[0].displayName == "a.png", "queue item keeps the display name")
+    check(coordinator.items[0].metadata.thumbnail != nil, "queue item keeps a thumbnail")
+    check(
+        coordinator.items[0].metadata.pixelWidth == 40
+            && coordinator.items[0].metadata.pixelHeight == 80,
+        "queue item keeps metadata"
+    )
+
+    let firstID = coordinator.items[0].id
+    let secondID = coordinator.items[1].id
+    _ = try coordinator.decodedPayload(for: firstID)
+    check(
+        coordinator.activeDecodedByteCount == 40 * 80 * 4,
+        "active cache holds the first decoded item"
+    )
+    _ = try coordinator.decodedPayload(for: secondID)
+    check(
+        coordinator.activeDecodedByteCount == 80 * 40 * 4,
+        "active cache replaces the previous item instead of accumulating"
+    )
+    coordinator.clearAll()
+    check(coordinator.activeDecodedByteCount == 0, "clearAll releases the active RGBA buffer")
+    check(coordinator.items.isEmpty, "clearAll empties the queue")
+} catch {
+    check(false, "active cache test failed: \(error)")
+}
+
+#endif
 
 if failures > 0 {
     print("\(failures) failure(s)")
