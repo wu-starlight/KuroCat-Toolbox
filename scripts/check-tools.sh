@@ -6,7 +6,7 @@ trap 'rm -rf "$TMP"' EXIT
 
 swiftc -swift-version 5 -O -module-cache-path "$TMP/cache" \
   -framework AppKit -framework Carbon -framework SwiftUI -framework Combine -framework Vision \
-  -framework CoreImage -framework CoreGraphics \
+  -framework CoreImage -framework CoreGraphics -framework ImageIO \
   "$ROOT/Sources/Tools/ToolModel.swift" "$ROOT/Sources/Tools/FileMenuTool.swift" \
   "$ROOT/Sources/Tools/HotKeyManager.swift" "$ROOT/Sources/Tools/StickyNotesCore.swift" \
   "$ROOT/Sources/Tools/StickyNotesImages.swift" \

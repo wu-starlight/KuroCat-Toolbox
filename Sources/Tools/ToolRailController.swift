@@ -25,7 +25,11 @@ private final class ToolRailPanel: NSPanel {
 private final class ToolRailButton: NSButton {
     let toolID: String
     var onRightClick: (() -> Void)?
+    var onDragActiveChanged: ((Bool) -> Void)?
+    var onFilesDropped: (([URL]) -> Void)?
     private var hoverArea: NSTrackingArea?
+    private var acceptsFileDrops = false
+    private var isDragActive = false
 
     init(toolID: String, tooltip: String, image: NSImage?) {
         self.toolID = toolID
@@ -46,6 +50,78 @@ private final class ToolRailButton: NSButton {
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    /// Registers the button as a Finder file-drop destination when the tool
+    /// accepts dropped files.
+    func configureFileDrops(accepts: Bool) {
+        guard accepts != acceptsFileDrops else { return }
+        acceptsFileDrops = accepts
+        if accepts {
+            registerForDraggedTypes([.fileURL])
+        } else {
+            unregisterDraggedTypes()
+        }
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard acceptsFileDrops, hasFileURLs(sender) else { return [] }
+        setDragActive(true)
+        return .copy
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard acceptsFileDrops, isDragActive, hasFileURLs(sender) else { return [] }
+        return .copy
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        setDragActive(false)
+    }
+
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        acceptsFileDrops && hasFileURLs(sender)
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        let urls = droppedFileURLs(sender)
+        setDragActive(false)
+        guard acceptsFileDrops, !urls.isEmpty else { return false }
+        onFilesDropped?(urls)
+        return true
+    }
+
+    private func hasFileURLs(_ sender: NSDraggingInfo) -> Bool {
+        sender.draggingPasteboard.canReadObject(
+            forClasses: [NSURL.self],
+            options: [.urlReadingFileURLsOnly: true]
+        )
+    }
+
+    private func droppedFileURLs(_ sender: NSDraggingInfo) -> [URL] {
+        let objects = sender.draggingPasteboard.readObjects(
+            forClasses: [NSURL.self],
+            options: [.urlReadingFileURLsOnly: true]
+        ) ?? []
+        return objects.compactMap { ($0 as? NSURL) as URL? }.filter(\.isFileURL)
+    }
+
+    private func setDragActive(_ active: Bool) {
+        guard isDragActive != active else { return }
+        isDragActive = active
+        layer?.borderWidth = active ? 2 : 0
+        layer?.borderColor = active ? NSColor.controlAccentColor.cgColor : nil
+        if active {
+            layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.16).cgColor
+        } else if !isMouseInside {
+            layer?.backgroundColor = NSColor.clear.cgColor
+        }
+        onDragActiveChanged?(active)
+    }
+
+    private var isMouseInside: Bool {
+        guard let window else { return false }
+        return bounds.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil))
     }
 
     override func updateTrackingAreas() {
@@ -96,6 +172,7 @@ final class ToolRailController {
     private var builtRevision = -1
     private var stateMachine = ToolRailStateMachine()
     private var lastFrame: CGRect = .zero
+    private var isDragHovering = false
 
     var isEnabled = true {
         didSet {
@@ -126,6 +203,7 @@ final class ToolRailController {
 
     func hideNow() {
         stateMachine.reset()
+        isDragHovering = false
         panel.ignoresMouseEvents = true
         if panel.isVisible {
             panel.alphaValue = 0
@@ -203,7 +281,9 @@ final class ToolRailController {
         }
 
         let insideCat = catFrame.insetBy(dx: -8, dy: -8).contains(cursor)
-        let onRail = panel.isVisible && panel.frame.contains(cursor)
+        // A file hovering a drop-accepting button counts as being on the rail so
+        // the rail cannot auto-hide out from under the drop.
+        let onRail = isDragHovering || (panel.isVisible && panel.frame.contains(cursor))
 
         let shouldShow = stateMachine.update(
             pointerInside: insideCat,
@@ -233,6 +313,19 @@ final class ToolRailController {
             button.onRightClick = { [weak self, weak button] in
                 guard let self, let button else { return }
                 self.showContextMenu(for: button)
+            }
+            if tool.acceptsFileDrops {
+                button.configureFileDrops(accepts: true)
+                button.onDragActiveChanged = { [weak self] active in
+                    self?.isDragHovering = active
+                }
+                button.onFilesDropped = { [weak self, weak button] urls in
+                    guard let self, let button,
+                          let droppedTool = self.registry.tools.first(where: {
+                              $0.id == button.toolID
+                          }) else { return }
+                    droppedTool.handleDroppedFiles(urls, from: .view(button))
+                }
             }
             panel.contentView?.addSubview(button)
             return button
@@ -366,6 +459,9 @@ final class ToolRailController {
         if #available(macOS 14.0, *),
            let clipboardTool = registry.tools.first(where: { $0.id == id }) as? ClipboardTool {
             clipboardTool.flushAndClose()
+        }
+        if let tool = registry.tools.first(where: { $0.id == id }) {
+            tool.closeOwnedWindows()
         }
         ToolPreferences.shared.setHidden(true, for: id)
         reloadTools()

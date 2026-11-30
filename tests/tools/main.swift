@@ -3359,6 +3359,298 @@ do {
           "drag clamps to the activated screen")
 }
 
+// MARK: - Image Processor Task 3: options, seeding, silent skip, preferences
+
+func imageProcessorConfig(_ configJSON: String = "{}") throws -> ToolConfig {
+    try parse(
+        #"{"schemaVersion":1,"id":"image-processor","type":"imageProcessor","icon":"image","config":\#(configJSON)}"#,
+        filename: "image-processor.json",
+        base: optionsBase
+    )
+}
+
+// The baseline codecs are always offered; HEIC / AVIF follow runtime support.
+do {
+    let formats = ImageOutputFormat.availableFormats()
+    check(formats.contains(.jpeg), "available formats include jpeg")
+    check(formats.contains(.png), "available formats include png")
+    check(formats.contains(.tiff), "available formats include tiff")
+    check(formats.contains(.bmp), "available formats include bmp")
+    check(formats.contains(.gif), "available formats include gif")
+    check(Set(formats).count == formats.count, "available formats contain no duplicates")
+}
+
+// Defaults, case-insensitive formats, quality clamping, suffix sanitizing.
+do {
+    let defaults = try ImageProcessorOptions.parse(try imageProcessorConfig())
+    check(defaults.defaultFormat == .jpeg, "image options default format is jpeg")
+    check(defaults.defaultQuality == 80, "image options default quality is 80")
+    check(defaults.outputSuffix == "_compressed", "image options default suffix is _compressed")
+} catch {
+    check(false, "image options defaults failed: \(error)")
+}
+
+do {
+    let upper = try ImageProcessorOptions.parse(
+        try imageProcessorConfig(#"{"defaultFormat":"PNG"}"#)
+    )
+    check(upper.defaultFormat == .png, "image format is case-insensitive")
+
+    if ImageOutputFormat.availableFormats().contains(.avif) {
+        let avif = try ImageProcessorOptions.parse(
+            try imageProcessorConfig(#"{"defaultFormat":"AVIF"}"#)
+        )
+        check(avif.defaultFormat == .avif, "available avif format is kept")
+    } else {
+        let avif = try ImageProcessorOptions.parse(
+            try imageProcessorConfig(#"{"defaultFormat":"avif"}"#)
+        )
+        check(avif.defaultFormat == .jpeg, "unavailable avif format falls back to jpeg")
+    }
+
+    let invalid = try ImageProcessorOptions.parse(
+        try imageProcessorConfig(#"{"defaultFormat":"webp"}"#)
+    )
+    check(invalid.defaultFormat == .jpeg, "unknown image format falls back to jpeg")
+} catch {
+    check(false, "image format parsing failed: \(error)")
+}
+
+do {
+    let low = try ImageProcessorOptions.parse(
+        try imageProcessorConfig(#"{"defaultQuality":0}"#)
+    )
+    check(low.defaultQuality == 1, "image quality clamps up to 1")
+
+    let high = try ImageProcessorOptions.parse(
+        try imageProcessorConfig(#"{"defaultQuality":999}"#)
+    )
+    check(high.defaultQuality == 100, "image quality clamps down to 100")
+
+    let plain = try ImageProcessorOptions.parse(
+        try imageProcessorConfig(#"{"defaultQuality":55}"#)
+    )
+    check(plain.defaultQuality == 55, "image quality is kept in range")
+} catch {
+    check(false, "image quality parsing failed: \(error)")
+}
+
+do {
+    let traversal = try ImageProcessorOptions.parse(
+        try imageProcessorConfig(#"{"outputSuffix":"../a/b"}"#)
+    )
+    check(traversal.outputSuffix == "ab", "image suffix strips dot-dot and separators")
+
+    let long = try ImageProcessorOptions.parse(
+        try imageProcessorConfig(#"{"outputSuffix":"\#(String(repeating: "x", count: 40))"}"#)
+    )
+    check(long.outputSuffix.count == 32, "image suffix clamps to 32 characters")
+
+    let empty = try ImageProcessorOptions.parse(
+        try imageProcessorConfig(#"{"outputSuffix":""}"#)
+    )
+    check(empty.outputSuffix == "", "empty image suffix is allowed")
+
+    let backslash = try ImageProcessorOptions.parse(
+        try imageProcessorConfig(#"{"outputSuffix":"a\\b"}"#)
+    )
+    check(backslash.outputSuffix == "ab", "image suffix strips backslashes")
+} catch {
+    check(false, "image suffix parsing failed: \(error)")
+}
+
+// One-time seeding, including next to an existing quick-access.json.
+do {
+    let (seedDefaults, seedSuite) = freshDefaults("image-processor-seed")
+    defer { seedDefaults.removePersistentDomain(forName: seedSuite) }
+    let toolsDir = makeTempDir("image-processor-tools")
+    let quick = """
+    {"schemaVersion":1,"id":"quick-access","type":"fileMenu","title":"Quick","config":{"root":"~"}}
+    """
+    try quick.write(
+        to: toolsDir.appendingPathComponent("quick-access.json"),
+        atomically: true,
+        encoding: .utf8
+    )
+
+    ToolConfigLoader.ensureDefaultImageProcessorIfNeeded(
+        toolsDirectory: toolsDir,
+        defaults: seedDefaults
+    )
+
+    let imageURL = toolsDir.appendingPathComponent("image-processor.json")
+    check(
+        FileManager.default.fileExists(atPath: imageURL.path),
+        "default image-processor.json is created beside quick-access.json"
+    )
+    do {
+        let config = try ToolConfigLoader.parse(
+            data: Data(contentsOf: imageURL),
+            filename: "image-processor.json",
+            sourceURL: imageURL
+        )
+        check(config.type == "imageProcessor", "default image config type")
+        check(config.id == "image-processor", "default image config id")
+        check(config.iconKey == "image", "default image config icon")
+        check(config.order == 20, "default image config order")
+        check(config.enabled, "default image config is enabled")
+        check(config.options["defaultFormat"] as? String == "jpeg", "default image config format")
+        check(config.options["defaultQuality"] as? Int == 80, "default image config quality")
+        check(config.options["outputSuffix"] as? String == "_compressed", "default image config suffix")
+        check(
+            seedDefaults.bool(forKey: "KuroCat.Tools.SeededImageProcessorV1"),
+            "image seed flag is set"
+        )
+    } catch {
+        check(false, "default image config should parse: \(error)")
+    }
+
+    // Deleting the file must not resurrect it once the one-time flag is set.
+    try FileManager.default.removeItem(at: imageURL)
+    ToolConfigLoader.ensureDefaultImageProcessorIfNeeded(
+        toolsDirectory: toolsDir,
+        defaults: seedDefaults
+    )
+    check(
+        !FileManager.default.fileExists(atPath: imageURL.path),
+        "deleted image config is not recreated"
+    )
+} catch {
+    check(false, "image config seed setup failed: \(error)")
+}
+
+// An existing imageProcessor config of any filename suppresses the seed.
+do {
+    let (seedDefaults, seedSuite) = freshDefaults("image-processor-seed-existing")
+    defer { seedDefaults.removePersistentDomain(forName: seedSuite) }
+    let toolsDir = makeTempDir("image-processor-tools-existing")
+    let custom = """
+    {"schemaVersion":1,"id":"custom-image","type":"imageProcessor","title":"Custom","config":{}}
+    """
+    try custom.write(
+        to: toolsDir.appendingPathComponent("custom-image.json"),
+        atomically: true,
+        encoding: .utf8
+    )
+
+    ToolConfigLoader.ensureDefaultImageProcessorIfNeeded(
+        toolsDirectory: toolsDir,
+        defaults: seedDefaults
+    )
+    check(
+        !FileManager.default.fileExists(
+            atPath: toolsDir.appendingPathComponent("image-processor.json").path
+        ),
+        "existing imageProcessor config suppresses the default seed"
+    )
+    check(
+        seedDefaults.bool(forKey: "KuroCat.Tools.SeededImageProcessorV1"),
+        "existing imageProcessor config consumes the seed flag"
+    )
+} catch {
+    check(false, "image config seed-existing setup failed: \(error)")
+}
+
+// Unsupported imageProcessor configs are silently skipped on x86_64.
+do {
+    let dir = makeTempDir("ignore-image-type")
+    let text = """
+    {"schemaVersion":1,"id":"image-processor","type":"imageProcessor","title":"Images","icon":"image","order":20,"config":{}}
+    """
+    try text.write(
+        to: dir.appendingPathComponent("image-processor.json"),
+        atomically: true,
+        encoding: .utf8
+    )
+    let registry = ToolRegistry(directory: dir)
+    registry.ignoreUnsupportedType("imageProcessor")
+    registry.reload()
+    check(registry.tools.isEmpty, "ignored imageProcessor type produces no tools")
+    check(registry.issues.isEmpty, "ignored imageProcessor type produces no issues")
+} catch {
+    check(false, "ignored imageProcessor type setup failed: \(error)")
+}
+
+// ToolPreferences image overrides and the global pinned switch.
+do {
+    let (prefDefaults, prefSuite) = freshDefaults("image-processor-prefs")
+    defer { prefDefaults.removePersistentDomain(forName: prefSuite) }
+    let prefs = ToolPreferences(defaults: prefDefaults)
+
+    check(
+        prefs.imageDefaultFormat(for: "image-processor", fallback: .jpeg) == .jpeg,
+        "image default format falls back"
+    )
+    prefs.setImageDefaultFormat(.png, for: "image-processor")
+    check(
+        prefs.imageDefaultFormat(for: "image-processor", fallback: .jpeg) == .png,
+        "image default format persists"
+    )
+
+    check(
+        prefs.imageDefaultQuality(for: "image-processor", fallback: 80) == 80,
+        "image default quality falls back"
+    )
+    prefs.setImageDefaultQuality(150, for: "image-processor")
+    check(
+        prefs.imageDefaultQuality(for: "image-processor", fallback: 80) == 100,
+        "image default quality clamps down before persisting"
+    )
+    prefs.setImageDefaultQuality(0, for: "image-processor")
+    check(
+        prefs.imageDefaultQuality(for: "image-processor", fallback: 80) == 1,
+        "image default quality clamps up before persisting"
+    )
+
+    check(
+        prefs.imageOutputSuffix(for: "image-processor", fallback: "_compressed") == "_compressed",
+        "image output suffix falls back"
+    )
+    prefs.setImageOutputSuffix("../a/b", for: "image-processor")
+    check(
+        prefs.imageOutputSuffix(for: "image-processor", fallback: "_compressed") == "ab",
+        "image output suffix is sanitized when persisted"
+    )
+
+    check(prefs.imageWindowPinned, "image window is pinned by default")
+    prefs.setImageWindowPinned(false)
+    check(prefs.imageWindowPinned == false, "image window pinned override persists")
+
+    let reloaded = ToolPreferences(defaults: prefDefaults)
+    check(
+        reloaded.imageDefaultFormat(for: "image-processor", fallback: .jpeg) == .png,
+        "image default format survives reload"
+    )
+    check(
+        reloaded.imageDefaultQuality(for: "image-processor", fallback: 80) == 1,
+        "image default quality survives reload"
+    )
+    check(
+        reloaded.imageOutputSuffix(for: "image-processor", fallback: "_compressed") == "ab",
+        "image output suffix survives reload"
+    )
+    check(reloaded.imageWindowPinned == false, "image window pinned survives reload")
+}
+
+// Legacy override JSON without the new image keys still decodes.
+do {
+    let (prefDefaults, prefSuite) = freshDefaults("image-processor-legacy")
+    defer { prefDefaults.removePersistentDomain(forName: prefSuite) }
+    let legacy = Data(#"{"showHidden":{"a":true},"sort":{"a":"name"}}"#.utf8)
+    prefDefaults.set(legacy, forKey: "KuroCat.ToolOverrides")
+    let prefs = ToolPreferences(defaults: prefDefaults)
+    check(prefs.showHidden(for: "a", fallback: false), "legacy overrides survive image keys")
+    check(
+        prefs.imageDefaultFormat(for: "image-processor", fallback: .jpeg) == .jpeg,
+        "legacy overrides fall back for image format"
+    )
+    prefs.setImageDefaultFormat(.png, for: "image-processor")
+    check(
+        prefs.showHidden(for: "a", fallback: false),
+        "legacy overrides survive an image preference write"
+    )
+}
+
 if failures > 0 {
     print("\(failures) failure(s)")
     exit(1)
