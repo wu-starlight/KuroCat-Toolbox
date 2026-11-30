@@ -5,6 +5,7 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
 swiftc -swift-version 5 -O -module-cache-path "$TMP/cache" \
+  -framework AppKit -framework Carbon \
   "$ROOT/Sources/Tools/ToolModel.swift" "$ROOT/tests/tools/main.swift" \
   -o "$TMP/tools_test"
 "$TMP/tools_test"

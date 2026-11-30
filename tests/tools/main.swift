@@ -1,4 +1,6 @@
 import Foundation
+import AppKit
+import Carbon
 
 var failures = 0
 func check(_ condition: Bool, _ message: String) {
@@ -177,6 +179,197 @@ do {
     check(result.issues.count == 1, "oversize config records one issue")
 } catch {
     check(false, "size cap setup failed: \(error)")
+}
+
+// MARK: - Task 2: registry, options, file list, terminal
+
+final class FakeTool: KuroTool {
+    let id: String
+    let title: String
+    let iconKey = "grid"
+    let order: Int
+    let isEnabled: Bool
+
+    init(config: ToolConfig) {
+        id = config.id
+        title = config.title
+        order = config.order
+        isEnabled = config.enabled
+    }
+
+    func activate(from anchor: ToolAnchor) {}
+}
+
+enum FakeToolType: KuroToolType {
+    static let typeID = "fake"
+    static func make(config: ToolConfig) throws -> any KuroTool { FakeTool(config: config) }
+}
+
+// Registry: known types only, ordering, disabled filtering.
+do {
+    let dir = makeTempDir("registry")
+    let configs = [
+        ("01.json", #"{"schemaVersion":1,"id":"beta","type":"fake","title":"Beta","order":2,"config":{"root":"~"}}"#),
+        ("02.json", #"{"schemaVersion":1,"id":"alpha","type":"fake","title":"Alpha","order":1,"enabled":false,"config":{"root":"~"}}"#),
+        ("03.json", #"{"schemaVersion":1,"id":"unknown","type":"mystery","order":0,"config":{}}"#),
+        ("04.json", #"{"schemaVersion":1,"id":"gamma","type":"fake","title":"Gamma","order":1,"config":{"root":"~"}}"#)
+    ]
+    for (name, text) in configs {
+        try text.write(to: dir.appendingPathComponent(name), atomically: true, encoding: .utf8)
+    }
+    let registry = ToolRegistry(directory: dir)
+    registry.register(FakeToolType.self)
+    registry.reload()
+    check(registry.tools.map(\.id) == ["alpha", "gamma", "beta"], "registry sorts by order then title")
+    check(registry.activeTools.map(\.id) == ["gamma", "beta"], "activeTools excludes disabled")
+    check(registry.issues.count == 1, "unknown type records one issue")
+    check(registry.revision == 1, "registry revision increments")
+} catch {
+    check(false, "registry setup failed: \(error)")
+}
+
+// FileMenuOptions parse and clamping.
+let optionsBase = makeTempDir("options")
+do {
+    let config = try parse(#"{"schemaVersion":1,"type":"fileMenu","config":{"root":"~"}}"#, filename: "o.json", base: optionsBase)
+    let options = try FileMenuOptions.parse(config)
+    check(options.root.path == FileManager.default.homeDirectoryForCurrentUser.path, "root expands tilde")
+    check(options.showHidden == false, "showHidden defaults false")
+    check(options.sort == .foldersFirst, "sort defaults foldersFirst")
+    check(options.maxItems == 200, "maxItems defaults 200")
+} catch {
+    check(false, "options defaults failed: \(error)")
+}
+do {
+    let config = try parse(#"{"schemaVersion":1,"type":"fileMenu","config":{"root":"~","showHidden":true,"sort":"name","maxItems":5}}"#, filename: "o2.json", base: optionsBase)
+    let options = try FileMenuOptions.parse(config)
+    check(options.showHidden, "showHidden parsed")
+    check(options.sort == .name, "sort parsed")
+    check(options.maxItems == 20, "maxItems clamps up to 20")
+} catch {
+    check(false, "options values failed: \(error)")
+}
+do {
+    let config = try parse(#"{"schemaVersion":1,"type":"fileMenu","config":{"root":"~","maxItems":900}}"#, filename: "o3.json", base: optionsBase)
+    check(try FileMenuOptions.parse(config).maxItems == 500, "maxItems clamps down to 500")
+} catch {
+    check(false, "maxItems max clamp failed: \(error)")
+}
+func expectOptionsInvalid(_ json: String, _ label: String) {
+    do {
+        let config = try parse(json, filename: "bad.json", base: optionsBase)
+        _ = try FileMenuOptions.parse(config)
+        check(false, "\(label): expected invalid root")
+    } catch {
+        // expected
+    }
+}
+expectOptionsInvalid(#"{"schemaVersion":1,"type":"fileMenu","config":{}}"#, "missing root")
+let plainFile = optionsBase.appendingPathComponent("plain.txt")
+try? "x".write(to: plainFile, atomically: true, encoding: .utf8)
+expectOptionsInvalid(
+    #"{"schemaVersion":1,"type":"fileMenu","config":{"root":"\#(plainFile.path)"}}"#,
+    "root points at a file"
+)
+expectOptionsInvalid(
+    #"{"schemaVersion":1,"type":"fileMenu","config":{"root":"\#(optionsBase.path)/missing"}}"#,
+    "root does not exist"
+)
+
+// File listing helpers.
+do {
+    let dir = makeTempDir("listing")
+    try "note".write(to: dir.appendingPathComponent("note.txt"), atomically: true, encoding: .utf8)
+    try "hidden".write(to: dir.appendingPathComponent(".hidden"), atomically: true, encoding: .utf8)
+    try FileManager.default.createDirectory(at: dir.appendingPathComponent("folder"), withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: dir.appendingPathComponent("Fake.app"), withIntermediateDirectories: true)
+    try FileManager.default.createSymbolicLink(
+        atPath: dir.appendingPathComponent("linkdir").path,
+        withDestinationPath: "folder"
+    )
+    try FileManager.default.createSymbolicLink(
+        atPath: dir.appendingPathComponent("brokenlink").path,
+        withDestinationPath: "does-not-exist"
+    )
+
+    let listing = ToolFileList.listing(in: dir, showHidden: false, maxItems: 10)
+    check(listing.unreadable == false, "listing readable")
+    check(listing.entries.contains(where: { $0.url.lastPathComponent == ".hidden" }) == false, "hidden file skipped")
+    check(listing.entries.first(where: { $0.url.lastPathComponent == "Fake.app" })?.kind == .file, ".app bundle is a leaf file")
+    check(listing.entries.first(where: { $0.url.lastPathComponent == "folder" })?.kind == .folder, "directory is folder")
+    check(listing.entries.first(where: { $0.url.lastPathComponent == "linkdir" })?.kind == .folder, "symlinked directory is folder")
+    check(listing.entries.first(where: { $0.url.lastPathComponent == "brokenlink" })?.kind == .broken, "broken symlink is broken")
+
+    let capped = ToolFileList.listing(in: dir, showHidden: false, maxItems: 2)
+    check(capped.entries.count == 2, "listing truncates to maxItems")
+    check(capped.overflow > 0, "listing reports overflow")
+
+    let sortedEntries = ToolFileList.listing(in: dir, showHidden: false, maxItems: 10).entries
+    check(ToolFileList.sorted(sortedEntries, mode: .foldersFirst).first?.kind == .folder, "foldersFirst starts with folder")
+    check(ToolFileList.sorted(sortedEntries, mode: .foldersLast).last?.kind == .folder, "foldersLast ends with folder")
+    let names = ToolFileList.sorted(sortedEntries, mode: .name).map(\.title)
+    check(names == names.sorted { $0.localizedStandardCompare($1) == .orderedAscending }, "name sort is ascending")
+
+    let unreadableDir = makeTempDir("unreadable")
+    try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: unreadableDir.path)
+    let unreadable = ToolFileList.listing(in: unreadableDir, showHidden: false, maxItems: 10)
+    try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: unreadableDir.path)
+    check(unreadable.unreadable, "unreadable directory reports unreadable")
+} catch {
+    check(false, "file listing setup failed: \(error)")
+}
+
+// Modifier mapping.
+check(FileMenuModifiers.action(for: UInt32(cmdKey)) == .copyPath, "command maps to copy path")
+check(FileMenuModifiers.action(for: UInt32(optionKey)) == .terminal, "option maps to terminal")
+check(FileMenuModifiers.action(for: 0) == .open, "no modifier maps to open")
+check(FileMenuModifiers.action(for: UInt32(cmdKey | optionKey)) == .open, "combined modifier maps to open")
+
+// Terminal resolution.
+let fakeCustom = "/Applications/FakeTerminal.app"
+do {
+    let empty = TerminalResolution.applicationURL(
+        for: TerminalSettings(app: .custom, customPath: ""),
+        fileExists: { _ in true },
+        bundleURL: { _ in nil }
+    )
+    check(empty == nil, "empty custom terminal path is nil")
+
+    let custom = TerminalResolution.applicationURL(
+        for: TerminalSettings(app: .custom, customPath: fakeCustom),
+        fileExists: { $0 == fakeCustom },
+        bundleURL: { _ in nil }
+    )
+    check(custom?.path == fakeCustom, "custom terminal resolves when it exists")
+
+    let missingCustom = TerminalResolution.applicationURL(
+        for: TerminalSettings(app: .custom, customPath: fakeCustom),
+        fileExists: { _ in false },
+        bundleURL: { _ in nil }
+    )
+    check(missingCustom == nil, "missing custom terminal is nil")
+
+    let missingITerm = TerminalResolution.applicationURL(
+        for: TerminalSettings(app: .iTerm, customPath: nil),
+        fileExists: { _ in true },
+        bundleURL: { _ in nil }
+    )
+    check(missingITerm == nil, "missing iTerm is nil")
+
+    let iTerm = URL(fileURLWithPath: "/Applications/iTerm.app")
+    let resolvedITerm = TerminalResolution.applicationURL(
+        for: TerminalSettings(app: .iTerm, customPath: nil),
+        fileExists: { _ in true },
+        bundleURL: { id in id == "com.googlecode.iterm2" ? iTerm : nil }
+    )
+    check(resolvedITerm == iTerm, "iTerm bundle resolves")
+
+    let terminal = TerminalResolution.applicationURL(
+        for: TerminalSettings(app: .terminal, customPath: nil),
+        fileExists: { _ in false },
+        bundleURL: { _ in nil }
+    )
+    check(terminal?.path == "/System/Applications/Utilities/Terminal.app", "system terminal path")
 }
 
 if failures > 0 {

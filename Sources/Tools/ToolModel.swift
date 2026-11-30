@@ -1,5 +1,7 @@
 import Foundation
 import CoreFoundation
+import AppKit
+import Carbon
 
 // MARK: - Tool configuration
 
@@ -254,5 +256,310 @@ enum ToolIconKey {
 
     static func sfSymbol(for key: String) -> String {
         symbols[key] ?? symbols[fallback]!
+    }
+}
+
+// MARK: - Tools
+
+enum ToolAnchor {
+    case view(NSView)
+    case screen(CGPoint)
+}
+
+protocol KuroTool: AnyObject {
+    var id: String { get }
+    var title: String { get }
+    var iconKey: String { get }
+    var order: Int { get }
+    var isEnabled: Bool { get }
+    func activate(from anchor: ToolAnchor)
+}
+
+protocol KuroToolType {
+    static var typeID: String { get }
+    static func make(config: ToolConfig) throws -> any KuroTool
+}
+
+final class ToolRegistry {
+    static let shared = ToolRegistry()
+
+    private(set) var tools: [any KuroTool] = []
+    private(set) var issues: [ToolLoadIssue] = []
+    private(set) var revision = 0
+    var onChange: (() -> Void)?
+
+    private let directory: URL
+    private var types: [String: any KuroToolType.Type] = [:]
+
+    init() {
+        directory = ToolConfigLoader.toolsDirectory()
+    }
+
+    init(directory: URL) {
+        self.directory = directory
+    }
+
+    var toolsDirectory: URL { directory }
+
+    var activeTools: [any KuroTool] {
+        tools.filter(\.isEnabled)
+    }
+
+    func register(_ type: any KuroToolType.Type) {
+        types[type.typeID] = type
+    }
+
+    func reload() {
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        let result = ToolConfigLoader.load(directory: directory)
+        var loaded: [any KuroTool] = []
+        var allIssues = result.issues
+
+        for config in result.configs {
+            guard let type = types[config.type] else {
+                allIssues.append(ToolLoadIssue(
+                    filename: config.sourceURL.lastPathComponent,
+                    message: "未知工具类型：\(config.type)"
+                ))
+                continue
+            }
+            do {
+                loaded.append(try type.make(config: config))
+            } catch {
+                allIssues.append(ToolLoadIssue(
+                    filename: config.sourceURL.lastPathComponent,
+                    message: "工具初始化失败：\(error.localizedDescription)"
+                ))
+            }
+        }
+
+        loaded.sort {
+            if $0.order != $1.order { return $0.order < $1.order }
+            let byTitle = $0.title.localizedStandardCompare($1.title)
+            if byTitle != .orderedSame { return byTitle == .orderedAscending }
+            return $0.id < $1.id
+        }
+
+        tools = loaded
+        issues = allIssues
+        revision += 1
+        onChange?()
+    }
+}
+
+// MARK: - File menu configuration
+
+enum ToolSortMode: String {
+    case foldersFirst
+    case foldersLast
+    case name
+}
+
+struct FileMenuOptions: Equatable {
+    let root: URL
+    let showHidden: Bool
+    let sort: ToolSortMode
+    let maxItems: Int
+
+    static func parse(_ config: ToolConfig) throws -> FileMenuOptions {
+        guard let rawRoot = config.options["root"] as? String, !rawRoot.isEmpty else {
+            throw ToolConfigError.invalid("缺少 config.root")
+        }
+        let expanded = (rawRoot as NSString).expandingTildeInPath
+        guard expanded.hasPrefix("/") else {
+            throw ToolConfigError.invalid("config.root 必须是绝对路径")
+        }
+        let root = URL(fileURLWithPath: expanded)
+            .standardizedFileURL
+            .resolvingSymlinksInPath()
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: root.path, isDirectory: &isDirectory),
+              isDirectory.boolValue else {
+            throw ToolConfigError.invalid("config.root 不是存在的目录：\(rawRoot)")
+        }
+
+        let showHidden = config.options["showHidden"] as? Bool ?? false
+        let sort = (config.options["sort"] as? String)
+            .flatMap(ToolSortMode.init(rawValue:)) ?? .foldersFirst
+        let rawMax = (config.options["maxItems"] as? NSNumber)?.intValue ?? 200
+        let maxItems = min(500, max(20, rawMax))
+
+        return FileMenuOptions(root: root, showHidden: showHidden, sort: sort, maxItems: maxItems)
+    }
+}
+
+// MARK: - Directory listing
+
+enum ToolFileKind: Equatable {
+    case folder
+    case file
+    case broken
+}
+
+struct ToolFileEntry: Equatable {
+    let url: URL
+    let resolvedURL: URL
+    let title: String
+    let kind: ToolFileKind
+}
+
+struct ToolDirectoryListing: Equatable {
+    let entries: [ToolFileEntry]
+    let overflow: Int
+    let unreadable: Bool
+}
+
+enum ToolFileList {
+    static let hiddenExtensions: Set<String> = ["app", "webloc", "txt"]
+
+    static func listing(in directory: URL, showHidden: Bool, maxItems: Int) -> ToolDirectoryListing {
+        var options: FileManager.DirectoryEnumerationOptions = []
+        if !showHidden { options.insert(.skipsHiddenFiles) }
+
+        guard let urls = try? FileManager.default.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: [
+                .isDirectoryKey, .isPackageKey, .isAliasFileKey,
+                .isSymbolicLinkKey, .isHiddenKey
+            ],
+            options: options
+        ) else {
+            return ToolDirectoryListing(entries: [], overflow: 0, unreadable: true)
+        }
+
+        var entries = urls
+            .filter { $0.lastPathComponent != ".DS_Store" }
+            .map(classify)
+        let overflow = max(0, entries.count - maxItems)
+        if overflow > 0 {
+            entries = Array(entries.prefix(maxItems))
+        }
+        return ToolDirectoryListing(entries: entries, overflow: overflow, unreadable: false)
+    }
+
+    static func sorted(_ entries: [ToolFileEntry], mode: ToolSortMode) -> [ToolFileEntry] {
+        func nameOrder(_ lhs: ToolFileEntry, _ rhs: ToolFileEntry) -> Bool {
+            lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending
+        }
+        switch mode {
+        case .name:
+            return entries.sorted(by: nameOrder)
+        case .foldersFirst:
+            return entries.sorted {
+                if ($0.kind == .folder) != ($1.kind == .folder) {
+                    return $0.kind == .folder
+                }
+                return nameOrder($0, $1)
+            }
+        case .foldersLast:
+            return entries.sorted {
+                if ($0.kind == .folder) != ($1.kind == .folder) {
+                    return $1.kind == .folder
+                }
+                return nameOrder($0, $1)
+            }
+        }
+    }
+
+    static func classify(_ url: URL) -> ToolFileEntry {
+        let values = try? url.resourceValues(forKeys: [
+            .isAliasFileKey, .isSymbolicLinkKey, .isDirectoryKey, .isPackageKey
+        ])
+        let isAlias = values?.isAliasFile ?? false
+        let isSymlink = values?.isSymbolicLink ?? false
+
+        var resolved = url
+        var isBroken = false
+        if isAlias {
+            do {
+                resolved = try URL(resolvingAliasFileAt: url, options: [.withoutUI])
+                    .resolvingSymlinksInPath()
+                isBroken = !FileManager.default.fileExists(atPath: resolved.path)
+            } catch {
+                isBroken = true
+            }
+        } else if isSymlink {
+            resolved = url.resolvingSymlinksInPath()
+            isBroken = !FileManager.default.fileExists(atPath: resolved.path)
+        } else {
+            isBroken = !FileManager.default.fileExists(atPath: url.path)
+        }
+
+        var kind: ToolFileKind = .file
+        if !isBroken,
+           let resolvedValues = try? resolved.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey]) {
+            let isDirectory = resolvedValues.isDirectory ?? false
+            let isPackage = resolvedValues.isPackage ?? false
+            let packageExtension = url.pathExtension.lowercased() == "app"
+            if isDirectory && !isPackage && !packageExtension {
+                kind = .folder
+            }
+        }
+
+        return ToolFileEntry(
+            url: url,
+            resolvedURL: resolved,
+            title: title(for: url),
+            kind: isBroken ? .broken : kind
+        )
+    }
+
+    static func title(for url: URL) -> String {
+        let ext = url.pathExtension.lowercased()
+        if hiddenExtensions.contains(ext) {
+            return url.deletingPathExtension().lastPathComponent
+        }
+        return url.lastPathComponent
+    }
+}
+
+// MARK: - Modifier clicks
+
+enum FileMenuClickAction: Equatable {
+    case open
+    case copyPath
+    case terminal
+}
+
+enum FileMenuModifiers {
+    static let copyPath = UInt32(cmdKey)
+    static let terminal = UInt32(optionKey)
+
+    static func action(for carbonModifiers: UInt32) -> FileMenuClickAction {
+        if carbonModifiers == copyPath { return .copyPath }
+        if carbonModifiers == terminal { return .terminal }
+        return .open
+    }
+}
+
+// MARK: - Terminal
+
+enum TerminalApp: Int {
+    case terminal = 0
+    case iTerm
+    case custom
+}
+
+struct TerminalSettings: Equatable {
+    var app: TerminalApp
+    var customPath: String?
+}
+
+enum TerminalResolution {
+    static func applicationURL(
+        for settings: TerminalSettings,
+        fileExists: (String) -> Bool,
+        bundleURL: (String) -> URL?
+    ) -> URL? {
+        switch settings.app {
+        case .terminal:
+            return URL(fileURLWithPath: "/System/Applications/Utilities/Terminal.app")
+        case .iTerm:
+            return bundleURL("com.googlecode.iterm2")
+        case .custom:
+            guard let path = settings.customPath, !path.isEmpty, fileExists(path) else { return nil }
+            return URL(fileURLWithPath: path)
+        }
     }
 }
