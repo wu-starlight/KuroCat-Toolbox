@@ -6,6 +6,7 @@ trap 'rm -rf "$TMP"' EXIT
 
 swiftc -swift-version 5 -O -module-cache-path "$TMP/cache" \
   -framework AppKit -framework Carbon -framework SwiftUI -framework Combine -framework Vision \
+  -framework CoreImage -framework CoreGraphics \
   "$ROOT/Sources/Tools/ToolModel.swift" "$ROOT/Sources/Tools/FileMenuTool.swift" \
   "$ROOT/Sources/Tools/HotKeyManager.swift" "$ROOT/Sources/Tools/StickyNotesCore.swift" \
   "$ROOT/Sources/Tools/StickyNotesImages.swift" \
@@ -15,6 +16,8 @@ swiftc -swift-version 5 -O -module-cache-path "$TMP/cache" \
   "$ROOT/Sources/Tools/ClipboardCore.swift" "$ROOT/Sources/Tools/ClipboardMonitor.swift" \
   "$ROOT/Sources/Tools/ClipboardState.swift" \
   "$ROOT/Sources/Tools/ClipboardUI.swift" "$ROOT/Sources/Tools/ClipboardTool.swift" \
-  "$ROOT/tests/tools/main.swift" \
+  "$ROOT/Sources/Tools/Screenshot/ScreenshotCore.swift" \
+  "$ROOT/Sources/Tools/Screenshot/CaptureSessionModel.swift" \
+  "$ROOT/Sources/Tools/Screenshot/AnnotationEngine.swift" "$ROOT/tests/tools/main.swift" \
   -o "$TMP/tools_test"
 "$TMP/tools_test"

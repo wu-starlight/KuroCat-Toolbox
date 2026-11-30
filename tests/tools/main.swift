@@ -3046,6 +3046,319 @@ if #available(macOS 14.0, *) {
     }
 }
 
+// MARK: - Screenshot tool (Task 1: gating, config, icon, hotkey, registry)
+
+// Screenshot macOS 14 gating.
+check(ScreenshotAvailability.isSupported(majorVersion: 14), "macOS 14 is supported")
+check(!ScreenshotAvailability.isSupported(majorVersion: 13), "macOS 13 is not supported")
+
+// ScreenshotOptions parsing & fallbacks.
+do {
+    let config = try parse("""
+    {"schemaVersion":1,"id":"screenshot","type":"screenshot","config":{
+      "saveDirectory":"~/Desktop","imageFormat":"jpeg","includeKuroCat":true}}
+    """, filename: "screenshot.json", base: base)
+    let options = try ScreenshotOptions.parse(config)
+    check(options.saveDirectory.path == ("~/Desktop" as NSString).expandingTildeInPath, "saveDirectory expands tilde")
+    check(options.imageFormat == .jpeg, "imageFormat parsed")
+    check(options.includeKuroCat, "includeKuroCat parsed")
+}
+do {
+    let config = try parse("""
+    {"schemaVersion":1,"id":"screenshot","type":"screenshot","config":{
+      "saveDirectory":"relative/path","imageFormat":"webp"}}
+    """, filename: "screenshot.json", base: base)
+    let options = try ScreenshotOptions.parse(config)
+    check(options.saveDirectory == ScreenshotOptions.defaultSaveDirectory, "relative saveDirectory falls back to Desktop")
+    check(options.imageFormat == .png, "invalid imageFormat falls back to png")
+    check(!options.includeKuroCat, "includeKuroCat defaults to false")
+}
+
+// One-time seeding, including next to an existing quick-access.json.
+do {
+    let tools = makeTempDir("screenshot-seed")
+    let defaults = UserDefaults(suiteName: "kurocat-screenshot-seed-\(UUID().uuidString)")!
+    try Data("{}".utf8).write(to: tools.appendingPathComponent("quick-access.json"))
+    ToolConfigLoader.ensureDefaultScreenshotConfigIfNeeded(toolsDirectory: tools, defaults: defaults, isSupported: true)
+    let seeded = tools.appendingPathComponent("screenshot.json")
+    check(FileManager.default.fileExists(atPath: seeded.path), "screenshot config is seeded next to quick-access")
+    let root = (try JSONSerialization.jsonObject(with: Data(contentsOf: seeded))) as? [String: Any]
+    check(root?["type"] as? String == "screenshot", "seeded type is screenshot")
+    check(root?["order"] as? Int == 1, "seeded order is 1")
+    try? FileManager.default.removeItem(at: seeded)
+    ToolConfigLoader.ensureDefaultScreenshotConfigIfNeeded(toolsDirectory: tools, defaults: defaults, isSupported: true)
+    check(!FileManager.default.fileExists(atPath: seeded.path), "deleted screenshot config is not re-seeded")
+
+    let legacy = makeTempDir("screenshot-seed-legacy")
+    let legacyDefaults = UserDefaults(suiteName: "kurocat-screenshot-legacy-\(UUID().uuidString)")!
+    ToolConfigLoader.ensureDefaultScreenshotConfigIfNeeded(toolsDirectory: legacy, defaults: legacyDefaults, isSupported: false)
+    check(!FileManager.default.fileExists(atPath: legacy.appendingPathComponent("screenshot.json").path),
+          "macOS 13 does not seed screenshot config")
+}
+
+check(ToolIconKey.known.contains("screenshot"), "screenshot icon key is known")
+check(ToolIconKey.sfSymbol(for: "screenshot") == "scissors", "screenshot maps to scissors")
+
+// Hotkey default + one-time seed.
+check(KeyComboValidator.defaultScreenshotCombo.display == "⌃⌥A", "screenshot default is ctrl-opt-A")
+do {
+    let defaults = UserDefaults(suiteName: "kurocat-screenshot-hotkey-\(UUID().uuidString)")!
+    let store = HotKeyStore(defaults: defaults)
+    store.seedDefaultScreenshotIfNeeded(firstScreenshotID: "screenshot")
+    check(store.binding(for: "screenshot")?.combo == KeyComboValidator.defaultScreenshotCombo, "screenshot hotkey seeded")
+    store.setBinding(nil, for: "screenshot")
+    store.seedDefaultScreenshotIfNeeded(firstScreenshotID: "screenshot")
+    check(store.binding(for: "screenshot") == nil, "cleared screenshot hotkey is not re-seeded")
+}
+
+// Screenshot preference overrides (isolated suite so UserDefaults.standard is never mutated).
+do {
+    let suite = UserDefaults(suiteName: "kurocat-screenshot-prefs-\(UUID().uuidString)")!
+    let prefs = ToolPreferences(defaults: suite)
+    prefs.setScreenshotImageFormat(.jpeg, for: "screenshot-test")
+    prefs.setScreenshotIncludeKuroCat(true, for: "screenshot-test")
+    check(prefs.screenshotImageFormat(for: "screenshot-test", fallback: .png) == .jpeg, "screenshot format override")
+    check(prefs.screenshotIncludeKuroCat(for: "screenshot-test", fallback: false), "includeKuroCat override")
+}
+
+// Unsupported type is silently ignored on macOS < 14 without producing a ToolLoadIssue.
+do {
+    let dir = makeTempDir("screenshot-ignore")
+    try Data("""
+    {"schemaVersion":1,"id":"screenshot","type":"screenshot","title":"截图","icon":"screenshot"}
+    """.utf8).write(to: dir.appendingPathComponent("screenshot.json"))
+    let registry = ToolRegistry(directory: dir)
+    registry.ignoreUnsupportedType("screenshot")
+    registry.reload()
+    check(registry.tools.isEmpty, "ignored screenshot type does not register")
+    check(registry.issues.isEmpty, "ignored screenshot type emits no ToolLoadIssue")
+}
+
+// MARK: - Task 2: coordinates, magnifier, toolbar layout, pin math
+
+// Quartz (top-left origin) -> AppKit (bottom-left origin).
+let mainScreen = CGRect(x: 0, y: 0, width: 1440, height: 900)
+check(CaptureCoordinates.appKitRect(fromQuartz: CGRect(x: 100, y: 50, width: 200, height: 100), mainScreenFrame: mainScreen)
+      == CGRect(x: 100, y: 750, width: 200, height: 100), "quartz rect flips Y")
+check(CaptureCoordinates.appKitPoint(fromQuartz: CGPoint(x: 0, y: 0), mainScreenFrame: mainScreen)
+      == CGPoint(x: 0, y: 900), "quartz origin is top-left in AppKit")
+check(CaptureCoordinates.screenIndex(containing: CGPoint(x: 1500, y: 100), screens: [mainScreen]) == nil,
+      "point outside screens has no index")
+
+// Magnifier pixel sampling and color text.
+check(MagnifierMath.pixelRect(center: CGPoint(x: 100, y: 100), scale: 2).size
+      == CGSize(width: 7.5, height: 7.5), "15 physical px is 7.5 points at 2x")
+check(MagnifierMath.hex(red: 43, green: 124, blue: 246) == "#2B7CF6", "hex format")
+check(MagnifierMath.rgbText(red: 43, green: 124, blue: 246) == "RGB(43, 124, 246)", "rgb format")
+let cursor = CGPoint(x: 1430, y: 10)
+let screen = CGRect(x: 0, y: 0, width: 1440, height: 900)
+let mag = MagnifierMath.panelFrame(cursor: cursor, screen: screen)
+check(screen.contains(mag), "magnifier panel never leaves the screen")
+
+// Toolbar placement: below, above, inside fallbacks.
+let screenRect = CGRect(x: 0, y: 0, width: 1440, height: 900)
+let middle = CGRect(x: 400, y: 400, width: 300, height: 200)
+let below = CaptureToolbarLayout.frames(selection: middle, screen: screenRect, secondaryVisible: true)
+check(below.placement == .below, "toolbar prefers below selection")
+check(below.main.maxY <= middle.minY, "below toolbar does not overlap selection")
+check(screenRect.contains(below.main) && screenRect.contains(below.secondary!), "below toolbar fits screen")
+let bottom = CGRect(x: 400, y: 4, width: 300, height: 200)
+check(CaptureToolbarLayout.frames(selection: bottom, screen: screenRect, secondaryVisible: true).placement == .above,
+      "toolbar flips above when no room below")
+let full = CGRect(x: 0, y: 0, width: 1440, height: 900)
+let inside = CaptureToolbarLayout.frames(selection: full, screen: screenRect, secondaryVisible: true)
+check(inside.placement == .inside, "toolbar docks inside a full-screen selection")
+check(screenRect.contains(inside.main) && screenRect.contains(inside.secondary!), "inside toolbar fits screen")
+let rightEdge = CGRect(x: 1300, y: 400, width: 140, height: 100)
+check(screenRect.contains(CaptureToolbarLayout.frames(selection: rightEdge, screen: screenRect, secondaryVisible: true).main),
+      "right-aligned toolbar is clamped into screen")
+
+// Pin math.
+check(PinWindowMath.clampScale(0.01) == 0.2 && PinWindowMath.clampScale(9) == 5.0, "scale clamps to 0.2...5")
+check(PinWindowMath.clampOpacity(0.01) == 0.2 && PinWindowMath.clampOpacity(2) == 1.0, "opacity clamps to 0.2...1")
+check(PinWindowMath.scaledSize(base: CGSize(width: 100, height: 50), scale: 1.2)
+      == CGSize(width: 120, height: 60), "scaled size keeps aspect")
+check(PinWindowMath.scaleStep(1.0, ticks: 2) > 1.0 && PinWindowMath.scaleStep(5.0, ticks: 1) == 5.0,
+      "scale step grows and clamps")
+
+// MARK: - Task 3: selection state machine and window snapping
+
+let screenA = CaptureScreenGeometry(
+    frame: CGRect(x: 0, y: 0, width: 1000, height: 800), scale: 2,
+    windows: [
+        CaptureWindowInfo(windowNumber: 1, ownerName: "Front", frame: CGRect(x: 100, y: 100, width: 400, height: 300)),
+        CaptureWindowInfo(windowNumber: 2, ownerName: "Back", frame: CGRect(x: 50, y: 50, width: 600, height: 500))
+    ])
+check(CaptureSessionModel.hitWindow(at: CGPoint(x: 200, y: 200), in: screenA)?.windowNumber == 1,
+      "window hit-test follows Z-order")
+check(CaptureSessionModel.hitWindow(at: CGPoint(x: 80, y: 80), in: screenA)?.windowNumber == 2,
+      "window hit-test falls through to back window")
+check(CaptureSessionModel.hitWindow(at: CGPoint(x: 900, y: 700), in: screenA) == nil,
+      "no window outside frames")
+check(CaptureSessionModel.normalize(CGRect(x: 10, y: 20, width: -5, height: -8))
+      == CGRect(x: 5, y: 12, width: 5, height: 8), "negative drag normalizes")
+check(CaptureSessionModel.clamped(CGRect(x: -50, y: -50, width: 200, height: 100), to: screenA.frame)
+      == CGRect(x: 0, y: 0, width: 150, height: 50), "selection clamps to screen")
+
+var model = CaptureSessionModel(screens: [screenA], cursor: CGPoint(x: 200, y: 200))
+check(model.phase == .detecting, "starts detecting")
+check(model.highlightedFrame == CGRect(x: 100, y: 100, width: 400, height: 300), "hover highlights front window")
+model.pointerDown(at: CGPoint(x: 200, y: 200))
+model.pointerUp(at: CGPoint(x: 200, y: 200))
+check(model.phase == .selected, "click locks highlighted window")
+check(model.selection == CGRect(x: 100, y: 100, width: 400, height: 300), "click selects whole window")
+
+var drag = CaptureSessionModel(screens: [screenA], cursor: CGPoint(x: 10, y: 10))
+drag.pointerDown(at: CGPoint(x: 10, y: 10))
+drag.pointerDragged(to: CGPoint(x: 200, y: 120))
+check(drag.phase == .dragging, "drag enters dragging")
+drag.pointerUp(at: CGPoint(x: 200, y: 120))
+check(drag.phase == .selected, "drag release selects")
+check(drag.selection == CGRect(x: 10, y: 10, width: 190, height: 110), "drag selection uses origin and current point")
+
+let handles = CaptureSessionModel.handles(for: model.selection, size: 10)
+check(handles.count == 8, "selection has 8 handles")
+check(drag.handle(at: CGPoint(x: 10, y: 10)) == .bottomLeft, "bottom-left handle hit")
+drag.beginMove(at: CGPoint(x: 100, y: 100))
+drag.moveSelection(by: CGSize(width: 1000, height: 1000))
+check(drag.selection == CGRect(x: 810, y: 690, width: 190, height: 110), "move clamps inside screen while keeping size")
+drag.nudgeSelection(dx: -1000, dy: 0)
+check(drag.selection.minX == 0 && drag.selection.width == 190, "nudge clamps to screen while keeping size")
+check(CaptureSessionModel.handles(for: .zero, size: 10).count == 8, "zero rect still yields handle slots")
+
+var annotate = model
+annotate.setAnnotating(true)
+check(annotate.phase == .annotating && annotate.handle(at: CGPoint(x: 100, y: 100)) == nil,
+      "annotating hides selection handles")
+annotate.resetToDetecting()
+check(annotate.phase == .detecting && annotate.selection.isEmpty, "reset returns to detecting")
+
+// MARK: - Task 4: annotation objects, hit-testing, transforms, undo/redo
+
+var box = AnnotationObject(kind: .rectangle(CGRect(x: 10, y: 10, width: 100, height: 50)),
+                           style: AnnotationStyle.defaults(for: .rectangle))
+check(box.bounds == CGRect(x: 10, y: 10, width: 100, height: 50), "rectangle bounds")
+box.translate(dx: 20, dy: 5)
+check(box.bounds == CGRect(x: 30, y: 15, width: 100, height: 50), "translate moves bounds")
+box.setBounds(CGRect(x: 30, y: 15, width: 200, height: 100))
+check(box.bounds == CGRect(x: 30, y: 15, width: 200, height: 100), "setBounds scales rectangle")
+
+// Hollow rectangle hits edge, misses deep interior; filled rectangle hits deep interior.
+check(AnnotationHitTesting.hitTest(objects: [box], point: CGPoint(x: 130, y: 65)) == nil,
+      "hollow rectangle misses interior center")
+check(AnnotationHitTesting.hitTest(objects: [box], point: CGPoint(x: 30, y: 65)) == box.id,
+      "hollow rectangle hits border")
+var filledStyle = AnnotationStyle.defaults(for: .rectangle)
+filledStyle.filled = true
+let filledBox = AnnotationObject(kind: .rectangle(CGRect(x: 30, y: 15, width: 200, height: 100)), style: filledStyle)
+check(AnnotationHitTesting.hitTest(objects: [filledBox], point: CGPoint(x: 130, y: 65)) == filledBox.id,
+      "filled rectangle hits interior center")
+
+var stroke = AnnotationObject(kind: .pen(points: [CGPoint(x: 100, y: 65), CGPoint(x: 160, y: 65)]),
+                              style: AnnotationStyle.defaults(for: .pen))
+check(AnnotationHitTesting.hitTest(objects: [filledBox, stroke], point: CGPoint(x: 130, y: 65)) == stroke.id,
+      "reverse order prefers top overlapping object")
+check(AnnotationHitTesting.hitTest(objects: [stroke, filledBox], point: CGPoint(x: 130, y: 65)) == filledBox.id,
+      "reverse order follows z-order when swapped")
+check(AnnotationHitTesting.hitTest(objects: [filledBox, stroke], point: CGPoint(x: 400, y: 400)) == nil,
+      "no hit outside objects")
+check(abs(AnnotationHitTesting.distance(from: CGPoint(x: 0, y: 0), toSegment: CGPoint(x: 10, y: 0), CGPoint(x: 20, y: 0)) - 10) < 0.001,
+      "point-segment distance")
+
+var doc = AnnotationDocument()
+doc.add(box)
+doc.add(stroke)
+check(doc.objects.count == 2 && doc.canUndo, "add pushes undo")
+doc.undo()
+check(doc.objects.count == 1 && doc.canRedo, "undo removes last object")
+doc.redo()
+check(doc.objects.count == 2, "redo restores object")
+doc.select(id: box.id)
+check(doc.selectedObjectID == box.id, "selection stored")
+
+// Interactive drag pushes only ONE undo step across multiple mouseDragged updates.
+doc.beginInteractiveEdit()
+for _ in 0..<20 { doc.updateInPlace(id: box.id) { $0.translate(dx: 1, dy: 0) } }
+doc.commitInteractiveEdit()
+check(doc.object(id: box.id)!.bounds.minX == 50, "interactive drag applied")
+doc.undo()
+check(doc.object(id: box.id)!.bounds.minX == 30, "single undo reverts entire interactive drag")
+
+// Local erase follows object translate.
+var eraserDoc = AnnotationDocument()
+let pen = AnnotationObject(kind: .pen(points: [CGPoint(x: 0, y: 0), CGPoint(x: 100, y: 0)]),
+                           style: AnnotationStyle.defaults(for: .pen))
+eraserDoc.add(pen)
+let affected = eraserDoc.eraseStroke(EraseStroke(points: [CGPoint(x: 50, y: 0)], width: 10))
+check(affected == [pen.id], "erase stroke hits pen")
+check(eraserDoc.object(id: pen.id)!.eraseStrokes.count == 1, "erase stroke stored")
+eraserDoc.mutate(id: pen.id) { $0.translate(dx: 40, dy: 0) }
+check(eraserDoc.object(id: pen.id)!.eraseStrokes.first!.points.first!.x == 90,
+      "erase gap follows object translation")
+eraserDoc.undo()
+check(eraserDoc.object(id: pen.id)!.bounds.minX == 0, "undo restores object position")
+eraserDoc.undo()
+check(eraserDoc.object(id: pen.id)!.eraseStrokes.isEmpty, "undo restores erased stroke")
+
+// Click-erase removes an object; undo restores it.
+var clickDoc = AnnotationDocument()
+let text = AnnotationObject(kind: .text("Hi", origin: CGPoint(x: 10, y: 10), size: CGSize(width: 40, height: 20)),
+                            style: AnnotationStyle.defaults(for: .text))
+clickDoc.add(text)
+check(clickDoc.eraseClick(at: CGPoint(x: 20, y: 20)) == text.id, "click erase removes hit object")
+check(clickDoc.objects.isEmpty, "object removed")
+clickDoc.undo()
+check(clickDoc.objects.count == 1, "undo restores click-erased object")
+
+// Undo stack is capped at 200 snapshots.
+var capped = AnnotationDocument()
+for i in 0..<250 { capped.add(AnnotationObject(kind: .rectangle(CGRect(x: CGFloat(i), y: 0, width: 1, height: 1)),
+                                              style: AnnotationStyle.defaults(for: .rectangle))) }
+var undos = 0
+while capped.undo() { undos += 1 }
+check(undos == 200, "undo history caps at 200")
+
+// Retina export math.
+check(CaptureExport.pixelSize(for: CGRect(x: 0, y: 0, width: 100, height: 50), scale: 2)
+      == CGSize(width: 200, height: 100), "retina export doubles pixels")
+check(CaptureExport.pixelRect(for: CGRect(x: 10, y: 20, width: 100, height: 50),
+                              screenFrame: CGRect(x: 0, y: 0, width: 1000, height: 800), scale: 2)
+      == CGRect(x: 20, y: 1460, width: 200, height: 100), "export pixel rect flips screen-local Y")
+
+// MARK: - Task 6: renderer intensity ranges
+
+check(AnnotationRenderer.intensityRange(for: .pixelate) == 6...32, "pixelate intensity range")
+check(AnnotationRenderer.intensityRange(for: .blur) == 4...24, "blur intensity range")
+
+// MARK: - Final review regressions
+
+// Only normal application windows (layer 0) are snappable; Dock (layer 20) and
+// Window Server menu bar (layer 24) must not become the selection.
+check(CaptureWindowFilter.isSnappable(layer: 0, alpha: 1, width: 400, height: 300),
+      "layer-0 app window is snappable")
+check(!CaptureWindowFilter.isSnappable(layer: 20, alpha: 1, width: 2560, height: 1440),
+      "Dock layer is not snappable")
+check(!CaptureWindowFilter.isSnappable(layer: 24, alpha: 1, width: 2560, height: 30),
+      "menu bar layer is not snappable")
+check(!CaptureWindowFilter.isSnappable(layer: 0, alpha: 0, width: 400, height: 300),
+      "transparent window is not snappable")
+
+// Switching the active screen lets a new drag clamp to that screen (not the start screen).
+do {
+    let screenB = CaptureScreenGeometry(
+        frame: CGRect(x: 1000, y: 0, width: 1000, height: 800),
+        scale: 2,
+        windows: []
+    )
+    var multi = CaptureSessionModel(screens: [screenA, screenB], cursor: CGPoint(x: 200, y: 200))
+    multi.activateScreen(1)
+    multi.pointerDown(at: CGPoint(x: 1500, y: 100))
+    multi.pointerDragged(to: CGPoint(x: 1700, y: 200))
+    multi.pointerUp(at: CGPoint(x: 1700, y: 200))
+    check(multi.selection == CGRect(x: 1500, y: 100, width: 200, height: 100),
+          "drag clamps to the activated screen")
+}
+
 if failures > 0 {
     print("\(failures) failure(s)")
     exit(1)

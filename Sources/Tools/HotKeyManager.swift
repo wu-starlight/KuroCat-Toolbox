@@ -47,6 +47,11 @@ enum KeyComboValidator {
         carbonModifiers: UInt32(controlKey | optionKey)
     )
 
+    static let defaultScreenshotCombo = KeyCombo(
+        keyCode: 0,
+        carbonModifiers: UInt32(controlKey | optionKey)
+    )
+
     private static let reserved: [(keyCode: UInt32, modifiers: UInt32)] = [
         (12, UInt32(cmdKey | shiftKey)),       // ⌘⇧Q
         (12, UInt32(controlKey | cmdKey)),     // ⌃⌘Q
@@ -137,6 +142,7 @@ final class HotKeyStore {
     private let stickyNotesSeededKey = "KuroCat.ToolHotkeysStickyNotesSeeded"
     private let quickCaptureSeededKey = "KuroCat.ToolHotkeysQuickCaptureSeeded"
     private let clipboardSeededKey = "KuroCat.ToolHotkeysClipboardSeeded"
+    private let screenshotSeededKey = "KuroCat.ScreenshotHotkeySeeded"
     private let maximumBindings = 128
 
     init(defaults: UserDefaults = .standard) {
@@ -278,6 +284,30 @@ final class HotKeyStore {
         guard binding(for: id) == nil else { return }
 
         let combo = KeyComboValidator.defaultClipboardCombo
+        let allIDs = Set(allBindings().keys)
+        guard owningID(of: combo, among: allIDs) == nil else { return }
+
+        write(
+            HotKeyBinding(
+                keyCode: combo.keyCode,
+                modifiers: combo.carbonModifiers,
+                savedAt: Date().timeIntervalSince1970
+            ),
+            for: id
+        )
+    }
+
+    var hasSeededScreenshotDefault: Bool {
+        get { defaults.bool(forKey: screenshotSeededKey) }
+        set { defaults.set(newValue, forKey: screenshotSeededKey) }
+    }
+
+    func seedDefaultScreenshotIfNeeded(firstScreenshotID: String?) {
+        guard !hasSeededScreenshotDefault, let id = firstScreenshotID else { return }
+        hasSeededScreenshotDefault = true
+        guard binding(for: id) == nil else { return }
+
+        let combo = KeyComboValidator.defaultScreenshotCombo
         let allIDs = Set(allBindings().keys)
         guard owningID(of: combo, among: allIDs) == nil else { return }
 

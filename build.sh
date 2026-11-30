@@ -29,6 +29,10 @@ if [ -f "$ROOT/Resources/MaccyIconTemplate.pdf" ]; then
     cp "$ROOT/Resources/MaccyIconTemplate.pdf" "$RES_DIR/MaccyIconTemplate.pdf"
 fi
 
+if [ -f "$ROOT/Resources/crop_image_icon.pdf" ]; then
+    cp "$ROOT/Resources/crop_image_icon.pdf" "$RES_DIR/crop_image_icon.pdf"
+fi
+
 if [ -f "$ROOT/Resources/AppIcon.icns" ]; then
     cp "$ROOT/Resources/AppIcon.icns" "$RES_DIR/AppIcon.icns"
 else
@@ -125,6 +129,15 @@ SWIFT_SOURCES=(
     "$ROOT/Sources/Tools/ClipboardState.swift"
     "$ROOT/Sources/Tools/ClipboardUI.swift"
     "$ROOT/Sources/Tools/ClipboardTool.swift"
+    "$ROOT/Sources/Tools/Screenshot/ScreenshotCore.swift"
+    "$ROOT/Sources/Tools/Screenshot/CaptureSessionModel.swift"
+    "$ROOT/Sources/Tools/Screenshot/AnnotationEngine.swift"
+    "$ROOT/Sources/Tools/Screenshot/ScreenCaptureEngine.swift"
+    "$ROOT/Sources/Tools/Screenshot/CaptureCanvasView.swift"
+    "$ROOT/Sources/Tools/Screenshot/CaptureToolbarView.swift"
+    "$ROOT/Sources/Tools/Screenshot/PinWindowManager.swift"
+    "$ROOT/Sources/Tools/Screenshot/CaptureOverlayController.swift"
+    "$ROOT/Sources/Tools/Screenshot/ScreenshotTool.swift"
     "$ROOT/Sources/OverlayWindow.swift"
     "$ROOT/Sources/AppDelegate.swift"
     "$ROOT/Sources/main.swift"
@@ -135,6 +148,7 @@ COMMON_FLAGS=(
     -Osize
     -framework AppKit
     -framework CoreGraphics
+    -framework CoreImage
     -framework QuartzCore
     -framework IOKit
     -framework CoreAudio
@@ -144,6 +158,7 @@ COMMON_FLAGS=(
     -framework SwiftUI
     -framework Combine
     -framework Vision
+    -Xlinker -weak_framework -Xlinker ScreenCaptureKit
 )
 
 TMP_BIN_DIR="$(mktemp -d)"

@@ -128,6 +128,15 @@
 - **持久化**：`<storageDir>/history.json`（v1，`pinOrder` 按条目 id）+ SHA-256 `blobs/`；250ms 防抖原子写、损坏自动备份、删除/淘汰/清空自动回收孤儿图片；调低 `maxItems` 非破坏性生效；「暂停记录」为本次运行态。
 - 新增单色模板图标 `Resources/MaccyIconTemplate.pdf`（图标键 `maccy`）与 `clipboard` → `doc.on.clipboard`；主程序构建目标仍为 macOS 11.0（arm64 + x86_64 Universal），剪贴板全部 `@available(macOS 14.0, *)` 门控，旧系统静默跳过配置并追加系统 `-framework Vision`。
 
+#### Snipaste 风格截图（macOS 14+）
+- 新增内置工具类型 `screenshot`（原创实现，无外部源码复用）：`Sources/Tools/Screenshot/` 下提供 `ScreenCaptureKit` 多屏原生 Retina 抓屏、窗口级吸附、冻结遮罩、像素放大镜/取色、9 种可二次编辑矢量标注、双层参数工具栏、复制/保存/多窗口贴图。
+- **兼容门控**：主程序构建目标仍为 macOS 11.0（arm64 + x86_64 Universal）；`ScreenCaptureKit` 弱链接（`otool -L` 显示 `(weak)`），全部 14+ API 在 `@available(macOS 14.0, *)` 内。macOS 11–13 不注册工具、不播种 `screenshot.json`、不注册快捷键，`ToolRegistry.ignoreUnsupportedType("screenshot")` 静默跳过同步来的配置。
+- **权限**：仅按需请求「屏幕录制」，不新增辅助功能权限；窗口吸附只用 `CGWindowListCopyWindowInfo`，并只吸附 `layer == 0` 的普通应用窗口（排除 Dock/菜单栏全屏层）。
+- **配置与设置**：`type: "screenshot"`（`saveDirectory` / `imageFormat` / `includeKuroCat`）；设置「工具」页可切换并即时生效，含屏幕录制权限状态。
+- **交互**：选区 8 控制点带对应拉伸光标，拉伸时隐藏工具栏；放大镜 `Shift` 切换 HEX/RGB、`C` 复制色值；`Esc` 取消，工具栏含关闭/另存为/贴图/确认；遮罩内自绘 tooltip。
+- **默认值**：单色 PDF 模板图标 `Resources/crop_image_icon.pdf`（图标键 `screenshot`）；快捷键 `⌃⌥A`（一次性标记，清除后不复活）；贴图上限 32 张，缩放 20%–500%，透明度 20%–100%。
+- **单测覆盖**：配置解析/回退、macOS 14 门控与静默跳过、播种/不复活、图标与默认快捷键、偏好覆盖、窗口层过滤、选区状态机与跨屏激活、8 控制点/反拖、Quartz↔AppKit 坐标、标注命中/变换/局部擦除随动/Undo 上限 200、Retina 导出坐标、工具栏三段避让、贴图缩放/透明度钳制。
+
 ### `v1.6.2`（2026-11-29）
 
 #### 手柄模式

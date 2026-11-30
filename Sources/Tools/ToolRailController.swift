@@ -74,12 +74,25 @@ private final class ToolRailButton: NSButton {
     }
 }
 
+private final class ToolContextActionTarget: NSObject {
+    private let action: () -> Void
+
+    init(action: @escaping () -> Void) {
+        self.action = action
+    }
+
+    @objc func run() {
+        action()
+    }
+}
+
 final class ToolRailController {
     private weak var overlayWindow: OverlayWindow?
     private let registry: ToolRegistry
     private let panel = ToolRailPanel()
 
     private var buttons: [ToolRailButton] = []
+    private var contextMenuTargets: [ToolContextActionTarget] = []
     private var builtRevision = -1
     private var stateMachine = ToolRailStateMachine()
     private var lastFrame: CGRect = .zero
@@ -246,6 +259,7 @@ final class ToolRailController {
     private func showContextMenu(for button: ToolRailButton) {
         guard let tool = registry.tools.first(where: { $0.id == button.toolID }) else { return }
         let menu = NSMenu()
+        contextMenuTargets.removeAll()
 
         if #available(macOS 15.0, *), tool is StickyNotesTool {
             let quick = NSMenuItem(
@@ -269,14 +283,14 @@ final class ToolRailController {
             menu.addItem(.separator())
         }
 
-        if tool.settingsFolderURL != nil {
+        if let folder = tool.settingsFolderURL {
             let open = NSMenuItem(
                 title: tool.openFolderMenuTitle,
                 action: #selector(contextOpenFolder(_:)),
                 keyEquivalent: ""
             )
             open.target = self
-            open.representedObject = tool.id
+            open.representedObject = folder
             menu.addItem(open)
         }
 
@@ -288,6 +302,22 @@ final class ToolRailController {
         settings.target = self
         settings.representedObject = tool.id
         menu.addItem(settings)
+
+        let extraItems = tool.contextMenuItems()
+        if !extraItems.isEmpty {
+            menu.addItem(.separator())
+            for item in extraItems {
+                let target = ToolContextActionTarget(action: item.action)
+                contextMenuTargets.append(target)
+                let menuItem = NSMenuItem(
+                    title: item.title,
+                    action: #selector(ToolContextActionTarget.run),
+                    keyEquivalent: ""
+                )
+                menuItem.target = target
+                menu.addItem(menuItem)
+            }
+        }
 
         menu.addItem(.separator())
 
@@ -320,12 +350,9 @@ final class ToolRailController {
     }
 
     @objc private func contextOpenFolder(_ sender: NSMenuItem) {
-        guard let id = sender.representedObject as? String,
-              let tool = registry.tools.first(where: { $0.id == id }),
-              let url = tool.settingsFolderURL else { return }
-        NSWorkspace.shared.open(url)
+        guard let folder = sender.representedObject as? URL else { return }
+        NSWorkspace.shared.open(folder)
     }
-
     @objc private func contextOpenSettings(_ sender: NSMenuItem) {
         onOpenSettings?(sender.representedObject as? String)
     }

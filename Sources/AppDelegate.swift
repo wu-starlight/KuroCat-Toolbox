@@ -1073,6 +1073,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else {
             ToolRegistry.shared.ignoreUnsupportedType("clipboard")
         }
+        if #available(macOS 14.0, *) {
+            ToolConfigLoader.ensureDefaultScreenshotConfigIfNeeded()
+            ToolRegistry.shared.register(ScreenshotTool.self)
+        } else {
+            ToolRegistry.shared.ignoreUnsupportedType("screenshot")
+        }
         ToolRegistry.shared.onChange = { [weak self] in
             guard let self else { return }
             self.installToolToastHandlers()
@@ -1102,6 +1108,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 || self.dressingRoom?.window?.isVisible == true
                 || self.skinManagerWindow?.window?.isVisible == true
                 || self.isPresentingModalAlert
+                || self.isCaptureSessionActive
+        }
+
+        if #available(macOS 14.0, *) {
+            CaptureOverlayController.shared.onActiveChanged = { [weak self] active in
+                guard let self else { return }
+                if active {
+                    self.toolRail?.hideNow()
+                } else {
+                    self.reloadTools()
+                }
+            }
         }
 
         if #available(macOS 15.0, *) {
@@ -1223,6 +1241,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
             }
         }
+        if #available(macOS 14.0, *) {
+            for case let tool as ScreenshotTool in ToolRegistry.shared.tools {
+                tool.onToast = { [weak self] text in
+                    self?.overlayWindow.catView.showToast(text: text)
+                }
+            }
+            CaptureOverlayController.shared.onToast = { [weak self] text in
+                self?.overlayWindow.catView.showToast(text: text)
+            }
+            PinWindowManager.shared.onToast = { [weak self] text in
+                self?.overlayWindow.catView.showToast(text: text)
+            }
+        }
+    }
+
+    private var isCaptureSessionActive: Bool {
+        if #available(macOS 14.0, *) {
+            return CaptureOverlayController.shared.isActive
+        }
+        return false
     }
 
     private func applyToolHotKeys() {
@@ -1233,6 +1271,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         let firstFileMenu = ToolRegistry.shared.activeTools.first { $0 is FileMenuTool }?.id
         HotKeyStore.shared.seedDefaultIfNeeded(firstFileMenuID: firstFileMenu)
+        if #available(macOS 14.0, *) {
+            let firstScreenshot = ToolRegistry.shared.activeTools.first { $0 is ScreenshotTool }?.id
+            HotKeyStore.shared.seedDefaultScreenshotIfNeeded(firstScreenshotID: firstScreenshot)
+        }
 
         if #available(macOS 15.0, *) {
             let firstStickyNotes = ToolRegistry.shared.activeTools

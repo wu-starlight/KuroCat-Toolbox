@@ -275,3 +275,23 @@ Windows / Linux 将按同一配置协议后续移植。
 - 文件菜单目前仅 macOS；便签仅 macOS 15+，剪贴板仅 macOS 14+（主程序仍支持 macOS 11+，旧系统静默跳过对应类型配置，不报错）。Windows / Linux 按同一 JSON 协议与 `notes.json` / `history.json + blobs/` 格式后续实现。
 - 剪贴板后台监听为 0.5s 轮询 `NSPasteboard.changeCount`，无剪贴板变化时立即返回；窗口关闭、暂停或停用工具时停止计时器并刷盘。
 - 剪贴板的「暂停记录」仅本次运行有效，重启 KuroCat 自动恢复记录。
+
+## 截图工具（`type: "screenshot"`，macOS 14+）
+
+- **门控**：`ScreenCaptureKit` 弱链接，主程序仍为 macOS 11 Universal；全部截图代码在 `@available(macOS 14.0, *)` 内。macOS 11–13 不显示按钮、不注册快捷键、不播种配置，`type: "screenshot"` 配置会被静默忽略。
+- **配置**：
+
+| 字段 | 默认 | 说明 |
+|---|---|---|
+| `saveDirectory` | `~/Desktop` | 保存目录。支持 `~`，必须是存在的绝对路径，否则回退桌面。 |
+| `imageFormat` | `png` | `png` 或 `jpeg`；非法值回退 `png`。 |
+| `includeKuroCat` | `false` | 是否把桌宠本体截进画面；工具栏与采集遮罩始终排除，贴图窗口始终保留。 |
+
+- **图标/快捷键**：图标键 `screenshot` 使用内置模板 `Resources/crop_image_icon.pdf`（缺失时回退 SF Symbol `scissors`）；首个截图工具默认 `⌃⌥A`（一次性标记 `KuroCat.ScreenshotHotkeySeeded`，清除后不复活）。
+- **权限**：仅「屏幕录制」。首次触发按需引导，可跳转「系统设置 → 隐私与安全性 → 屏幕录制」；不申请辅助功能权限。
+- **选区**：冻结全屏，悬停吸附 `layer == 0` 的普通窗口（Z-order）；单击锁窗口、拖拽框选、8 控制点微调（对应拉伸光标）、方向键 1pt / Shift 10pt；拉伸时工具栏隐藏，松开恢复。
+- **放大镜/取色**：15×15 物理像素 8 倍放大，实时坐标与 HEX/RGB；按一下 `Shift` 切换 HEX/RGB（再按切回），`C` 复制色值并结束截图。
+- **标注**：矩形、椭圆、折线、箭头、画笔、荧光笔、马赛克/模糊、文字、橡皮擦；双层工具栏优先位于选区下方，空间不足翻到上方或选区内部。标注可再次选中、平移、缩放、改色/粗细/字号，`Delete` 删除；整次拖拽只占 1 步撤销；橡皮擦拖拽实时擦除，单击删除对象。
+- **工具栏**：按内容自适应宽度；关闭、另存为、贴图、确认；按钮有 normal/hover/pressed/active 状态；遮罩内自绘 tooltip（系统 tooltip 会被 screenSaver 级遮罩遮挡）。
+- **快捷键**：`⌘Z` / `⌘⇧Z` 撤销/重做，`⌘C` / `Enter` 复制，`⌘S` 保存，`⌘T` 贴图，`Esc` 取消。
+- **输出**：复制写入 PNG + TIFF；保存按默认目录/格式；贴图为置顶浮窗，支持拖拽、滚轮 20%–500%、`⌥ + 滚轮` 透明度 20%–100%、双击或 `Esc` 关闭、右键复制/另存/重置/透明度/关闭；最多 32 张，超出提示。
