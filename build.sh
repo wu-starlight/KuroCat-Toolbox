@@ -21,6 +21,10 @@ if [ -f "$ROOT/Resources/MenuBarIconTemplate.pdf" ]; then
     cp "$ROOT/Resources/MenuBarIconTemplate.pdf" "$RES_DIR/MenuBarIconTemplate.pdf"
 fi
 
+if [ -f "$ROOT/Resources/crop_image_icon.pdf" ]; then
+    cp "$ROOT/Resources/crop_image_icon.pdf" "$RES_DIR/crop_image_icon.pdf"
+fi
+
 if [ -f "$ROOT/Resources/AppIcon.icns" ]; then
     cp "$ROOT/Resources/AppIcon.icns" "$RES_DIR/AppIcon.icns"
 else

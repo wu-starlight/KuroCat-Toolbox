@@ -427,6 +427,13 @@ enum ToolIconKey {
             image.size = NSSize(width: side, height: side)
             return image
         }
+        if key == "screenshot",
+           let url = Bundle.main.url(forResource: "crop_image_icon", withExtension: "pdf"),
+           let image = NSImage(contentsOf: url) {
+            image.isTemplate = true
+            image.size = NSSize(width: side, height: side)
+            return image
+        }
         guard let image = NSImage(
             systemSymbolName: sfSymbol(for: key),
             accessibilityDescription: nil
