@@ -7,6 +7,7 @@ enum CaptureToolbarAction {
     case save
     case pin
     case confirm
+    case cancel
 }
 
 private final class ToolbarButton: NSButton {
@@ -16,6 +17,8 @@ private final class ToolbarButton: NSButton {
     }
 
     var onPress: (() -> Void)?
+    var onHover: ((Bool) -> Void)?
+    var tipText: String?
     var swatchColor: RGBAColor?
     var numericValue: CGFloat?
     var numericKind: NumericKind?
@@ -45,7 +48,9 @@ private final class ToolbarButton: NSButton {
         isBordered = false
         bezelStyle = .regularSquare
         font = NSFont.systemFont(ofSize: 11, weight: .semibold)
-        toolTip = tooltip
+        // Native tooltips sit below the screen-saver-level overlay, so the
+        // toolbar draws its own tips (see CaptureToolbarView.showTip).
+        tipText = tooltip
         setAccessibilityLabel(tooltip)
         wantsLayer = true
         layer?.cornerRadius = 5
@@ -79,11 +84,13 @@ private final class ToolbarButton: NSButton {
     override func mouseEntered(with event: NSEvent) {
         isHovered = true
         refreshAppearance()
+        onHover?(true)
     }
 
     override func mouseExited(with event: NSEvent) {
         isHovered = false
         refreshAppearance()
+        onHover?(false)
     }
 
     override func highlight(_ flag: Bool) {
@@ -109,6 +116,13 @@ private final class ToolbarButton: NSButton {
 
     @objc private func press() {
         onPress?()
+    }
+}
+
+private final class TipLabel: NSTextField {
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        // The tip must never steal hover/mouse events from the buttons.
+        nil
     }
 }
 
@@ -158,6 +172,7 @@ final class CaptureToolbarView: NSView {
     private var intensitySlider: NSSlider?
     private var swatchButtons: [ToolbarButton] = []
     private var valueButtons: [ToolbarButton] = []
+    private var tipLabel: TipLabel?
 
     private var currentStyle = AnnotationStyle.defaults(for: .rectangle)
     private var currentTool: AnnotationTool?
@@ -255,7 +270,10 @@ final class CaptureToolbarView: NSView {
         addToMain(redoButton!)
 
         addSeparator()
-        addToMain(makeButton(symbol: "square.and.arrow.down", title: nil, tooltip: L("保存", "Save", "Сохранить")) { [weak self] in
+        addToMain(makeButton(symbol: "xmark", title: nil, tooltip: L("关闭截图", "Close Screenshot", "Закрыть снимок")) { [weak self] in
+            self?.onAction?(.cancel)
+        })
+        addToMain(makeButton(symbol: "square.and.arrow.down", title: nil, tooltip: L("另存为", "Save As", "Сохранить как")) { [weak self] in
             self?.onAction?(.save)
         })
         addToMain(makeButton(symbol: "pin", title: nil, tooltip: L("贴图", "Pin", "Закрепить")) { [weak self] in
@@ -279,6 +297,14 @@ final class CaptureToolbarView: NSView {
     ) -> ToolbarButton {
         let button = ToolbarButton(symbol: symbol, title: title, tooltip: tooltip)
         button.onPress = onPress
+        button.onHover = { [weak self, weak button] hovering in
+            guard let self else { return }
+            if hovering, let button {
+                self.showTip(for: button)
+            } else {
+                self.hideTip()
+            }
+        }
         button.translatesAutoresizingMaskIntoConstraints = false
         button.widthAnchor.constraint(equalToConstant: width).isActive = true
         button.heightAnchor.constraint(equalToConstant: 26).isActive = true
@@ -328,6 +354,7 @@ final class CaptureToolbarView: NSView {
     /// Lays the container out as the union of the two bars. `main` and
     /// `secondary` are in the canvas' coordinate system.
     func layout(main: CGRect, secondary: CGRect?) {
+        hideTip()
         let union = secondary.map { main.union($0) } ?? main
         frame = union
         mainBar.frame = main.offsetBy(dx: -union.minX, dy: -union.minY)
@@ -368,6 +395,55 @@ final class CaptureToolbarView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         // Swallow clicks on the toolbar background so they never reach the canvas.
+        hideTip()
+    }
+
+    // MARK: In-panel tooltip
+
+    private func showTip(for button: ToolbarButton) {
+        guard let text = button.tipText, !text.isEmpty else {
+            hideTip()
+            return
+        }
+        let label: TipLabel
+        if let existing = tipLabel {
+            label = existing
+        } else {
+            let created = TipLabel(labelWithString: "")
+            created.font = NSFont.systemFont(ofSize: 11, weight: .medium)
+            created.textColor = .white
+            created.alignment = .center
+            created.isBordered = false
+            created.isEditable = false
+            created.drawsBackground = true
+            created.backgroundColor = NSColor.black.withAlphaComponent(0.82)
+            created.wantsLayer = true
+            created.layer?.cornerRadius = 5
+            created.layer?.masksToBounds = true
+            addSubview(created)
+            tipLabel = created
+            label = created
+        }
+
+        label.stringValue = text
+        label.sizeToFit()
+        let size = CGSize(
+            width: max(30, label.frame.width + 16),
+            height: max(20, label.frame.height + 6)
+        )
+        let buttonRect = button.convert(button.bounds, to: self)
+        var x = buttonRect.midX - size.width / 2
+        x = max(2, min(x, bounds.maxX - size.width - 2))
+        var y = buttonRect.maxY + 5
+        if let parent = superview, y + size.height > parent.bounds.maxY {
+            y = buttonRect.minY - size.height - 5
+        }
+        label.frame = CGRect(x: x, y: y, width: size.width, height: size.height)
+        label.isHidden = false
+    }
+
+    private func hideTip() {
+        tipLabel?.isHidden = true
     }
 
     // MARK: Secondary bar

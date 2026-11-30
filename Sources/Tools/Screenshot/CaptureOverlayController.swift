@@ -316,6 +316,8 @@ final class CaptureOverlayController: NSObject {
             performPin()
         case .confirm:
             performCopy()
+        case .cancel:
+            cancel()
         }
     }
 
