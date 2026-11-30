@@ -543,9 +543,16 @@ private struct StickyLibraryView: View {
         .frame(minWidth: 640, minHeight: 400)
         .onChange(of: mode) { _, _ in selectFirstIfNeeded() }
         .onChange(of: query) { _, _ in selectFirstIfNeeded() }
-        .onChange(of: filteredIDs) { _, ids in
+        .onChange(of: filteredIDs) { oldIDs, ids in
             if let selection, ids.contains(selection) { return }
-            self.selection = ids.first
+            // Archiving or filtering the current note advances to the next row
+            // rather than jumping back to the top of the list.
+            let oldIndex = selection.flatMap { oldIDs.firstIndex(of: $0) }
+            if let oldIndex, oldIndex < ids.count {
+                self.selection = ids[oldIndex]
+            } else {
+                self.selection = ids.last
+            }
         }
         .onAppear { selectFirstIfNeeded() }
     }
