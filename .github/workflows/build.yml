@@ -114,6 +114,22 @@ jobs:
           fi
           echo "Verified Resources/Info.plist version ($PLIST_VER) matches tag $GITHUB_REF_NAME."
 
+      - name: Install Rust toolchain for shared/image-core
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - name: Cache Cargo registry and shared/image-core target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            shared/image-core/target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('shared/image-core/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
       - name: Check coat artwork and native action regressions
         run: bash scripts/check-skins.sh
 
@@ -125,6 +141,12 @@ jobs:
 
       - name: Test self-updater verification (shared/UpdateVerify.hpp)
         run: c++ -std=c++17 -O2 -Wall -Wextra -I shared tests/update-verify/update_verify_test.cpp -o "$RUNNER_TEMP/update_verify_test" && "$RUNNER_TEMP/update_verify_test"
+
+      - name: Test Rust image core (shared/image-core)
+        run: bash scripts/check-image-core.sh
+
+      - name: Build and test macOS tools (including image core on arm64)
+        run: bash scripts/check-tools.sh
 
       # macOS remembers Input Monitoring permission by code signature. Signing every release with the
       # same certificate (created once by scripts/create-macos-signing-cert.sh) keeps the permission

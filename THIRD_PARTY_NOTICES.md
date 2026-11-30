@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-KuroCat includes code adapted from the following MIT-licensed projects.
+KuroCat includes code adapted from the following open-source projects and links third-party libraries into the macOS `arm64` build. All listed licenses are compatible with KuroCat's MIT license; no GPL or LGPL code is included.
 
 ## SuperMenu
 
@@ -106,3 +106,244 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## shared/image-core (Rust static library, macOS arm64)
+
+KuroCat's Image Processor links `shared/image-core` (crate `kuro_image`) as a static library into the Apple Silicon (`arm64`) slice only. The crates below are compiled into `libkuro_image.a`. Versions are pinned in `shared/image-core/Cargo.lock`; their full sources and license files are distributed with each crate from crates.io.
+
+The engine also links transitive dependencies pinned in the same lockfile (for example `tiff`, `gif`, `zune-jpeg`, `rayon`, `flate2`, `zlib-rs`), each under its own MIT, Apache-2.0, BSD or Zlib license.
+
+**No GPL or LGPL code is included.** Palette quantization uses `exoquant` (MIT); the GPL-licensed `libimagequant` / `imagequant` crate is deliberately not used.
+
+### mozjpeg / mozjpeg-sys
+
+- Crates: `mozjpeg` 0.10.13 (`license = "IJG"`), `mozjpeg-sys` 2.2.3 (`license = "IJG AND Zlib AND BSD-3-Clause"`)
+- Projects:
+  - https://github.com/ImageOptim/mozjpeg-rust
+  - https://github.com/kornelski/mozjpeg-sys
+- Used in: `shared/image-core/src/encode.rs` (progressive JPEG encoding with MozJPEG trellis quantization; `default-features = false` disables `nasm_simd`).
+- Copyright holders: the Independent JPEG Group (Tom Lane, Guido Vollbeding, and contributors); D. R. Commander; Viktor Szathmáry; the Mozilla Foundation and MozJPEG contributors; libjpeg-turbo contributors.
+- The bundled JPEG implementation is based in part on the work of the Independent JPEG Group. The complete IJG terms are shipped in the `mozjpeg-sys` crate's `LICENSE` and published at https://www.ijg.org/.
+
+BSD-3-Clause terms:
+
+```
+Copyright (C) 2009-2023 D. R. Commander. All Rights Reserved.
+Copyright (C) 2015 Viktor Szathmáry. All Rights Reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+- Redistributions of source code must retain the above copyright notice,
+  this list of conditions and the following disclaimer.
+- Redistributions in binary form must reproduce the above copyright notice,
+  this list of conditions and the following disclaimer in the documentation
+  and/or other materials provided with the distribution.
+- Neither the name of the libjpeg-turbo Project nor the names of its
+  contributors may be used to endorse or promote products derived from this
+  software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS",
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS BE
+LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE.
+```
+
+Zlib terms (for the Zlib-licensed portions bundled by `mozjpeg-sys`):
+
+```
+Copyright (C) 1995-2024 Jean-loup Gailly and Mark Adler
+
+This software is provided 'as-is', without any express or implied
+warranty.  In no event will the authors be held liable for any damages
+arising from the use of this software.
+
+Permission is granted to anyone to use this software for any purpose,
+including commercial applications, and to alter it and redistribute it
+freely, subject to the following restrictions:
+
+1. The origin of this software must not be misrepresented; you must not
+   claim that you wrote the original software. If you use this software
+   in a product, an acknowledgment in the product documentation would be
+   appreciated but is not required.
+2. Altered source versions must be plainly marked as such, and must not be
+   misrepresented as being the original software.
+3. This notice may not be removed or altered from any source distribution.
+```
+
+### oxipng
+
+- Crate: `oxipng` 9.1.5, MIT
+- Project: https://github.com/shssoichiro/oxipng
+- Used in: `shared/image-core/src/encode.rs` and `src/quantize.rs` (lossless PNG optimization).
+- Copyright (c) 2016 Joshua Holmer
+
+```
+The MIT License (MIT)
+Copyright (c) 2016 Joshua Holmer
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+of the Software, and to permit persons to whom the Software is furnished to do
+so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### exoquant
+
+- Crate: `exoquant` 0.2.0, MIT
+- Project: https://github.com/exoticorn/exoquant-rs
+- Used in: `shared/image-core/src/quantize.rs` (alpha-aware PNG palette quantization, the MIT-licensed replacement for `libimagequant`).
+- Copyright (c) 2016 Dennis Ranke
+
+```
+Copyright (c) 2016 Dennis Ranke
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+of the Software, and to permit persons to whom the Software is furnished to do
+so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+### fast_image_resize
+
+- Crate: `fast_image_resize` 6.2.0, MIT OR Apache-2.0
+- Project: https://github.com/cykooz/fast_image_resize
+- Used in: `shared/image-core/src/resize.rs` (premultiplied-alpha SIMD resizing with Lanczos3, Catmull-Rom, Bilinear and Nearest filters).
+- Copyright (c) 2021 Kirill Kuzminykh
+- KuroCat uses the MIT option; the Apache-2.0 option and full text are included in the crate's `LICENSE-APACHE`.
+
+```
+MIT License
+
+Copyright (c) 2021 Kirill Kuzminykh
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### image
+
+- Crate: `image` 0.25.10, MIT OR Apache-2.0
+- Project: https://github.com/image-rs/image
+- Used in: `shared/image-core/src/encode.rs` (clean TIFF, BMP and GIF encoding and decoding of supported formats).
+- Copyright: the image-rs contributors
+- KuroCat uses the MIT option; the Apache-2.0 option and full text are included in the crate's `LICENSE-APACHE`.
+
+```
+MIT License
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+```
+
+### png
+
+- Crate: `png` 0.17.16, MIT OR Apache-2.0 (direct dependency used to write indexed-color PLTE + tRNS PNGs before OxiPNG re-compression)
+- Project: https://github.com/image-rs/image-png
+- Copyright (c) 2015 nwin, and the png-rs contributors
+- KuroCat uses the MIT option; the Apache-2.0 option and full text are included in the crate's `LICENSE-APACHE`.
+
+```
+MIT License
+
+Copyright (c) 2015 nwin
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+```
+
+## GoogleChromeLabs/squoosh (design inspiration)
+
+- Project: https://github.com/GoogleChromeLabs/squoosh
+- License: Apache-2.0
+- Copyright: Google LLC and the Squoosh contributors
+- KuroCat's Image Processor follows Squoosh's single-image real-compression split comparison and "tune once, apply to the batch" workflow. **No Squoosh source code is copied or linked**; the macOS UI is a native AppKit implementation and all encoding is done by the Rust crates listed above.

@@ -138,6 +138,12 @@ SWIFT_SOURCES=(
     "$ROOT/Sources/Tools/Screenshot/PinWindowManager.swift"
     "$ROOT/Sources/Tools/Screenshot/CaptureOverlayController.swift"
     "$ROOT/Sources/Tools/Screenshot/ScreenshotTool.swift"
+    "$ROOT/Sources/Tools/ImageProcessor/ImageCodecBridge.swift"
+    "$ROOT/Sources/Tools/ImageProcessor/ImageJobModel.swift"
+    "$ROOT/Sources/Tools/ImageProcessor/SplitCompareCanvasView.swift"
+    "$ROOT/Sources/Tools/ImageProcessor/BatchQueueStripView.swift"
+    "$ROOT/Sources/Tools/ImageProcessor/ImageProcessorWindowController.swift"
+    "$ROOT/Sources/Tools/ImageProcessor/ImageProcessorTool.swift"
     "$ROOT/Sources/OverlayWindow.swift"
     "$ROOT/Sources/AppDelegate.swift"
     "$ROOT/Sources/main.swift"
@@ -158,20 +164,56 @@ COMMON_FLAGS=(
     -framework SwiftUI
     -framework Combine
     -framework Vision
+    -framework ImageIO
+    -framework UniformTypeIdentifiers
     -Xlinker -weak_framework -Xlinker ScreenCaptureKit
 )
+
+IMAGE_CORE_MANIFEST="$ROOT/shared/image-core/Cargo.toml"
+IMAGE_CORE_HEADER="$ROOT/shared/image-core/include/kuro_image.h"
+IMAGE_CORE_LIB="$ROOT/shared/image-core/target/aarch64-apple-darwin/release/libkuro_image.a"
+
+# Optional fast local build: KUROCAT_ARCH_ONLY=arm64 skips the Intel slice and
+# reuses the arm64 binary directly. The default remains a full Universal app.
+ARCH_ONLY="${KUROCAT_ARCH_ONLY:-}"
+case "$ARCH_ONLY" in
+    ""|"arm64") ;;
+    *)
+        echo "[ERROR] KUROCAT_ARCH_ONLY only supports 'arm64' (got: $ARCH_ONLY)." >&2
+        exit 1
+        ;;
+esac
 
 TMP_BIN_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_BIN_DIR"' EXIT
 
-echo "==> Compiling arm64 slice (macOS 11.0+)..."
-swiftc "${COMMON_FLAGS[@]}" -target arm64-apple-macos11.0 "${SWIFT_SOURCES[@]}" -o "$TMP_BIN_DIR/${APP_NAME}_arm64"
+echo "==> Building shared/image-core arm64 staticlib (macOS 11.0+)..."
+MACOSX_DEPLOYMENT_TARGET=11.0 cargo build \
+    --manifest-path "$IMAGE_CORE_MANIFEST" \
+    --release --target aarch64-apple-darwin
 
-echo "==> Compiling x86_64 (Intel) slice (macOS 11.0+)..."
-swiftc "${COMMON_FLAGS[@]}" -target x86_64-apple-macos11.0 "${SWIFT_SOURCES[@]}" -o "$TMP_BIN_DIR/${APP_NAME}_x86_64"
+echo "==> Compiling arm64 slice (macOS 11.0+) with image-core..."
+swiftc "${COMMON_FLAGS[@]}" \
+    -DKURO_HAS_IMAGE_CORE \
+    -import-objc-header "$IMAGE_CORE_HEADER" \
+    -target arm64-apple-macos11.0 \
+    "${SWIFT_SOURCES[@]}" \
+    "$IMAGE_CORE_LIB" \
+    -o "$TMP_BIN_DIR/${APP_NAME}_arm64"
 
-echo "==> Creating Universal binary (arm64 + x86_64)..."
-lipo -create "$TMP_BIN_DIR/${APP_NAME}_arm64" "$TMP_BIN_DIR/${APP_NAME}_x86_64" -output "$MACOS_DIR/$APP_NAME"
+if [ "$ARCH_ONLY" = "arm64" ]; then
+    echo "==> KUROCAT_ARCH_ONLY=arm64: skipping x86_64 slice."
+    cp "$TMP_BIN_DIR/${APP_NAME}_arm64" "$MACOS_DIR/$APP_NAME"
+else
+    echo "==> Compiling x86_64 (Intel) slice (macOS 11.0+) without image-core..."
+    swiftc "${COMMON_FLAGS[@]}" \
+        -target x86_64-apple-macos11.0 \
+        "${SWIFT_SOURCES[@]}" \
+        -o "$TMP_BIN_DIR/${APP_NAME}_x86_64"
+
+    echo "==> Creating Universal binary (arm64 + x86_64)..."
+    lipo -create "$TMP_BIN_DIR/${APP_NAME}_arm64" "$TMP_BIN_DIR/${APP_NAME}_x86_64" -output "$MACOS_DIR/$APP_NAME"
+fi
 strip -x "$MACOS_DIR/$APP_NAME"
 lipo -info "$MACOS_DIR/$APP_NAME"
 

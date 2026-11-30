@@ -1,8 +1,8 @@
 # KuroCat Tools 模块（macOS）
 
-Tools 是 KuroCat 的可扩展小工具模块。鼠标悬停到小猫上约 200ms 后，猫的左侧或右侧出现工具按钮栏；点击按钮打开对应工具。内置类型包括「快捷文件菜单」（灵感与部分实现来自 [SuperMenu](https://github.com/wu-starlight/SuperMenu)，MIT）、「便签」（改编自 [Noty](https://github.com/aimen08/noty)，MIT；需要 macOS 15+）和「剪贴板」（改编自 [Maccy](https://github.com/p0deje/Maccy)，MIT；需要 macOS 14+），署名见 `THIRD_PARTY_NOTICES.md`。
+Tools 是 KuroCat 的可扩展小工具模块。鼠标悬停到小猫上约 200ms 后，猫的左侧或右侧出现工具按钮栏；点击按钮打开对应工具。内置类型包括「快捷文件菜单」（灵感与部分实现来自 [SuperMenu](https://github.com/wu-starlight/SuperMenu)，MIT）、「便签」（改编自 [Noty](https://github.com/aimen08/noty)，MIT；需要 macOS 15+）、「剪贴板」（改编自 [Maccy](https://github.com/p0deje/Maccy)，MIT；需要 macOS 14+）、「截图」（原创，需要 macOS 14+）和「图片处理」（原创，Rust 引擎；仅 Apple Silicon / `arm64`），署名见 `THIRD_PARTY_NOTICES.md`。
 
-Windows / Linux 将按同一配置协议后续移植。
+Windows / Linux 将按同一配置协议后续移植；图片处理的 `shared/image-core` Rust 引擎与 C ABI 已按跨平台设计，Windows / Linux 原生窗口壳待补齐。
 
 ## 配置目录
 
@@ -36,7 +36,7 @@ Windows / Linux 将按同一配置协议后续移植。
 |---|---|---|
 | `schemaVersion` | 是 | 目前只能为 `1`；更新格式会提示先升级 KuroCat。 |
 | `id` | 否 | 工具唯一标识。显式填写时只能包含字母、数字、`_`、`-`，最长 32 字符；不填则使用文件名（允许中文和空格）。快捷键绑定以 id 为键。 |
-| `type` | 是 | 工具类型：`fileMenu`、`stickyNotes`（仅 macOS 15+）或 `clipboard`（仅 macOS 14+）；旧系统会静默跳过不支持的类型，不报错。 |
+| `type` | 是 | 工具类型：`fileMenu`、`stickyNotes`（仅 macOS 15+）、`clipboard`（仅 macOS 14+）、`screenshot`（仅 macOS 14+）或 `imageProcessor`（仅 Apple Silicon / `arm64`）；旧系统与 Intel Mac 会静默跳过不支持的类型，不报错。 |
 | `title` | 否 | 显示名称，1–40 字符，默认等于 id。 |
 | `icon` | 否 | 平台中立图标键，见下表；默认 `grid`。 |
 | `order` | 否 | rail 中的排序，默认 0。 |
@@ -224,7 +224,7 @@ Windows / Linux 将按同一配置协议后续移植。
 
 ## 设置 → 工具
 
-第 4 页标题为「工具 / Tools / Инструменты」，顶部下拉框列出全部已加载工具（`fileMenu` + macOS 15+ 的 `stickyNotes` + macOS 14+ 的 `clipboard`），右键工具按钮的「设置…」会直接选中对应工具。
+第 4 页标题为「工具 / Tools / Инструменты」，顶部下拉框列出全部已加载工具（`fileMenu` + macOS 15+ 的 `stickyNotes` + macOS 14+ 的 `clipboard` / `screenshot` + Apple Silicon 的 `imageProcessor`），右键工具按钮的「设置…」会直接选中对应工具。
 
 选中文件菜单时：
 
@@ -254,6 +254,14 @@ Windows / Linux 将按同一配置协议后续移植。
 - **剪贴板数据**：打开文件夹、清空未置顶。
 - **显示剪贴板（全局快捷键）**：录制、清除、恢复默认 `⌃⌥V`。
 
+选中图片处理时（仅 Apple Silicon）：
+
+- **启用**：关闭后隐藏按钮并注销其快捷键，已打开的窗口随工具停用关闭。
+- **默认输出格式**：JPEG / PNG / HEIC / TIFF / BMP / GIF / AVIF（只列出当前系统 `ImageIO` 真正可编码的格式，AVIF 通常在 macOS 13+ 出现）。
+- **默认质量**：`1–100` 滑块，覆盖 JSON 的 `defaultQuality`；HEIC / AVIF 同样使用该值。
+- **默认导出后缀**：覆盖 JSON 的 `outputSuffix`；即时清洗路径分隔符与 `..`，最长 32 字符。
+- **打开图片处理（全局快捷键）**：录制、清除；默认不预占快捷键。以上偏好写入 `UserDefaults`，不会回写用户 JSON。
+
 ## 全局快捷键
 
 - 每个工具实例最多一个快捷键；在「设置 → 工具」录制。便签额外拥有一个独立的「极速速记」快捷键（命名空间 id 为 `<toolID>#quickCapture`）。
@@ -272,7 +280,7 @@ Windows / Linux 将按同一配置协议后续移植。
 - 任一 OBS 捕获模式、全屏自动隐藏、隐藏桌宠、拖拽或编辑时，rail 不显示。
 - 首次访问桌面 / 文稿 / 下载 / iCloud / 网络卷等目录时，macOS 会请求「文件与文件夹」权限；拒绝后菜单显示「无法读取」，不会崩溃。
 - 不发起网络请求、不执行脚本、不申请提权。配置文件只读。
-- 文件菜单目前仅 macOS；便签仅 macOS 15+，剪贴板仅 macOS 14+（主程序仍支持 macOS 11+，旧系统静默跳过对应类型配置，不报错）。Windows / Linux 按同一 JSON 协议与 `notes.json` / `history.json + blobs/` 格式后续实现。
+- 文件菜单目前仅 macOS；便签仅 macOS 15+，剪贴板 / 截图仅 macOS 14+，图片处理仅 Apple Silicon（`arm64`）macOS 11+（主程序仍支持 macOS 11+ Universal，旧系统与 Intel 切片静默跳过对应类型配置，不报错）。Windows / Linux 按同一 JSON 协议与 `notes.json` / `history.json + blobs/` 格式后续实现。
 - 剪贴板后台监听为 0.5s 轮询 `NSPasteboard.changeCount`，无剪贴板变化时立即返回；窗口关闭、暂停或停用工具时停止计时器并刷盘。
 - 剪贴板的「暂停记录」仅本次运行有效，重启 KuroCat 自动恢复记录。
 
@@ -295,3 +303,45 @@ Windows / Linux 将按同一配置协议后续移植。
 - **工具栏**：按内容自适应宽度；关闭、另存为、贴图、确认；按钮有 normal/hover/pressed/active 状态；遮罩内自绘 tooltip（系统 tooltip 会被 screenSaver 级遮罩遮挡）。
 - **快捷键**：`⌘Z` / `⌘⇧Z` 撤销/重做，`⌘C` / `Enter` 复制，`⌘S` 保存，`⌘T` 贴图，`Esc` 取消。
 - **输出**：复制写入 PNG + TIFF；保存按默认目录/格式；贴图为置顶浮窗，支持拖拽、滚轮 20%–500%、`⌥ + 滚轮` 透明度 20%–100%、双击或 `Esc` 关闭、右键复制/另存/重置/透明度/关闭；最多 32 张，超出提示。
+
+## 图片处理工具（`type: "imageProcessor"`，仅 Apple Silicon）
+
+- **门控**：编解码核心为 `shared/image-core` Rust 静态库（`libkuro_image.a`），只链接进 `arm64` 切片。Universal `KuroCat.app` 的 `x86_64` 切片不含任何 `kuro_img_` 符号，Intel Mac 上不注册工具、不显示按钮、不播种配置；若同步来 `type: "imageProcessor"` 的 JSON，会被静默跳过，不产生配置错误。Windows / Linux 原生窗口壳待移植，Rust 引擎与 C ABI 已按跨平台设计。
+- **种子配置**：Apple Silicon 首次启动或老用户升级且尚无该类型配置时，写入一次 `~/Library/Application Support/KuroCat/tools/image-processor.json`（`order: 20`），并用 `UserDefaults` 键 `KuroCat.Tools.SeededImageProcessorV1` 保证只写一次；删除或隐藏后不复活。
+- **配置**（全部可选，非法值回退安全默认）：
+
+| 字段 | 默认 | 说明 |
+|---|---|---|
+| `defaultFormat` | `jpeg` | `jpeg` / `png` / `heic` / `tiff` / `bmp` / `gif` / `avif`（大小写不敏感）。当前系统 `ImageIO` 无法编码的格式（如旧系统上的 AVIF）回退 `jpeg`。 |
+| `defaultQuality` | `80` | 有损格式质量，钳制到 `1...100`；非整数回退 `80`。 |
+| `outputSuffix` | `_compressed` | 同扩展名导出时追加的后缀；清洗 `/`、`\` 与 `..`，最长 32 字符，允许为空。 |
+
+```json
+{
+  "schemaVersion": 1,
+  "id": "image-processor",
+  "type": "imageProcessor",
+  "title": "图片处理",
+  "icon": "image",
+  "order": 20,
+  "enabled": true,
+  "config": {
+    "defaultFormat": "jpeg",
+    "defaultQuality": 80,
+    "outputSuffix": "_compressed"
+  }
+}
+```
+
+- **唤起方式**：点击 rail 图片按钮；把图片文件拖到 rail 按钮上直接进窗；全局快捷键（默认不预占，设置里自由录制）；菜单栏「🧰 工具」顶部动态工具项与「工具设置…」；窗口内拖放、`⌘V` 粘贴剪贴板图片/文件路径、顶部「+ 添加图片」。
+- **输入格式**：PNG / JPEG / HEIC / WebP / GIF / TIFF / BMP / AVIF（由 `ImageIO` 解码，EXIF Orientation 自动归正为直立 sRGB）。动图只处理首帧，界面显示「动图仅处理首帧」提示。支持多选、文件夹（仅扫一级，最多 200 张）和剪贴板位图。
+- **安全上限**：单文件 ≤ 100 MB、单边 ≤ 16384 px、总像素 ≤ 100 MP；超限在分配像素缓冲前拒绝并给出三语提示。
+- **输出格式**：JPEG（MozJPEG，progressive + trellis，质量 1–100）；PNG（OxiPNG 无损，优化级别「快速 / 标准 / 极限」对应预设 1 / 2 / 4；可勾选「减少调色板 (PNG-8)」用 ExoQuant 量化到 256 / 128 / 64 / 32 / 16 色并可选抖动，再由 OxiPNG 二次压缩）；TIFF / BMP / GIF（`image` crate）；HEIC / AVIF（macOS `ImageIO`，仅列表中存在可用编码器时提供）。所有输出统一归正方向并剥离 EXIF / GPS 等元数据。
+- **调整尺寸**：显式「像素 / 百分比 / 最大边」三模式；像素模式可锁定纵横比并按 `宽 × 高` 边界盒等比装入；百分比快捷 25% / 50% / 75%，最大边快捷 1920 / 1280 / 1080；默认「不放大原图」；采样算法 Lanczos3 / Catmull-Rom / Bilinear / Nearest。
+- **分屏对比**：左侧原图、右侧由真实编码字节再解码得到的压缩结果；拖动分割线、适应窗口 / 1:1 / 缩放、平移，透明图显示棋盘格；底部实时显示前后格式、尺寸、体积与增减百分比。参数变化经 150ms 防抖后后台重编码，旧的过期任务（generation 不匹配）自动丢弃，拖分割线与缩放不会触发重编码。
+- **批量流程**：加载 ≥2 张图时底部自动展开缩略图队列条，点击切换主画布，可追加 / 移除 / 清空；在单图上调好参数后「全部应用并导出」选择目标文件夹，后台最多 2 个并发任务逐张处理，显示进度条并支持取消，完成后汇总成功 / 失败数并列出失败原因。
+- **导出安全**：绝不静默覆盖原文件。保存（`⌘S`）与批量导出使用同一命名规则：目标扩展名与原扩展名相同（`jpg` / `jpeg` 视为相同）时默认 `<原名><outputSuffix>.<扩展名>`，后缀不以 `_` / `-` 开头时自动补 `_`；扩展名改变时默认 `<原名>.<新扩展名>`；冲突自动编号 `_1`、`_2`… 保存面板还会阻止直接选中原文件路径。批量导出在锁内预占文件名，同一批次不会互相覆盖。复制图片（`⌘C`）写入剪贴板并弹出体积提示。
+- **窗口**：默认 `880×580`、最小 `720×480` 的独立原生窗口；标题栏「📌 置顶」切换 `.floating` / `.normal`；非模态，打开期间 rail 仍可用（仅文件选择面板弹出时暂停）。
+- **设置 → 工具**：选中图片处理时可调整「启用」、默认输出格式、默认质量（1–100）、默认导出后缀与全局快捷键；偏好存入 `UserDefaults`，不回写 JSON。菜单栏「🧰 工具」会列出已启用的图片处理工具作为直接入口。
+- **隐私与资源**：100% 本地处理，不发起网络请求、不新增系统权限；只有当前选中图保留完整 RGBA 缓冲，队列项仅保留 96×96 缩略图与元信息；关闭窗口会取消在途任务、清空队列与全尺寸缓存。
+- **许可**：引擎使用 MozJPEG（BSD / IJG / Zlib）、OxiPNG（MIT）、ExoQuant（MIT）、fast_image_resize（MIT / Apache-2.0）、image（MIT / Apache-2.0）与 png（MIT / Apache-2.0），不含 GPL / LGPL 或 `libimagequant`；完整声明见 `THIRD_PARTY_NOTICES.md`。
