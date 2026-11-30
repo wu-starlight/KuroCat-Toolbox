@@ -39,6 +39,7 @@ enum ToolConfigLoader {
     static let maximumFiles = 32
     static let maximumFileBytes = 64 * 1024
     static let stickyNotesSeededKey = "KuroCat.DefaultStickyNotesSeeded"
+    static let clipboardSeededKey = "KuroCat.DefaultClipboardSeeded"
 
     private static func supportDirectory() -> URL {
         FileManager.default
@@ -53,6 +54,10 @@ enum ToolConfigLoader {
 
     static func notesDirectory() -> URL {
         supportDirectory().appendingPathComponent("KuroCat/notes", isDirectory: true)
+    }
+
+    static func clipboardDirectory() -> URL {
+        supportDirectory().appendingPathComponent("KuroCat/clipboard", isDirectory: true)
     }
 
     static func quickAccessDirectory() -> URL {
@@ -150,6 +155,66 @@ enum ToolConfigLoader {
         do {
             try data.write(to: toolsDirectory.appendingPathComponent("sticky-notes.json"))
             defaults.set(true, forKey: stickyNotesSeededKey)
+        } catch {
+            return
+        }
+    }
+
+    /// Creates the default Clipboard tool config once (macOS 14+). The one-time
+    /// flag means deleting or hiding the tool never brings it back.
+    static func ensureDefaultClipboardIfNeeded(
+        toolsDirectory: URL = ToolConfigLoader.toolsDirectory(),
+        clipboardDirectory: URL = ToolConfigLoader.clipboardDirectory(),
+        defaults: UserDefaults = .standard
+    ) {
+        guard !defaults.bool(forKey: clipboardSeededKey) else { return }
+
+        let fileManager = FileManager.default
+        try? fileManager.createDirectory(at: toolsDirectory, withIntermediateDirectories: true)
+        try? fileManager.createDirectory(at: clipboardDirectory, withIntermediateDirectories: true)
+
+        let existing = (try? fileManager.contentsOfDirectory(
+            at: toolsDirectory,
+            includingPropertiesForKeys: nil
+        ))?.filter { $0.pathExtension.lowercased() == "json" } ?? []
+        let alreadyConfigured = existing.contains { url in
+            if url.lastPathComponent == "clipboard.json" { return true }
+            guard let data = try? Data(contentsOf: url),
+                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            else { return false }
+            return root["type"] as? String == "clipboard"
+        }
+        guard !alreadyConfigured else {
+            defaults.set(true, forKey: clipboardSeededKey)
+            return
+        }
+
+        let config: [String: Any] = [
+            "schemaVersion": 1,
+            "id": "clipboard",
+            "type": "clipboard",
+            "title": L("剪贴板", "Clipboard", "Буфер обмена"),
+            "icon": "maccy",
+            "order": 20,
+            "enabled": true,
+            "config": [
+                "storageDir": clipboardDirectory.path,
+                "maxItems": 200,
+                "pasteByDefault": false,
+                "searchMode": "mixed",
+                "sortBy": "lastCopiedAt",
+                "pinTo": "top",
+                "ignoredApps": [],
+                "ignoreRegexps": []
+            ]
+        ]
+        guard let data = try? JSONSerialization.data(
+            withJSONObject: config,
+            options: [.prettyPrinted, .sortedKeys]
+        ) else { return }
+        do {
+            try data.write(to: toolsDirectory.appendingPathComponent("clipboard.json"))
+            defaults.set(true, forKey: clipboardSeededKey)
         } catch {
             return
         }
@@ -410,7 +475,7 @@ enum ToolIconKey {
     static let known = [
         "folder", "doc", "star", "clock", "link", "grid",
         "terminal", "image", "music", "code", "download", "home",
-        "supermenu", "noty", "note"
+        "supermenu", "noty", "note", "maccy", "clipboard"
     ]
 
     private static let symbols: [String: String] = [
@@ -427,7 +492,9 @@ enum ToolIconKey {
         "download": "arrow.down.circle",
         "home": "house",
         "noty": "note.text",
-        "note": "note.text"
+        "note": "note.text",
+        "maccy": "doc.on.clipboard",
+        "clipboard": "doc.on.clipboard"
     ]
 
     static func sfSymbol(for key: String) -> String {
@@ -440,6 +507,7 @@ enum ToolIconKey {
         switch key {
         case "supermenu": bundledTemplate = "MenuBarIconTemplate"
         case "noty": bundledTemplate = "NotyIconTemplate"
+        case "maccy": bundledTemplate = "MaccyIconTemplate"
         default: bundledTemplate = nil
         }
         if let bundledTemplate,
@@ -632,22 +700,31 @@ final class ToolPreferences {
     private let iconSizeKey = "KuroCat.ToolIconSize"
     private let copyPathKey = "KuroCat.ToolCopyPathModifiers"
     private let terminalKey = "KuroCat.ToolTerminalModifiers"
+    private let clipboardWindowWidthKey = "KuroCat.ClipboardWindowWidth"
+    private let clipboardWindowHeightKey = "KuroCat.ClipboardWindowHeight"
+    private let clipboardPreviewWidthKey = "KuroCat.ClipboardPreviewWidth"
 
     private struct Overrides: Codable {
         var showHidden: [String: Bool] = [:]
         var sort: [String: String] = [:]
         var defaultColor: [String: String] = [:]
+        var pasteByDefault: [String: Bool] = [:]
+        var clipboardMaxItems: [String: Int] = [:]
+        var clipboardSearchMode: [String: String] = [:]
 
         init() {}
 
-        /// Hand-written so configs written before `defaultColor` existed keep
-        /// their existing `showHidden` / `sort` overrides instead of failing
-        /// decoding and silently resetting.
+        /// Hand-written so configs written before each new override existed
+        /// keep their existing fields instead of failing decoding and silently
+        /// resetting.
         init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             showHidden = (try? container.decode([String: Bool].self, forKey: .showHidden)) ?? [:]
             sort = (try? container.decode([String: String].self, forKey: .sort)) ?? [:]
             defaultColor = (try? container.decode([String: String].self, forKey: .defaultColor)) ?? [:]
+            pasteByDefault = (try? container.decode([String: Bool].self, forKey: .pasteByDefault)) ?? [:]
+            clipboardMaxItems = (try? container.decode([String: Int].self, forKey: .clipboardMaxItems)) ?? [:]
+            clipboardSearchMode = (try? container.decode([String: String].self, forKey: .clipboardSearchMode)) ?? [:]
         }
     }
 
@@ -711,6 +788,61 @@ final class ToolPreferences {
         var overrides = loadOverrides()
         overrides.defaultColor[id] = value
         save(overrides)
+    }
+
+    // MARK: Clipboard overrides
+
+    func pasteByDefault(for id: String, fallback: Bool) -> Bool {
+        loadOverrides().pasteByDefault[id] ?? fallback
+    }
+
+    func setPasteByDefault(_ value: Bool, for id: String) {
+        var overrides = loadOverrides()
+        overrides.pasteByDefault[id] = value
+        save(overrides)
+    }
+
+    func clipboardMaxItems(for id: String, fallback: Int) -> Int {
+        loadOverrides().clipboardMaxItems[id] ?? fallback
+    }
+
+    func setClipboardMaxItems(_ value: Int, for id: String) {
+        var overrides = loadOverrides()
+        overrides.clipboardMaxItems[id] = min(500, max(20, value))
+        save(overrides)
+    }
+
+    func clipboardSearchMode(for id: String, fallback: String) -> String {
+        loadOverrides().clipboardSearchMode[id] ?? fallback
+    }
+
+    func setClipboardSearchMode(_ value: String, for id: String) {
+        var overrides = loadOverrides()
+        overrides.clipboardSearchMode[id] = value
+        save(overrides)
+    }
+
+    var clipboardWindowSize: CGSize {
+        let width = defaults.object(forKey: clipboardWindowWidthKey) as? Double ?? 360
+        let height = defaults.object(forKey: clipboardWindowHeightKey) as? Double ?? 440
+        return CGSize(
+            width: min(720, max(280, width)),
+            height: min(800, max(220, height))
+        )
+    }
+
+    func setClipboardWindowSize(_ size: CGSize) {
+        defaults.set(Double(min(720, max(280, size.width))), forKey: clipboardWindowWidthKey)
+        defaults.set(Double(min(800, max(220, size.height))), forKey: clipboardWindowHeightKey)
+    }
+
+    var clipboardPreviewWidth: CGFloat {
+        let width = defaults.object(forKey: clipboardPreviewWidthKey) as? Double ?? 300
+        return min(520, max(220, width))
+    }
+
+    func setClipboardPreviewWidth(_ width: CGFloat) {
+        defaults.set(Double(min(520, max(220, width))), forKey: clipboardPreviewWidthKey)
     }
 
     var iconSize: CGFloat {

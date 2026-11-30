@@ -1324,6 +1324,164 @@ do {
     check(cascaded == CGPoint(x: preferred.x + 24, y: preferred.y - 24), "pinned panels cascade by 24 pt")
 }
 
+// MARK: - Clipboard Task 1: icon keys, config seed, prefs, hotkey
+
+check(ToolIconKey.known.contains("maccy"), "known icon list contains maccy")
+check(ToolIconKey.known.contains("clipboard"), "known icon list contains clipboard")
+check(ToolIconKey.sfSymbol(for: "maccy") == "doc.on.clipboard", "maccy icon maps to clipboard symbol")
+check(ToolIconKey.sfSymbol(for: "clipboard") == "doc.on.clipboard", "clipboard icon maps to clipboard symbol")
+
+// One-time default clipboard config, including for existing quick-access/sticky users.
+do {
+    let (seedDefaults, seedSuite) = freshDefaults("clipboard-config-seed")
+    defer { seedDefaults.removePersistentDomain(forName: seedSuite) }
+    let toolsDir = makeTempDir("clipboard-tools")
+    let clipboardDir = makeTempDir("clipboard-store-dir")
+    let quick = #"{"schemaVersion":1,"id":"quick-access","type":"fileMenu","title":"Quick","config":{"root":"~"}}"#
+    try quick.write(to: toolsDir.appendingPathComponent("quick-access.json"), atomically: true, encoding: .utf8)
+    let sticky = #"{"schemaVersion":1,"id":"sticky-notes","type":"stickyNotes","icon":"noty","config":{}}"#
+    try sticky.write(to: toolsDir.appendingPathComponent("sticky-notes.json"), atomically: true, encoding: .utf8)
+
+    ToolConfigLoader.ensureDefaultClipboardIfNeeded(
+        toolsDirectory: toolsDir,
+        clipboardDirectory: clipboardDir,
+        defaults: seedDefaults
+    )
+    let clipboardURL = toolsDir.appendingPathComponent("clipboard.json")
+    check(FileManager.default.fileExists(atPath: clipboardURL.path), "default clipboard.json is created")
+    do {
+        let config = try ToolConfigLoader.parse(
+            data: Data(contentsOf: clipboardURL),
+            filename: "clipboard.json",
+            sourceURL: clipboardURL
+        )
+        check(config.type == "clipboard", "default clipboard config type")
+        check(config.id == "clipboard", "default clipboard config id")
+        check(config.iconKey == "maccy", "default clipboard config icon")
+        check(config.order == 20, "default clipboard config order")
+        check(config.options["storageDir"] as? String == clipboardDir.path, "default clipboard storageDir")
+        check(config.options["maxItems"] as? Int == 200, "default clipboard maxItems")
+        check(config.options["pasteByDefault"] as? Bool == false, "default clipboard pasteByDefault")
+        check(config.options["searchMode"] as? String == "mixed", "default clipboard searchMode")
+        check(seedDefaults.bool(forKey: "KuroCat.DefaultClipboardSeeded"), "clipboard seed flag set")
+    } catch {
+        check(false, "default clipboard config should parse: \(error)")
+    }
+
+    try FileManager.default.removeItem(at: clipboardURL)
+    ToolConfigLoader.ensureDefaultClipboardIfNeeded(
+        toolsDirectory: toolsDir,
+        clipboardDirectory: clipboardDir,
+        defaults: seedDefaults
+    )
+    check(!FileManager.default.fileExists(atPath: clipboardURL.path), "deleted clipboard config is not recreated")
+} catch {
+    check(false, "clipboard config seed setup failed: \(error)")
+}
+
+// Unsupported clipboard configs are silently skipped on macOS < 14.
+do {
+    let dir = makeTempDir("ignore-clipboard-type")
+    let text = #"{"schemaVersion":1,"id":"clipboard","type":"clipboard","title":"Clipboard","icon":"maccy","order":20,"config":{}}"#
+    try text.write(to: dir.appendingPathComponent("clipboard.json"), atomically: true, encoding: .utf8)
+    let registry = ToolRegistry(directory: dir)
+    registry.ignoreUnsupportedType("clipboard")
+    registry.reload()
+    check(registry.tools.isEmpty, "ignored clipboard type produces no tools")
+    check(registry.issues.isEmpty, "ignored clipboard type produces no issues")
+} catch {
+    check(false, "ignored clipboard type setup failed: \(error)")
+}
+
+// Legacy ToolPreferences JSON survives and gains clipboard overrides.
+do {
+    let (prefDefaults, prefSuite) = freshDefaults("clipboard-legacy-overrides")
+    defer { prefDefaults.removePersistentDomain(forName: prefSuite) }
+    let legacy = Data(#"{"showHidden":{"a":true},"sort":{"a":"name"},"defaultColor":{"b":"sky"}}"#.utf8)
+    prefDefaults.set(legacy, forKey: "KuroCat.ToolOverrides")
+    let legacyPrefs = ToolPreferences(defaults: prefDefaults)
+    check(legacyPrefs.showHidden(for: "a", fallback: false), "legacy showHidden survives clipboard keys")
+    check(legacyPrefs.sort(for: "a", fallback: .foldersFirst) == .name, "legacy sort survives clipboard keys")
+    check(legacyPrefs.defaultNoteColor(for: "b", fallback: "lemon") == "sky", "legacy note color survives clipboard keys")
+    check(legacyPrefs.pasteByDefault(for: "clipboard", fallback: false) == false, "pasteByDefault falls back")
+    check(legacyPrefs.clipboardMaxItems(for: "clipboard", fallback: 200) == 200, "clipboardMaxItems falls back")
+    check(legacyPrefs.clipboardSearchMode(for: "clipboard", fallback: "mixed") == "mixed", "clipboardSearchMode falls back")
+
+    legacyPrefs.setPasteByDefault(true, for: "clipboard")
+    legacyPrefs.setClipboardMaxItems(500, for: "clipboard")
+    legacyPrefs.setClipboardSearchMode("fuzzy", for: "clipboard")
+    check(legacyPrefs.pasteByDefault(for: "clipboard", fallback: false), "pasteByDefault persists")
+    check(legacyPrefs.clipboardMaxItems(for: "clipboard", fallback: 200) == 500, "clipboardMaxItems persists")
+    check(legacyPrefs.clipboardSearchMode(for: "clipboard", fallback: "mixed") == "fuzzy", "clipboardSearchMode persists")
+    check(legacyPrefs.showHidden(for: "a", fallback: false), "showHidden survives clipboard writes")
+    check(legacyPrefs.sort(for: "a", fallback: .foldersFirst) == .name, "sort survives clipboard writes")
+
+    let reloaded = ToolPreferences(defaults: prefDefaults)
+    check(reloaded.pasteByDefault(for: "clipboard", fallback: false), "pasteByDefault survives reload")
+    check(reloaded.clipboardMaxItems(for: "clipboard", fallback: 200) == 500, "clipboardMaxItems survives reload")
+    check(reloaded.clipboardSearchMode(for: "clipboard", fallback: "mixed") == "fuzzy", "clipboardSearchMode survives reload")
+
+    check(legacyPrefs.clipboardWindowSize == CGSize(width: 360, height: 440), "clipboard window size default")
+    legacyPrefs.setClipboardWindowSize(CGSize(width: 50, height: 900))
+    check(legacyPrefs.clipboardWindowSize == CGSize(width: 280, height: 800), "clipboard window size clamps")
+    legacyPrefs.setClipboardWindowSize(CGSize(width: 400, height: 480))
+    check(legacyPrefs.clipboardWindowSize == CGSize(width: 400, height: 480), "clipboard window size persists")
+    check(legacyPrefs.clipboardPreviewWidth == 300, "clipboard preview width default")
+    legacyPrefs.setClipboardPreviewWidth(100)
+    check(legacyPrefs.clipboardPreviewWidth == 220, "clipboard preview width clamps")
+    legacyPrefs.setClipboardPreviewWidth(360)
+    check(legacyPrefs.clipboardPreviewWidth == 360, "clipboard preview width persists")
+}
+
+// Default clipboard shortcut and seeding.
+check(
+    KeyComboValidator.defaultClipboardCombo
+        == KeyCombo(keyCode: 9, carbonModifiers: UInt32(controlKey | optionKey)),
+    "default clipboard combo is control-option-V"
+)
+check(KeyComboValidator.defaultClipboardCombo.display == "⌃⌥V", "default clipboard combo display")
+
+do {
+    let (hkDefaults, hkSuite) = freshDefaults("clipboard-hotkey")
+    defer { hkDefaults.removePersistentDomain(forName: hkSuite) }
+    let hk = HotKeyStore(defaults: hkDefaults)
+    hk.seedDefaultIfNeeded(firstFileMenuID: "file-menu")
+    hk.seedDefaultStickyNotesIfNeeded(firstStickyNotesID: "sticky-notes")
+    hk.seedDefaultClipboardIfNeeded(firstClipboardID: "clipboard")
+    check(hk.binding(for: "clipboard")?.keyCode == 9, "clipboard hotkey seeded keyCode")
+    check(hk.binding(for: "clipboard")?.modifiers == UInt32(controlKey | optionKey), "clipboard hotkey seeded modifiers")
+    check(hk.binding(for: "file-menu")?.keyCode == 46, "file menu hotkey is untouched")
+    check(hk.binding(for: "sticky-notes")?.keyCode == 45, "sticky hotkey is untouched")
+    hk.setBinding(nil, for: "clipboard")
+    hk.seedDefaultClipboardIfNeeded(firstClipboardID: "clipboard")
+    check(hk.binding(for: "clipboard") == nil, "clipboard hotkey is not re-seeded after clear")
+}
+
+do {
+    let (hkDefaults, hkSuite) = freshDefaults("clipboard-hotkey-occupied")
+    defer { hkDefaults.removePersistentDomain(forName: hkSuite) }
+    let hk = HotKeyStore(defaults: hkDefaults)
+    hk.setBinding(
+        HotKeyBinding(keyCode: 9, modifiers: UInt32(controlKey | optionKey), savedAt: 1),
+        for: "other-tool"
+    )
+    hk.seedDefaultClipboardIfNeeded(firstClipboardID: "clipboard")
+    check(hk.binding(for: "clipboard") == nil, "clipboard hotkey does not steal an occupied combo")
+    check(hk.binding(for: "other-tool") != nil, "occupied clipboard combo keeps its owner")
+}
+
+do {
+    let (hkDefaults, hkSuite) = freshDefaults("clipboard-hotkey-existing")
+    defer { hkDefaults.removePersistentDomain(forName: hkSuite) }
+    let hk = HotKeyStore(defaults: hkDefaults)
+    hk.setBinding(
+        HotKeyBinding(keyCode: 1, modifiers: UInt32(cmdKey | shiftKey), savedAt: 1),
+        for: "clipboard"
+    )
+    hk.seedDefaultClipboardIfNeeded(firstClipboardID: "clipboard")
+    check(hk.binding(for: "clipboard")?.keyCode == 1, "clipboard hotkey does not clobber an existing binding")
+}
+
 if failures > 0 {
     print("\(failures) failure(s)")
     exit(1)
