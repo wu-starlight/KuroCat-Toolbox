@@ -935,6 +935,11 @@ check(CaptureExport.pixelRect(for: CGRect(x: 10, y: 20, width: 100, height: 50),
                               screenFrame: CGRect(x: 0, y: 0, width: 1000, height: 800), scale: 2)
       == CGRect(x: 20, y: 1460, width: 200, height: 100), "export pixel rect flips screen-local Y")
 
+// MARK: - Task 6: renderer intensity ranges
+
+check(AnnotationRenderer.intensityRange(for: .pixelate) == 6...32, "pixelate intensity range")
+check(AnnotationRenderer.intensityRange(for: .blur) == 4...24, "blur intensity range")
+
 if failures > 0 {
     print("\(failures) failure(s)")
     exit(1)

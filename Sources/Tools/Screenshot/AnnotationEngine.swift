@@ -1,5 +1,7 @@
 import Foundation
+import AppKit
 import CoreGraphics
+import CoreImage
 
 // MARK: - Colors and tools
 
@@ -517,5 +519,310 @@ enum CaptureExport {
         let width = (local.width * scale).rounded()
         let height = (local.height * scale).rounded()
         return CGRect(x: x, y: y, width: width, height: height)
+    }
+}
+
+// MARK: - Mosaic cache
+
+/// Pre-bakes the pixelate/blur version of the selection image once per
+/// (mode, intensity) so painting stays a cheap clip + draw.
+final class MosaicImageCache {
+    private let context = CIContext(options: [.useSoftwareRenderer: false])
+    private let cache = NSCache<NSString, CGImage>()
+
+    init() {
+        cache.countLimit = 8
+    }
+
+    func image(for base: CGImage, mode: MosaicMode, intensity: CGFloat) -> CGImage? {
+        let rounded = max(1, intensity.rounded())
+        let key = "\(ObjectIdentifier(base))|\(base.width)x\(base.height)|\(mode.rawValue)|\(Int(rounded))" as NSString
+        if let cached = cache.object(forKey: key) { return cached }
+
+        let input = CIImage(cgImage: base)
+        let output: CIImage
+        switch mode {
+        case .pixelate:
+            output = input.applyingFilter("CIPixellate", parameters: [
+                kCIInputScaleKey: rounded,
+                kCIInputCenterKey: CIVector(x: input.extent.midX, y: input.extent.midY)
+            ])
+        case .blur:
+            output = input.clampedToExtent()
+                .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: rounded])
+                .cropped(to: input.extent)
+        }
+
+        guard let result = context.createCGImage(output, from: input.extent) else { return nil }
+        cache.setObject(result, forKey: key)
+        return result
+    }
+
+    func clear() {
+        cache.removeAllObjects()
+    }
+}
+
+// MARK: - Renderer
+
+enum AnnotationRenderer {
+    static func intensityRange(for mode: MosaicMode) -> ClosedRange<CGFloat> {
+        switch mode {
+        case .pixelate: return 6...32
+        case .blur: return 4...24
+        }
+    }
+
+    /// Draws committed/draft objects in the AppKit bottom-left, selection-local
+    /// coordinate system (no Y flip). `mosaicImage` returns the pre-baked
+    /// filtered image for the selection at the requested mode/intensity.
+    static func draw(
+        objects: [AnnotationObject],
+        in context: CGContext,
+        selectionSize: CGSize,
+        mosaicImage: ((MosaicMode, CGFloat) -> CGImage?)?
+    ) {
+        for object in objects {
+            context.saveGState()
+            if object.eraseStrokes.isEmpty {
+                drawObject(object, in: context, selectionSize: selectionSize, mosaicImage: mosaicImage)
+            } else {
+                context.beginTransparencyLayer(auxiliaryInfo: nil)
+                drawObject(object, in: context, selectionSize: selectionSize, mosaicImage: mosaicImage)
+                context.setBlendMode(.clear)
+                context.setLineCap(.round)
+                context.setLineJoin(.round)
+                for stroke in object.eraseStrokes {
+                    context.setLineWidth(stroke.width)
+                    context.beginPath()
+                    if let first = stroke.points.first {
+                        context.move(to: first)
+                        for point in stroke.points.dropFirst() {
+                            context.addLine(to: point)
+                        }
+                        if stroke.points.count == 1 {
+                            context.addLine(to: CGPoint(x: first.x + 0.01, y: first.y))
+                        }
+                    }
+                    context.strokePath()
+                }
+                context.endTransparencyLayer()
+            }
+            context.restoreGState()
+        }
+    }
+
+    static func renderComposite(
+        baseImage: CGImage,
+        selection: CGRect,
+        screenFrame: CGRect,
+        scale: CGFloat,
+        objects: [AnnotationObject],
+        mosaicCache: MosaicImageCache
+    ) -> CGImage? {
+        let pixelRect = CaptureExport.pixelRect(
+            for: selection,
+            screenFrame: screenFrame,
+            scale: scale
+        )
+        let width = Int(pixelRect.width)
+        let height = Int(pixelRect.height)
+        guard width > 0, height > 0 else { return nil }
+        guard let cropped = baseImage.cropping(to: pixelRect),
+              let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(
+                data: nil,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: colorSpace,
+                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue
+              ) else {
+            return nil
+        }
+
+        // Bottom-left origin, no Y flip: draw the crop upright, then annotations
+        // in selection-local AppKit points at native Retina resolution.
+        context.draw(cropped, in: CGRect(x: 0, y: 0, width: width, height: height))
+        context.scaleBy(x: scale, y: scale)
+
+        let selectionSize = selection.standardized.size
+        draw(
+            objects: objects,
+            in: context,
+            selectionSize: selectionSize,
+            mosaicImage: { mode, intensity in
+                mosaicCache.image(for: cropped, mode: mode, intensity: intensity)
+            }
+        )
+
+        return context.makeImage()
+    }
+
+    // MARK: Object drawing
+
+    private static func drawObject(
+        _ object: AnnotationObject,
+        in context: CGContext,
+        selectionSize: CGSize,
+        mosaicImage: ((MosaicMode, CGFloat) -> CGImage?)?
+    ) {
+        let style = object.style
+        let stroke = cgColor(style.color)
+        context.setStrokeColor(stroke)
+        context.setFillColor(stroke)
+        context.setLineWidth(style.lineWidth)
+        context.setLineCap(.round)
+        context.setLineJoin(.round)
+
+        switch object.kind {
+        case .rectangle(let rect):
+            if style.filled {
+                context.fill(rect)
+            } else {
+                context.stroke(rect)
+            }
+
+        case .ellipse(let rect):
+            if style.filled {
+                context.fillEllipse(in: rect)
+            } else {
+                context.strokeEllipse(in: rect)
+            }
+
+        case .polyline(let points), .pen(let points):
+            let path = smoothedPath(points)
+            context.addPath(path)
+            context.strokePath()
+
+        case .highlighter(let points):
+            let path = smoothedPath(points)
+            context.addPath(path)
+            context.strokePath()
+
+        case .arrow(let start, let end):
+            drawArrow(from: start, to: end, style: style, in: context)
+
+        case .mosaic(let strokes, let rect, let mode, let region, let intensity):
+            guard let provider = mosaicImage,
+                  let filtered = provider(mode, intensity) else { return }
+            context.saveGState()
+            if region == .rectangle, let rect {
+                context.addRect(rect.standardized)
+                context.clip()
+            } else {
+                let clip = CGMutablePath()
+                for points in strokes {
+                    clip.addPath(smoothedPath(points))
+                }
+                let broad = clip.copy(
+                    strokingWithWidth: max(style.lineWidth, 1),
+                    lineCap: .round,
+                    lineJoin: .round,
+                    miterLimit: 10
+                )
+                context.addPath(broad)
+                context.clip()
+            }
+            context.draw(filtered, in: CGRect(origin: .zero, size: selectionSize))
+            context.restoreGState()
+
+        case .text(let text, let origin, _):
+            drawText(text, origin: origin, style: style, in: context)
+        }
+    }
+
+    private static func drawArrow(
+        from start: CGPoint,
+        to end: CGPoint,
+        style: AnnotationStyle,
+        in context: CGContext
+    ) {
+        let dx = end.x - start.x
+        let dy = end.y - start.y
+        let length = (dx * dx + dy * dy).squareRoot()
+        guard length > 0.0001 else { return }
+        let ux = dx / length
+        let uy = dy / length
+        let headLength = max(12, style.lineWidth * 3)
+        let headWidth = max(10, style.lineWidth * 3)
+        let base = CGPoint(x: end.x - ux * headLength, y: end.y - uy * headLength)
+        let px = -uy
+        let py = ux
+
+        context.setLineWidth(style.lineWidth)
+        context.setLineCap(.round)
+        context.move(to: start)
+        context.addLine(to: base)
+        context.strokePath()
+
+        context.beginPath()
+        context.move(to: end)
+        context.addLine(to: CGPoint(
+            x: base.x + px * headWidth / 2,
+            y: base.y + py * headWidth / 2
+        ))
+        context.addLine(to: CGPoint(
+            x: base.x - px * headWidth / 2,
+            y: base.y - py * headWidth / 2
+        ))
+        context.closePath()
+        context.fillPath()
+    }
+
+    private static func drawText(
+        _ text: String,
+        origin: CGPoint,
+        style: AnnotationStyle,
+        in context: CGContext
+    ) {
+        let nsContext = NSGraphicsContext(cgContext: context, flipped: false)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = nsContext
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: style.fontSize),
+            .foregroundColor: NSColor(
+                srgbRed: style.color.red,
+                green: style.color.green,
+                blue: style.color.blue,
+                alpha: style.color.alpha
+            )
+        ]
+        NSAttributedString(string: text, attributes: attributes).draw(at: origin)
+        NSGraphicsContext.restoreGraphicsState()
+    }
+
+    // MARK: Helpers
+
+    private static func cgColor(_ color: RGBAColor) -> CGColor {
+        NSColor(
+            srgbRed: color.red,
+            green: color.green,
+            blue: color.blue,
+            alpha: color.alpha
+        ).cgColor
+    }
+
+    private static func smoothedPath(_ points: [CGPoint]) -> CGPath {
+        let path = CGMutablePath()
+        guard let first = points.first else { return path }
+        if points.count == 1 {
+            path.addEllipse(in: CGRect(x: first.x - 0.5, y: first.y - 0.5, width: 1, height: 1))
+            return path
+        }
+        path.move(to: first)
+        if points.count == 2 {
+            path.addLine(to: points[1])
+            return path
+        }
+        for index in 1..<(points.count - 1) {
+            let current = points[index]
+            let next = points[index + 1]
+            let mid = CGPoint(x: (current.x + next.x) / 2, y: (current.y + next.y) / 2)
+            path.addQuadCurve(to: mid, control: current)
+        }
+        path.addLine(to: points[points.count - 1])
+        return path
     }
 }

@@ -5,7 +5,7 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
 swiftc -swift-version 5 -O -module-cache-path "$TMP/cache" \
-  -framework AppKit -framework Carbon \
+  -framework AppKit -framework Carbon -framework CoreImage -framework CoreGraphics \
   "$ROOT/Sources/Tools/ToolModel.swift" "$ROOT/Sources/Tools/FileMenuTool.swift" \
   "$ROOT/Sources/Tools/HotKeyManager.swift" \
   "$ROOT/Sources/Tools/Screenshot/ScreenshotCore.swift" \
