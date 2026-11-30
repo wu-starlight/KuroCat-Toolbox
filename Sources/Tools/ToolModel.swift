@@ -819,7 +819,7 @@ struct ToolRailLayout {
     static let padding: CGFloat = 5
     /// Slight overlap into the cat window's transparent side margin so the
     /// buttons read as attached to the cat rather than floating far away.
-    static let gap: CGFloat = -6
+    static let gap: CGFloat = -48
     static let edgeInset: CGFloat = 4
     static let maximumTools = 8
 
