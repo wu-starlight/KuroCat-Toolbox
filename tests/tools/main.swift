@@ -917,6 +917,7 @@ var plainNote = StickyNote()
 plainNote.body = "no tasks"
 check(plainNote.taskProgress == nil, "task progress is nil without tasks")
 check(StickyTasks.toggleMarkdownOrTaskPrefix("☐ buy") == "☑ buy", "toggling an open task checks it")
+check(StickyTasks.toggleMarkdownOrTaskPrefix("- [ ] todo") == "- [x] todo", "toggling a markdown open task checks it")
 check(StickyTasks.toggleMarkdownOrTaskPrefix("- [x] done") == "- [ ] done", "toggling a markdown task unchecks it")
 
 // Deck pagination.
@@ -1185,6 +1186,48 @@ check(
     StickyTaskInputLogic.newlineContinuation(for: "plain") == nil,
     "Return on plain text keeps normal behaviour"
 )
+
+@available(macOS 15.0, *)
+func makeTaskTextView(_ text: String) -> (TaskTextView, NSTextStorage) {
+    let storage = NSTextStorage(string: text)
+    let layout = HidingLayoutManager()
+    let container = NSTextContainer(size: NSSize(width: 420, height: 2000))
+    layout.addTextContainer(container)
+    storage.addLayoutManager(layout)
+    let view = TaskTextView(
+        frame: NSRect(x: 0, y: 0, width: 420, height: 2000),
+        textContainer: container
+    )
+    return (view, storage)
+}
+
+if #available(macOS 15.0, *) {
+    // Tab indentation and Return continuation must not consume the line break.
+    do {
+        let (view, storage) = makeTaskTextView("☐ Buy milk\nnext")
+        view.setSelectedRange(NSRange(location: 0, length: 0))
+        view.insertTab(nil)
+        check(storage.string == "  ☐ Buy milk\nnext", "Tab indents without eating the newline")
+        view.setSelectedRange(NSRange(location: 2, length: 0))
+        view.insertBacktab(nil)
+        check(storage.string == "☐ Buy milk\nnext", "Shift-Tab outdents without eating the newline")
+    }
+    do {
+        let (view, storage) = makeTaskTextView("☐ Buy milk\nnext")
+        view.setSelectedRange(NSRange(location: 10, length: 0))
+        view.insertNewline(nil)
+        check(
+            storage.string == "☐ Buy milk\n☐ \nnext",
+            "Return continues a task without merging the next line"
+        )
+    }
+    do {
+        let (view, storage) = makeTaskTextView("☐ \nnext")
+        view.setSelectedRange(NSRange(location: 2, length: 0))
+        view.insertNewline(nil)
+        check(storage.string == "\nnext", "Return on an empty task clears it without merging lines")
+    }
+}
 
 // MARK: - Sticky Notes Task 5: deck geometry
 

@@ -227,7 +227,8 @@ enum StickyTasks {
         }
         let checkedRange = match.range(at: 1)
         let checked = ns.substring(with: checkedRange)
-        let flipped = checked.isEmpty ? "x" : " "
+        let isDone = checked.lowercased() == "x"
+        let flipped = isDone ? " " : "x"
         return ns.replacingCharacters(in: checkedRange, with: flipped)
     }
 

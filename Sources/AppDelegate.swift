@@ -1000,6 +1000,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.installToolToastHandlers()
             self.applyToolHotKeys()
             self.toolRail?.reloadTools()
+            self.syncStickyNotesVisibility()
         }
 
         toolRail = ToolRailController(overlayWindow: overlayWindow, registry: .shared)

@@ -393,19 +393,20 @@ final class TaskTextView: NSTextView {
         let lineRange = ns.lineRange(for: NSRange(location: min(selection.location, ns.length), length: 0))
         let contentsRange = ns.range(of: "\n", options: [], range: lineRange)
         let contentEnd = contentsRange.location == NSNotFound ? NSMaxRange(lineRange) : contentsRange.location
-        let lineText = ns.substring(with: NSRange(
+        let contentRange = NSRange(
             location: lineRange.location,
             length: max(0, contentEnd - lineRange.location)
-        ))
+        )
+        let lineText = ns.substring(with: contentRange)
 
         // 1. Task checklist. The pure helper owns the continuation rules.
         if let continuation = StickyTaskInputLogic.newlineContinuation(for: lineText) {
             if continuation.isEmpty {
                 let replacement = ""
-                if shouldChangeText(in: lineRange, replacementString: replacement) {
-                    storage.replaceCharacters(in: lineRange, with: replacement)
+                if shouldChangeText(in: contentRange, replacementString: replacement) {
+                    storage.replaceCharacters(in: contentRange, with: replacement)
                     didChangeText()
-                    setSelectedRange(NSRange(location: lineRange.location, length: 0))
+                    setSelectedRange(NSRange(location: contentRange.location, length: 0))
                     return true
                 }
             } else if shouldChangeText(in: selection, replacementString: continuation) {
@@ -451,10 +452,11 @@ final class TaskTextView: NSTextView {
         let lineRange = ns.lineRange(for: NSRange(location: min(selection.location, ns.length), length: 0))
         let contentsRange = ns.range(of: "\n", options: [], range: lineRange)
         let contentEnd = contentsRange.location == NSNotFound ? NSMaxRange(lineRange) : contentsRange.location
-        let lineText = ns.substring(with: NSRange(
+        let contentRange = NSRange(
             location: lineRange.location,
             length: max(0, contentEnd - lineRange.location)
-        ))
+        )
+        let lineText = ns.substring(with: contentRange)
 
         let bulletOrTaskPattern = try! NSRegularExpression(
             pattern: "^([ \\t]*)([-*+]|[\u{2610}\u{2611}])[ \\t]+(.*)$"
@@ -468,31 +470,24 @@ final class TaskTextView: NSTextView {
         let marker = (lineText as NSString).substring(with: match.range(at: 2))
         let rest = (lineText as NSString).substring(with: match.range(at: 3))
         let newIndent: String
-        let removed: Int
         if !shift {
             newIndent = indent + "  "
-            removed = -2
         } else if indent.hasPrefix("\t") {
             newIndent = String(indent.dropFirst())
-            removed = 1
         } else if indent.hasPrefix("  ") {
             newIndent = String(indent.dropFirst(2))
-            removed = 2
         } else if !indent.isEmpty {
             newIndent = String(indent.dropFirst())
-            removed = 1
         } else {
             return true
         }
 
         let newLine = "\(newIndent)\(marker) \(rest)"
-        guard shouldChangeText(in: lineRange, replacementString: newLine) else { return true }
-        storage.replaceCharacters(in: lineRange, with: newLine)
+        guard shouldChangeText(in: contentRange, replacementString: newLine) else { return true }
+        let delta = (newLine as NSString).length - contentRange.length
+        storage.replaceCharacters(in: contentRange, with: newLine)
         didChangeText()
-        setSelectedRange(NSRange(
-            location: max(0, selection.location + (removed < 0 ? -removed : -removed)),
-            length: 0
-        ))
+        setSelectedRange(NSRange(location: max(0, selection.location + delta), length: 0))
         return true
     }
 }
@@ -813,6 +808,8 @@ struct StickyNoteCardView: View {
     var fontSize: CGFloat = 13.5
     var markdownEnabled: Bool = true
     var showsSpine: Bool = true
+    var showsHeader: Bool = true
+    var showsShadow: Bool = true
     var onPinToggle: () -> Void = {}
     var onNewNote: () -> Void = {}
     var onDeleteNote: () -> Void = {}
@@ -864,7 +861,11 @@ struct StickyNoteCardView: View {
                     endPoint: .bottom
                 )
             )
-            .shadow(color: .black.opacity(0.28), radius: 18, y: 6)
+            .shadow(
+                color: showsShadow ? .black.opacity(0.28) : .clear,
+                radius: showsShadow ? 18 : 0,
+                y: showsShadow ? 6 : 0
+            )
     }
 
     private func spine(_ note: StickyNote) -> some View {
@@ -900,7 +901,7 @@ struct StickyNoteCardView: View {
 
     private func sheet(_ note: StickyNote) -> some View {
         VStack(spacing: 0) {
-            header(note)
+            if showsHeader { header(note) }
             if isFinding { findBar(note) }
             StickyNoteTextView(
                 text: textBinding,

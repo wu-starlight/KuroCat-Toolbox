@@ -519,6 +519,7 @@ final class PinnedNoteManager: NSObject, NSWindowDelegate {
     private var panels: [String: PinnedNotePanel] = [:]
     private var store: StickyNotesStore?
     private(set) var isHidden = false
+    var defaultColorIndex = 0
 
     var pinnedCount: Int { panels.count }
 
@@ -538,11 +539,7 @@ final class PinnedNoteManager: NSObject, NSWindowDelegate {
         noteID: String,
         store: StickyNotesStore,
         origin: CGPoint,
-        size: CGSize,
-        onUnpin: @escaping () -> Void,
-        onNewNote: @escaping () -> Void,
-        onDelete: @escaping () -> Void,
-        onClose: @escaping () -> Void
+        size: CGSize
     ) {
         self.store = store
         if let existing = panels[noteID] {
@@ -559,10 +556,13 @@ final class PinnedNoteManager: NSObject, NSWindowDelegate {
         panel.contentView = NSHostingView(rootView: PinnedNoteView(
             noteID: noteID,
             store: store,
-            onUnpin: onUnpin,
-            onNewNote: onNewNote,
-            onDelete: onDelete,
-            onClose: onClose
+            onUnpin: { [weak self] in self?.dismiss(noteID) },
+            onNewNote: { [weak self] in self?.createPinnedNote(store: store) },
+            onDelete: { [weak self] in
+                store.delete(id: noteID)
+                self?.dismiss(noteID)
+            },
+            onClose: { [weak self] in self?.dismiss(noteID) }
         ))
         panel.contentView?.layoutSubtreeIfNeeded()
         panels[noteID] = panel
@@ -570,6 +570,34 @@ final class PinnedNoteManager: NSObject, NSWindowDelegate {
         isHidden = false
         panel.orderFrontRegardless()
         panel.makeKeyAndOrderFront(nil)
+    }
+
+    /// New-note button on a pinned card: create another note and pin it in the
+    /// free cascade slot. Lives here so panels survive `ToolRegistry.reload()`
+    /// without holding closures that point at an old tool instance.
+    func createPinnedNote(store: StickyNotesStore) {
+        guard panels.count < Self.maximumPanels else { return }
+        let note = store.create(defaultColorIndex: defaultColorIndex)
+        let size = CGSize(
+            width: note.pinnedWidth ?? 340,
+            height: note.pinnedHeight ?? 300
+        )
+        let visibleFrame = NSScreen.main?.visibleFrame
+            ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let fallback = CGRect(
+            x: visibleFrame.midX - size.width / 2,
+            y: visibleFrame.midY - size.height / 2,
+            width: size.width,
+            height: size.height
+        )
+        let origin = StickyNotesDeckLayout.pinnedOrigin(
+            preferred: nil,
+            size: size,
+            fallbackDeckFrame: fallback,
+            existingFrames: visibleFrames,
+            visibleFrame: visibleFrame
+        )
+        present(noteID: note.id, store: store, origin: origin, size: size)
     }
 
     func dismiss(_ noteID: String) {

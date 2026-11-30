@@ -25,10 +25,12 @@ final class StickyNotesTool: NSObject, KuroTool, KuroToolType {
     private var deckPanel: StickyNotesDeckPanel?
     private var deckModel: StickyNotesDeckModel?
     private var previousApp: NSRunningApplication?
+    private var anchorScreenRect: CGRect?
     private var monitors: [Any] = []
     private var resignObserver: NSObjectProtocol?
     private var cancellables = Set<AnyCancellable>()
     private var isClosing = false
+    private var environmentHidden = false
 
     lazy var pinnedManager = PinnedNoteManager.shared(for: options.storageDir)
 
@@ -65,6 +67,14 @@ final class StickyNotesTool: NSObject, KuroTool, KuroToolType {
 
     static func make(config: ToolConfig) throws -> any KuroTool {
         try StickyNotesTool(config: config)
+    }
+
+    deinit {
+        removeMonitors()
+        if deckPanel != nil {
+            deckPanel?.orderOut(nil)
+            ToolOverlayCoordinator.shared.endPresentation()
+        }
     }
 
     // MARK: Activation
@@ -127,6 +137,7 @@ final class StickyNotesTool: NSObject, KuroTool, KuroToolType {
         panel.contentView?.layoutSubtreeIfNeeded()
 
         previousApp = frontmostOtherApp()
+        anchorScreenRect = anchorRect
         activateApplication()
         ToolOverlayCoordinator.shared.beginPresentation()
         deckPanel = panel
@@ -209,50 +220,18 @@ final class StickyNotesTool: NSObject, KuroTool, KuroToolType {
         origin: CGPoint,
         size: CGSize
     ) {
-        pinnedManager.present(
-            noteID: noteID,
-            store: store,
-            origin: origin,
-            size: size,
-            onUnpin: { [weak self] in self?.pinnedManager.dismiss(noteID) },
-            onNewNote: { [weak self] in self?.newPinnedNote() },
-            onDelete: { [weak self] in
-                store.delete(id: noteID)
-                self?.pinnedManager.dismiss(noteID)
-            },
-            onClose: { [weak self] in self?.pinnedManager.dismiss(noteID) }
-        )
-    }
-
-    private func newPinnedNote() {
-        let store = ensureStore()
-        let fresh = store.create(defaultColorIndex: options.defaultColorIndex)
-        let size = CGSize(
-            width: fresh.pinnedWidth ?? 340,
-            height: fresh.pinnedHeight ?? 300
-        )
-        let visibleFrame = NSScreen.main?.visibleFrame
-            ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
-        let fallback = CGRect(
-            x: visibleFrame.midX - size.width / 2,
-            y: visibleFrame.midY - size.height / 2,
-            width: size.width,
-            height: size.height
-        )
-        let origin = StickyNotesDeckLayout.pinnedOrigin(
-            preferred: nil,
-            size: size,
-            fallbackDeckFrame: fallback,
-            existingFrames: pinnedManager.visibleFrames,
-            visibleFrame: visibleFrame
-        )
-        presentPinned(noteID: fresh.id, store: store, origin: origin, size: size)
+        pinnedManager.defaultColorIndex = options.defaultColorIndex
+        pinnedManager.present(noteID: noteID, store: store, origin: origin, size: size)
+        // Pinning from a deck opened during OBS/fullscreen must not surface a
+        // panel into a capture or a hidden desktop.
+        if environmentHidden { pinnedManager.hideAll() }
     }
 
     // MARK: Environment
 
     /// OBS capture, fullscreen auto-hide, screen sleep or tools disabled.
     func setEnvironmentHidden(_ hidden: Bool) {
+        environmentHidden = hidden
         if hidden {
             closeDeck(restoreFocus: false)
             pinnedManager.hideAll()
@@ -293,6 +272,7 @@ final class StickyNotesTool: NSObject, KuroTool, KuroToolType {
         panel.orderOut(nil)
         deckPanel = nil
         deckModel = nil
+        anchorScreenRect = nil
         ToolOverlayCoordinator.shared.endPresentation()
         isClosing = false
 
@@ -369,6 +349,28 @@ final class StickyNotesTool: NSObject, KuroTool, KuroToolType {
         }
         if let esc { monitors.append(esc) }
 
+        // Clicks inside our own app also count as "outside the deck" (cat
+        // body, another tool button, settings). The anchor button itself is
+        // exempt so its own action can toggle the deck closed.
+        let localClick = NSEvent.addLocalMonitorForEvents(
+            matching: [.leftMouseDown, .rightMouseDown]
+        ) { [weak self] event in
+            guard let self, !self.isClosing, let deck = self.deckPanel else { return event }
+            if event.window === deck { return event }
+            if deck.childWindows?.contains(where: { $0 === event.window }) == true {
+                return event
+            }
+            let point = NSEvent.mouseLocation
+            if deck.frame.contains(point) { return event }
+            if let anchor = self.anchorScreenRect, anchor.contains(point) { return event }
+            if self.pinnedManager.visibleFrames.contains(where: { $0.contains(point) }) {
+                return event
+            }
+            self.closeDeck(restoreFocus: false)
+            return event
+        }
+        if let localClick { monitors.append(localClick) }
+
         let outside = NSEvent.addGlobalMonitorForEvents(
             matching: [.leftMouseDown, .rightMouseDown]
         ) { [weak self] _ in
@@ -380,7 +382,9 @@ final class StickyNotesTool: NSObject, KuroTool, KuroToolType {
                 if self.pinnedManager.visibleFrames.contains(where: { $0.contains(point) }) {
                     return
                 }
-                self.closeDeck(restoreFocus: true)
+                // The click itself decides the new foreground app; do not pull
+                // focus back to the app that was frontmost when the deck opened.
+                self.closeDeck(restoreFocus: false)
             }
         }
         if let outside { monitors.append(outside) }
