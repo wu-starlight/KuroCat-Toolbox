@@ -1,0 +1,171 @@
+import Foundation
+import AppKit
+
+// MARK: - Input expansion
+
+/// Expands Finder drops and folder selections into a flat list of image files.
+/// Directories are scanned exactly one level deep, non-image files are skipped,
+/// standardized duplicates are collapsed and the result is capped.
+///
+/// Kept outside the architecture gate so the expansion rules stay testable on
+/// every host architecture.
+enum ImageInputScanner {
+    static let defaultMaxFiles = 200
+
+    /// Extensions the macOS decoder (ImageIO) can read for this tool.
+    static let supportedExtensions: Set<String> = [
+        "png", "jpg", "jpeg", "heic", "webp", "gif", "tiff", "bmp", "avif"
+    ]
+
+    static func isSupportedImage(_ url: URL) -> Bool {
+        supportedExtensions.contains(url.pathExtension.lowercased())
+    }
+
+    static func expandURLs(_ urls: [URL], maxFiles: Int = defaultMaxFiles) -> [URL] {
+        guard maxFiles > 0 else { return [] }
+
+        var results: [URL] = []
+        var seenPaths = Set<String>()
+
+        func append(_ url: URL) {
+            guard results.count < maxFiles else { return }
+            let standardized = url.standardizedFileURL
+            guard !seenPaths.contains(standardized.path) else { return }
+            seenPaths.insert(standardized.path)
+            results.append(standardized)
+        }
+
+        for url in urls {
+            guard results.count < maxFiles else { break }
+            let standardized = url.standardizedFileURL
+
+            var isDirectory: ObjCBool = false
+            let exists = FileManager.default.fileExists(
+                atPath: standardized.path,
+                isDirectory: &isDirectory
+            )
+
+            if exists, isDirectory.boolValue {
+                // One level only: `contentsOfDirectory` is not recursive, and
+                // nested directories are skipped below.
+                let contents = (try? FileManager.default.contentsOfDirectory(
+                    at: standardized,
+                    includingPropertiesForKeys: [.isDirectoryKey],
+                    options: [.skipsHiddenFiles]
+                )) ?? []
+
+                let sorted = contents.sorted {
+                    $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent)
+                        == .orderedAscending
+                }
+                for child in sorted {
+                    guard results.count < maxFiles else { break }
+                    let values = try? child.resourceValues(forKeys: [.isDirectoryKey])
+                    if values?.isDirectory == true { continue }
+                    guard isSupportedImage(child) else { continue }
+                    append(child)
+                }
+            } else if isSupportedImage(standardized) {
+                append(standardized)
+            }
+        }
+
+        return results
+    }
+}
+
+// MARK: - Tool
+
+#if arch(arm64) && KURO_HAS_IMAGE_CORE
+
+final class ImageProcessorTool: NSObject, KuroTool, KuroToolType {
+    static let typeID = "imageProcessor"
+
+    let id: String
+    let title: String
+    let iconKey: String
+    let order: Int
+    let isEnabled: Bool
+
+    /// Values parsed from `image-processor.json`.
+    let options: ImageProcessorOptions
+    let preferences: ToolPreferences
+
+    var onToast: ((String) -> Void)?
+
+    private var imageWindowController: ImageProcessorWindowController?
+
+    init(config: ToolConfig, preferences: ToolPreferences = .shared) throws {
+        options = try ImageProcessorOptions.parse(config)
+        self.preferences = preferences
+        id = config.id
+        title = config.title
+        iconKey = config.iconKey
+        order = config.order
+        isEnabled = config.enabled
+        super.init()
+    }
+
+    static func make(config: ToolConfig) throws -> any KuroTool {
+        try ImageProcessorTool(config: config)
+    }
+
+    /// Config defaults with the per-tool `ToolPreferences` overrides applied.
+    var effectiveDefaults: ImageProcessorOptions {
+        ImageProcessorOptions(
+            defaultFormat: preferences.imageDefaultFormat(
+                for: id,
+                fallback: options.defaultFormat
+            ),
+            defaultQuality: preferences.imageDefaultQuality(
+                for: id,
+                fallback: options.defaultQuality
+            ),
+            outputSuffix: preferences.imageOutputSuffix(
+                for: id,
+                fallback: options.outputSuffix
+            )
+        )
+    }
+
+    // MARK: KuroTool
+
+    var acceptsFileDrops: Bool { true }
+    var settingsFolderURL: URL? { nil }
+    var isModalPanelActive: Bool { imageWindowController?.isModalPanelActive ?? false }
+
+    func activate(from anchor: ToolAnchor) {
+        let controller = ensureWindowController()
+        controller.presentWindow()
+    }
+
+    func handleDroppedFiles(_ urls: [URL], from anchor: ToolAnchor) {
+        let controller = ensureWindowController()
+        controller.presentWindow()
+        controller.ingestDroppedURLs(urls)
+    }
+
+    func closeOwnedWindows() {
+        imageWindowController?.closeAndReleaseMemory()
+        imageWindowController = nil
+    }
+
+    // MARK: Window lifecycle
+
+    private func ensureWindowController() -> ImageProcessorWindowController {
+        if let existing = imageWindowController {
+            return existing
+        }
+        let controller = ImageProcessorWindowController(
+            toolID: id,
+            defaults: effectiveDefaults
+        )
+        controller.onToast = { [weak self] message in
+            self?.onToast?(message)
+        }
+        imageWindowController = controller
+        return controller
+    }
+}
+
+#endif

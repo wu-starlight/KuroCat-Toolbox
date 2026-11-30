@@ -4625,6 +4625,143 @@ do {
     check(!unknown.text.contains("%"), "zero original bytes omits the percentage")
 }
 
+// MARK: - Image Processor Task 6: ImageInputScanner
+
+do {
+    let dir = makeTempDir("image-scan")
+    let nested = dir.appendingPathComponent("nested", isDirectory: true)
+    try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+
+    let imageNames = [
+        "a.png", "b.JPG", "c.jpeg", "d.heic", "e.webp",
+        "f.gif", "g.tiff", "h.bmp", "i.avif"
+    ]
+    for name in imageNames {
+        _ = FileManager.default.createFile(
+            atPath: dir.appendingPathComponent(name).path,
+            contents: Data([0])
+        )
+    }
+    try "not an image".write(
+        to: dir.appendingPathComponent("note.txt"),
+        atomically: true,
+        encoding: .utf8
+    )
+    _ = FileManager.default.createFile(
+        atPath: nested.appendingPathComponent("nested.png").path,
+        contents: Data([0])
+    )
+
+    let scanned = ImageInputScanner.expandURLs([dir])
+    let scannedNames = Set(scanned.map(\.lastPathComponent))
+    check(scanned.count == imageNames.count, "directory scan keeps every supported image")
+    check(
+        Set(scanned.map { $0.pathExtension.lowercased() })
+            == Set(["png", "jpg", "jpeg", "heic", "webp", "gif", "tiff", "bmp", "avif"]),
+        "directory scan includes all supported extensions"
+    )
+    check(!scannedNames.contains("note.txt"), "directory scan skips non-image files")
+    check(
+        !scannedNames.contains("nested.png"),
+        "directory scan does not descend into nested subdirectories"
+    )
+
+    let duplicates = ImageInputScanner.expandURLs([
+        dir.appendingPathComponent("a.png"),
+        dir.appendingPathComponent("a.png"),
+        dir.appendingPathComponent("./a.png")
+    ])
+    check(duplicates.count == 1, "standardized duplicate URLs are deduplicated")
+    check(duplicates.first?.lastPathComponent == "a.png", "deduplicated URL is kept")
+
+    check(
+        ImageInputScanner.expandURLs([dir.appendingPathComponent("note.txt")]).isEmpty,
+        "explicit non-image file is skipped"
+    )
+    check(
+        ImageInputScanner.expandURLs([dir], maxFiles: 3).count == 3,
+        "maxFiles caps the expanded result"
+    )
+    check(
+        ImageInputScanner.expandURLs([dir], maxFiles: 0).isEmpty,
+        "maxFiles zero returns no files"
+    )
+
+    let bulk = makeTempDir("image-scan-bulk")
+    for index in 0..<205 {
+        _ = FileManager.default.createFile(
+            atPath: bulk.appendingPathComponent("img-\(index).png").path,
+            contents: Data([0])
+        )
+    }
+    check(
+        ImageInputScanner.expandURLs([bulk]).count == 200,
+        "default scan caps at 200 images"
+    )
+} catch {
+    check(false, "image input scanner setup failed: \(error)")
+}
+
+// MARK: - Image Processor Task 6: ImageProcessorTool
+
+#if arch(arm64) && KURO_HAS_IMAGE_CORE
+
+do {
+    let toolID = "img-\(UUID().uuidString.prefix(8))"
+    let configJSON = """
+    {"schemaVersion":1,"id":"\(toolID)","type":"imageProcessor","title":"Images",\
+    "icon":"image","order":20,"config":\
+    {"defaultFormat":"png","defaultQuality":60,"outputSuffix":"_small"}}
+    """
+    let config = try parse(configJSON, filename: "image-processor.json", base: optionsBase)
+    let made = try ImageProcessorTool.make(config: config)
+
+    check(ImageProcessorTool.typeID == "imageProcessor", "ImageProcessorTool typeID")
+    if let tool = made as? ImageProcessorTool {
+        check(tool.id == toolID, "ImageProcessorTool keeps id")
+        check(tool.title == "Images", "ImageProcessorTool keeps title")
+        check(tool.iconKey == "image", "ImageProcessorTool keeps icon")
+        check(tool.order == 20, "ImageProcessorTool keeps order")
+        check(tool.isEnabled, "ImageProcessorTool keeps enabled")
+        check(tool.options.defaultFormat == .png, "ImageProcessorTool parses default format")
+        check(tool.options.defaultQuality == 60, "ImageProcessorTool parses default quality")
+        check(tool.options.outputSuffix == "_small", "ImageProcessorTool parses output suffix")
+        check(tool.acceptsFileDrops, "ImageProcessorTool accepts file drops")
+        check(tool.settingsFolderURL == nil, "ImageProcessorTool has no settings folder")
+        check(
+            tool.effectiveDefaults == tool.options,
+            "ImageProcessorTool falls back to config defaults"
+        )
+
+        let (prefDefaults, prefSuite) = freshDefaults("image-tool-prefs")
+        defer { prefDefaults.removePersistentDomain(forName: prefSuite) }
+        let prefs = ToolPreferences(defaults: prefDefaults)
+        prefs.setImageDefaultFormat(.gif, for: toolID)
+        prefs.setImageDefaultQuality(42, for: toolID)
+        prefs.setImageOutputSuffix("_pref", for: toolID)
+
+        let overridden = try ImageProcessorTool(config: config, preferences: prefs)
+        check(
+            overridden.effectiveDefaults.defaultFormat == .gif,
+            "ImageProcessorTool applies default format override"
+        )
+        check(
+            overridden.effectiveDefaults.defaultQuality == 42,
+            "ImageProcessorTool applies default quality override"
+        )
+        check(
+            overridden.effectiveDefaults.outputSuffix == "_pref",
+            "ImageProcessorTool applies output suffix override"
+        )
+    } else {
+        check(false, "ImageProcessorTool.make returns ImageProcessorTool")
+    }
+} catch {
+    check(false, "ImageProcessorTool make failed: \(error)")
+}
+
+#endif
+
 if failures > 0 {
     print("\(failures) failure(s)")
     exit(1)
