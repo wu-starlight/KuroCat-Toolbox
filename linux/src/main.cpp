@@ -3265,7 +3265,11 @@ static gboolean onFrameTick(gpointer) {
 
     // Geometry comes from configure-event; re-sync occasionally as a safety net.
     if (now - g_app->lastGeometryRefresh > 3.0) refreshWindowGeometry(*g_app);
-    int winX = g_app->winX, winY = g_app->winY, winW = g_app->winW, winH = g_app->winH;
+    // XQueryPointer uses root pixels; the GTK window geometry uses logical units.
+    const int cursorScale = g_app->input.cursorUsesX11RootPixels()
+        ? gtk_widget_get_scale_factor(g_app->window) : 1;
+    const int winX = g_app->winX * cursorScale, winY = g_app->winY * cursorScale;
+    const int winW = g_app->winW * cursorScale, winH = g_app->winH * cursorScale;
 
     // Petting detection using global cursor position (works in Smart AND Full Click-Through modes!)
     if (g_app->input.hasExactCursorPosition() &&
