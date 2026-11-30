@@ -656,6 +656,188 @@ check(prefs.copyPathModifiers == UInt32(cmdKey | shiftKey), "copy path modifier 
 prefs.setTerminalModifiers(UInt32(optionKey | shiftKey))
 check(prefs.terminalModifiers == UInt32(optionKey | shiftKey), "terminal modifier persists")
 
+// MARK: - Sticky Notes Task 1: icon keys, seed, ignored type, prefs, coordinator, hotkey
+
+check(ToolIconKey.known.contains("noty"), "known icon list contains noty")
+check(ToolIconKey.known.contains("note"), "known icon list contains note")
+check(ToolIconKey.sfSymbol(for: "note") == "note.text", "note icon maps to note.text")
+check(ToolIconKey.sfSymbol(for: "noty") == "note.text", "noty icon falls back to note.text")
+
+// One-time default sticky-notes config, including existing quick-access configs.
+do {
+    let (seedDefaults, seedSuite) = freshDefaults("sticky-config-seed")
+    defer { seedDefaults.removePersistentDomain(forName: seedSuite) }
+    let toolsDir = makeTempDir("sticky-tools")
+    let notesDir = makeTempDir("sticky-notes-dir")
+    let quick = """
+    {"schemaVersion":1,"id":"quick-access","type":"fileMenu","title":"Quick","config":{"root":"~"}}
+    """
+    try quick.write(
+        to: toolsDir.appendingPathComponent("quick-access.json"),
+        atomically: true,
+        encoding: .utf8
+    )
+
+    ToolConfigLoader.ensureDefaultStickyNotesIfNeeded(
+        toolsDirectory: toolsDir,
+        notesDirectory: notesDir,
+        defaults: seedDefaults
+    )
+    let stickyURL = toolsDir.appendingPathComponent("sticky-notes.json")
+    check(FileManager.default.fileExists(atPath: stickyURL.path), "default sticky-notes.json is created")
+    do {
+        let config = try ToolConfigLoader.parse(
+            data: Data(contentsOf: stickyURL),
+            filename: "sticky-notes.json",
+            sourceURL: stickyURL
+        )
+        check(config.type == "stickyNotes", "default sticky config type")
+        check(config.id == "sticky-notes", "default sticky config id")
+        check(config.iconKey == "noty", "default sticky config icon")
+        check(config.order == 10, "default sticky config order")
+        check(config.options["storageDir"] as? String == notesDir.path, "default sticky storageDir")
+        check(seedDefaults.bool(forKey: "KuroCat.DefaultStickyNotesSeeded"), "seed flag set")
+    } catch {
+        check(false, "default sticky config should parse: \(error)")
+    }
+
+    // Deleting it must not resurrect it once the one-time flag is set.
+    try FileManager.default.removeItem(at: stickyURL)
+    ToolConfigLoader.ensureDefaultStickyNotesIfNeeded(
+        toolsDirectory: toolsDir,
+        notesDirectory: notesDir,
+        defaults: seedDefaults
+    )
+    check(
+        !FileManager.default.fileExists(atPath: stickyURL.path),
+        "deleted sticky config is not recreated"
+    )
+} catch {
+    check(false, "sticky config seed setup failed: \(error)")
+}
+
+// Unsupported stickyNotes configs are silently skipped on macOS < 15.
+do {
+    let dir = makeTempDir("ignore-sticky-type")
+    let text = """
+    {"schemaVersion":1,"id":"sticky-notes","type":"stickyNotes","title":"Notes","icon":"noty","order":10,"config":{}}
+    """
+    try text.write(to: dir.appendingPathComponent("sticky-notes.json"), atomically: true, encoding: .utf8)
+    let registry = ToolRegistry(directory: dir)
+    registry.ignoreUnsupportedType("stickyNotes")
+    registry.reload()
+    check(registry.tools.isEmpty, "ignored sticky type produces no tools")
+    check(registry.issues.isEmpty, "ignored sticky type produces no issues")
+} catch {
+    check(false, "ignored sticky type setup failed: \(error)")
+}
+
+// Legacy ToolPreferences JSON keeps existing overrides and gains note defaults.
+do {
+    let (prefDefaults, prefSuite) = freshDefaults("legacy-overrides")
+    defer { prefDefaults.removePersistentDomain(forName: prefSuite) }
+    let legacy = Data(#"{"showHidden":{"a":true},"sort":{"a":"name"}}"#.utf8)
+    prefDefaults.set(legacy, forKey: "KuroCat.ToolOverrides")
+    let legacyPrefs = ToolPreferences(defaults: prefDefaults)
+    check(legacyPrefs.showHidden(for: "a", fallback: false), "legacy showHidden survives new key")
+    check(legacyPrefs.sort(for: "a", fallback: .foldersFirst) == .name, "legacy sort survives new key")
+    check(
+        legacyPrefs.defaultNoteColor(for: "sticky-notes", fallback: "lemon") == "lemon",
+        "default note color falls back"
+    )
+    legacyPrefs.setDefaultNoteColor("sky", for: "sticky-notes")
+    check(
+        legacyPrefs.defaultNoteColor(for: "sticky-notes", fallback: "lemon") == "sky",
+        "default note color persists"
+    )
+    check(legacyPrefs.showHidden(for: "a", fallback: false), "showHidden preserved after note color write")
+    check(legacyPrefs.sort(for: "a", fallback: .foldersFirst) == .name, "sort preserved after note color write")
+    check(
+        ToolPreferences(defaults: prefDefaults).defaultNoteColor(for: "sticky-notes", fallback: "lemon") == "sky",
+        "default note color survives reload"
+    )
+}
+
+// Overlay coordinator reference counting and transition notifications.
+do {
+    let coordinator = ToolOverlayCoordinator.shared
+    var begins = 0
+    var closes = 0
+    let beginToken = NotificationCenter.default.addObserver(
+        forName: ToolOverlayCoordinator.didBegin,
+        object: nil,
+        queue: nil
+    ) { _ in begins += 1 }
+    let closeToken = NotificationCenter.default.addObserver(
+        forName: ToolOverlayCoordinator.didClose,
+        object: nil,
+        queue: nil
+    ) { _ in closes += 1 }
+    defer {
+        NotificationCenter.default.removeObserver(beginToken)
+        NotificationCenter.default.removeObserver(closeToken)
+    }
+
+    coordinator.beginPresentation()
+    coordinator.beginPresentation()
+    check(coordinator.isPresenting, "coordinator is presenting after begin")
+    check(begins == 1, "didBegin posts only on 0 -> 1")
+    coordinator.endPresentation()
+    check(coordinator.isPresenting, "coordinator remains presenting after nested end")
+    check(closes == 0, "didClose does not post while still presenting")
+    coordinator.endPresentation()
+    check(!coordinator.isPresenting, "coordinator stops presenting after final end")
+    check(closes == 1, "didClose posts only on 1 -> 0")
+}
+
+// Sticky notes default shortcut seeding.
+check(
+    KeyComboValidator.defaultStickyNotesCombo
+        == KeyCombo(keyCode: 45, carbonModifiers: UInt32(controlKey | optionKey)),
+    "default sticky combo is control-option-N"
+)
+check(KeyComboValidator.defaultStickyNotesCombo.display == "⌃⌥N", "default sticky combo display")
+
+do {
+    let (hkDefaults, hkSuite) = freshDefaults("sticky-hotkey")
+    defer { hkDefaults.removePersistentDomain(forName: hkSuite) }
+    let hk = HotKeyStore(defaults: hkDefaults)
+    hk.seedDefaultStickyNotesIfNeeded(firstStickyNotesID: "sticky-notes")
+    check(hk.binding(for: "sticky-notes")?.keyCode == 45, "sticky hotkey seeded keyCode")
+    check(
+        hk.binding(for: "sticky-notes")?.modifiers == UInt32(controlKey | optionKey),
+        "sticky hotkey seeded modifiers"
+    )
+    hk.setBinding(nil, for: "sticky-notes")
+    hk.seedDefaultStickyNotesIfNeeded(firstStickyNotesID: "sticky-notes")
+    check(hk.binding(for: "sticky-notes") == nil, "sticky hotkey is not re-seeded after clear")
+}
+
+do {
+    let (hkDefaults, hkSuite) = freshDefaults("sticky-hotkey-occupied")
+    defer { hkDefaults.removePersistentDomain(forName: hkSuite) }
+    let hk = HotKeyStore(defaults: hkDefaults)
+    hk.setBinding(
+        HotKeyBinding(keyCode: 45, modifiers: UInt32(controlKey | optionKey), savedAt: 1),
+        for: "other-tool"
+    )
+    hk.seedDefaultStickyNotesIfNeeded(firstStickyNotesID: "sticky-notes")
+    check(hk.binding(for: "sticky-notes") == nil, "sticky hotkey does not steal an occupied combo")
+    check(hk.binding(for: "other-tool") != nil, "occupied combo keeps its owner")
+}
+
+do {
+    let (hkDefaults, hkSuite) = freshDefaults("sticky-hotkey-existing")
+    defer { hkDefaults.removePersistentDomain(forName: hkSuite) }
+    let hk = HotKeyStore(defaults: hkDefaults)
+    hk.setBinding(
+        HotKeyBinding(keyCode: 1, modifiers: UInt32(cmdKey | shiftKey), savedAt: 1),
+        for: "sticky-notes"
+    )
+    hk.seedDefaultStickyNotesIfNeeded(firstStickyNotesID: "sticky-notes")
+    check(hk.binding(for: "sticky-notes")?.keyCode == 1, "sticky hotkey does not clobber an existing binding")
+}
+
 if failures > 0 {
     print("\(failures) failure(s)")
     exit(1)

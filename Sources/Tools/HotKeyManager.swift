@@ -30,6 +30,11 @@ enum KeyComboValidator {
         carbonModifiers: UInt32(controlKey | optionKey)
     )
 
+    static let defaultStickyNotesCombo = KeyCombo(
+        keyCode: 45,
+        carbonModifiers: UInt32(controlKey | optionKey)
+    )
+
     private static let reserved: [(keyCode: UInt32, modifiers: UInt32)] = [
         (12, UInt32(cmdKey | shiftKey)),       // ⌘⇧Q
         (12, UInt32(controlKey | cmdKey)),     // ⌃⌘Q
@@ -102,6 +107,7 @@ final class HotKeyStore {
     private let defaults: UserDefaults
     private let bindingsKey = "KuroCat.ToolHotkeys"
     private let seededKey = "KuroCat.ToolHotkeysSeeded"
+    private let stickyNotesSeededKey = "KuroCat.ToolHotkeysStickyNotesSeeded"
     private let maximumBindings = 128
 
     init(defaults: UserDefaults = .standard) {
@@ -121,6 +127,11 @@ final class HotKeyStore {
     }
 
     func setBinding(_ binding: HotKeyBinding?, for id: String) {
+        write(binding, for: id)
+        defaults.set(true, forKey: seededKey)
+    }
+
+    private func write(_ binding: HotKeyBinding?, for id: String) {
         var all = allBindings()
         if let binding {
             all[id] = binding
@@ -138,7 +149,6 @@ final class HotKeyStore {
         if let data = try? JSONEncoder().encode(all) {
             defaults.set(data, forKey: bindingsKey)
         }
-        defaults.set(true, forKey: seededKey)
     }
 
     func owningID(of combo: KeyCombo, among ids: Set<String>) -> String? {
@@ -168,6 +178,33 @@ final class HotKeyStore {
             )
         }
         hasSeededDefault = true
+    }
+
+    var hasSeededStickyNotesDefault: Bool {
+        get { defaults.bool(forKey: stickyNotesSeededKey) }
+        set { defaults.set(newValue, forKey: stickyNotesSeededKey) }
+    }
+
+    /// Seeds `⌃⌥N` for the first Sticky Notes tool once. Existing bindings and
+    /// a combo already owned by another tool are left untouched; clearing the
+    /// shortcut later never re-seeds it.
+    func seedDefaultStickyNotesIfNeeded(firstStickyNotesID: String?) {
+        guard !hasSeededStickyNotesDefault else { return }
+        hasSeededStickyNotesDefault = true
+        guard let id = firstStickyNotesID, binding(for: id) == nil else { return }
+
+        let combo = KeyComboValidator.defaultStickyNotesCombo
+        let allIDs = Set(allBindings().keys)
+        guard owningID(of: combo, among: allIDs) == nil else { return }
+
+        write(
+            HotKeyBinding(
+                keyCode: combo.keyCode,
+                modifiers: combo.carbonModifiers,
+                savedAt: Date().timeIntervalSince1970
+            ),
+            for: id
+        )
     }
 }
 

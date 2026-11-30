@@ -89,10 +89,12 @@ enum ToolMenuPresenter {
         let previous = NSWorkspace.shared.frontmostApplication
 
         NSApp.activate(ignoringOtherApps: true)
+        ToolOverlayCoordinator.shared.beginPresentation()
         isTracking = true
         NotificationCenter.default.post(name: didBegin, object: nil)
         menu.popUp(positioning: nil, at: point, in: nil)
         isTracking = false
+        ToolOverlayCoordinator.shared.endPresentation()
         NotificationCenter.default.post(name: didClose, object: nil)
 
         restoreFrontmost(previous)
@@ -161,7 +163,11 @@ final class FileMenuTool: NSObject, KuroTool, KuroToolType, NSMenuDelegate {
         super.init()
     }
 
-    var settingsFolderURL: URL { options.root }
+    var settingsFolderURL: URL? { options.root }
+    var openFolderMenuTitle: String {
+        L("打开配置文件夹", "Open Config Folder", "Открыть папку настроек")
+    }
+    var isOverlayOpen: Bool { ToolMenuPresenter.isTracking }
 
     static func make(config: ToolConfig) throws -> any KuroTool {
         try FileMenuTool(config: config)

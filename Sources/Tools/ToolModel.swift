@@ -38,13 +38,21 @@ enum ToolConfigError: Error, LocalizedError, Equatable {
 enum ToolConfigLoader {
     static let maximumFiles = 32
     static let maximumFileBytes = 64 * 1024
+    static let stickyNotesSeededKey = "KuroCat.DefaultStickyNotesSeeded"
 
-    static func toolsDirectory() -> URL {
-        let base = FileManager.default
+    private static func supportDirectory() -> URL {
+        FileManager.default
             .urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.homeDirectoryForCurrentUser
                 .appendingPathComponent("Library/Application Support", isDirectory: true)
-        return base.appendingPathComponent("KuroCat/tools", isDirectory: true)
+    }
+
+    static func toolsDirectory() -> URL {
+        supportDirectory().appendingPathComponent("KuroCat/tools", isDirectory: true)
+    }
+
+    static func notesDirectory() -> URL {
+        supportDirectory().appendingPathComponent("KuroCat/notes", isDirectory: true)
     }
 
     static func quickAccessDirectory() -> URL {
@@ -86,6 +94,56 @@ enum ToolConfigLoader {
             options: [.prettyPrinted, .sortedKeys]
         ) else { return }
         try? data.write(to: tools.appendingPathComponent("quick-access.json"))
+    }
+
+    /// Creates the default Sticky Notes tool config once, including for users
+    /// upgrading from a build that predates the tool. The `UserDefaults` flag
+    /// makes the seed one-time: deleting or hiding the tool never brings it
+    /// back on the next launch.
+    static func ensureDefaultStickyNotesIfNeeded(
+        toolsDirectory: URL = ToolConfigLoader.toolsDirectory(),
+        notesDirectory: URL = ToolConfigLoader.notesDirectory(),
+        defaults: UserDefaults = .standard
+    ) {
+        guard !defaults.bool(forKey: stickyNotesSeededKey) else { return }
+        defer { defaults.set(true, forKey: stickyNotesSeededKey) }
+
+        let fileManager = FileManager.default
+        try? fileManager.createDirectory(at: toolsDirectory, withIntermediateDirectories: true)
+        try? fileManager.createDirectory(at: notesDirectory, withIntermediateDirectories: true)
+
+        let existing = (try? fileManager.contentsOfDirectory(
+            at: toolsDirectory,
+            includingPropertiesForKeys: nil
+        ))?.filter { $0.pathExtension.lowercased() == "json" } ?? []
+        let alreadyConfigured = existing.contains { url in
+            if url.lastPathComponent == "sticky-notes.json" { return true }
+            guard let data = try? Data(contentsOf: url),
+                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            else { return false }
+            return root["type"] as? String == "stickyNotes"
+        }
+        guard !alreadyConfigured else { return }
+
+        let config: [String: Any] = [
+            "schemaVersion": 1,
+            "id": "sticky-notes",
+            "type": "stickyNotes",
+            "title": L("便签", "Sticky Notes", "Заметки"),
+            "icon": "noty",
+            "order": 10,
+            "enabled": true,
+            "config": [
+                "storageDir": notesDirectory.path,
+                "defaultColor": "lemon",
+                "maxVisibleTabs": 5
+            ]
+        ]
+        guard let data = try? JSONSerialization.data(
+            withJSONObject: config,
+            options: [.prettyPrinted, .sortedKeys]
+        ) else { return }
+        try? data.write(to: toolsDirectory.appendingPathComponent("sticky-notes.json"))
     }
 
     static func load(directory: URL) -> (configs: [ToolConfig], issues: [ToolLoadIssue]) {
@@ -343,7 +401,7 @@ enum ToolIconKey {
     static let known = [
         "folder", "doc", "star", "clock", "link", "grid",
         "terminal", "image", "music", "code", "download", "home",
-        "supermenu"
+        "supermenu", "noty", "note"
     ]
 
     private static let symbols: [String: String] = [
@@ -358,7 +416,9 @@ enum ToolIconKey {
         "music": "music.note",
         "code": "curlybraces",
         "download": "arrow.down.circle",
-        "home": "house"
+        "home": "house",
+        "noty": "note.text",
+        "note": "note.text"
     ]
 
     static func sfSymbol(for key: String) -> String {
@@ -367,8 +427,14 @@ enum ToolIconKey {
 
     /// Bundled template PDFs for keys that ship their own artwork.
     static func image(for key: String, side: CGFloat) -> NSImage? {
-        if key == "supermenu",
-           let url = Bundle.main.url(forResource: "MenuBarIconTemplate", withExtension: "pdf"),
+        let bundledTemplate: String?
+        switch key {
+        case "supermenu": bundledTemplate = "MenuBarIconTemplate"
+        case "noty": bundledTemplate = "NotyIconTemplate"
+        default: bundledTemplate = nil
+        }
+        if let bundledTemplate,
+           let url = Bundle.main.url(forResource: bundledTemplate, withExtension: "pdf"),
            let image = NSImage(contentsOf: url) {
             image.isTemplate = true
             image.size = NSSize(width: side, height: side)
@@ -397,7 +463,21 @@ protocol KuroTool: AnyObject {
     var iconKey: String { get }
     var order: Int { get }
     var isEnabled: Bool { get }
+    /// Folder the right-click menu can reveal, when the tool has one.
+    var settingsFolderURL: URL? { get }
+    /// Localized right-click title for revealing `settingsFolderURL`.
+    var openFolderMenuTitle: String { get }
+    /// True while a tool-owned overlay panel is on screen.
+    var isOverlayOpen: Bool { get }
     func activate(from anchor: ToolAnchor)
+}
+
+extension KuroTool {
+    var settingsFolderURL: URL? { nil }
+    var openFolderMenuTitle: String {
+        L("打开文件夹", "Open Folder", "Открыть папку")
+    }
+    var isOverlayOpen: Bool { false }
 }
 
 protocol KuroToolType {
@@ -415,6 +495,7 @@ final class ToolRegistry {
 
     private let directory: URL
     private var types: [String: any KuroToolType.Type] = [:]
+    private var ignoredTypes = Set<String>()
 
     init() {
         directory = ToolConfigLoader.toolsDirectory()
@@ -432,6 +513,14 @@ final class ToolRegistry {
 
     func register(_ type: any KuroToolType.Type) {
         types[type.typeID] = type
+        ignoredTypes.remove(type.typeID)
+    }
+
+    /// Types that are known but unavailable on this OS. Their configs are
+    /// skipped silently instead of surfacing as "unknown tool type" errors.
+    func ignoreUnsupportedType(_ typeID: String) {
+        guard types[typeID] == nil else { return }
+        ignoredTypes.insert(typeID)
     }
 
     func reload() {
@@ -443,6 +532,7 @@ final class ToolRegistry {
 
         for config in result.configs {
             guard let type = types[config.type] else {
+                if ignoredTypes.contains(config.type) { continue }
                 allIssues.append(ToolLoadIssue(
                     filename: config.sourceURL.lastPathComponent,
                     message: L(
@@ -481,6 +571,32 @@ final class ToolRegistry {
     }
 }
 
+/// Reference-counts tool-owned overlays (menus, sticky-note decks) so the cat
+/// window is lowered exactly once while any overlay is open and restored once
+/// the last one closes. Callers must balance begin/end on the main thread.
+final class ToolOverlayCoordinator {
+    static let shared = ToolOverlayCoordinator()
+    static let didBegin = Notification.Name("KuroCat.ToolOverlayDidBegin")
+    static let didClose = Notification.Name("KuroCat.ToolOverlayDidClose")
+
+    private(set) var count = 0
+
+    var isPresenting: Bool { count > 0 }
+
+    func beginPresentation() {
+        count += 1
+        guard count == 1 else { return }
+        NotificationCenter.default.post(name: Self.didBegin, object: self)
+    }
+
+    func endPresentation() {
+        guard count > 0 else { return }
+        count -= 1
+        guard count == 0 else { return }
+        NotificationCenter.default.post(name: Self.didClose, object: self)
+    }
+}
+
 // MARK: - File menu configuration
 
 enum ToolSortMode: String {
@@ -502,6 +618,19 @@ final class ToolPreferences {
     private struct Overrides: Codable {
         var showHidden: [String: Bool] = [:]
         var sort: [String: String] = [:]
+        var defaultColor: [String: String] = [:]
+
+        init() {}
+
+        /// Hand-written so configs written before `defaultColor` existed keep
+        /// their existing `showHidden` / `sort` overrides instead of failing
+        /// decoding and silently resetting.
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            showHidden = (try? container.decode([String: Bool].self, forKey: .showHidden)) ?? [:]
+            sort = (try? container.decode([String: String].self, forKey: .sort)) ?? [:]
+            defaultColor = (try? container.decode([String: String].self, forKey: .defaultColor)) ?? [:]
+        }
     }
 
     init(defaults: UserDefaults = .standard) {
@@ -553,6 +682,16 @@ final class ToolPreferences {
     func setSort(_ value: ToolSortMode, for id: String) {
         var overrides = loadOverrides()
         overrides.sort[id] = value.rawValue
+        save(overrides)
+    }
+
+    func defaultNoteColor(for id: String, fallback: String) -> String {
+        loadOverrides().defaultColor[id] ?? fallback
+    }
+
+    func setDefaultNoteColor(_ value: String, for id: String) {
+        var overrides = loadOverrides()
+        overrides.defaultColor[id] = value
         save(overrides)
     }
 

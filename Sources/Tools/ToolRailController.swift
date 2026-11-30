@@ -270,8 +270,9 @@ final class ToolRailController {
 
     @objc private func contextOpenFolder(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? String,
-              let tool = registry.tools.first(where: { $0.id == id }) as? FileMenuTool else { return }
-        NSWorkspace.shared.open(tool.settingsFolderURL)
+              let tool = registry.tools.first(where: { $0.id == id }),
+              let url = tool.settingsFolderURL else { return }
+        NSWorkspace.shared.open(url)
     }
 
     @objc private func contextOpenSettings() {
