@@ -375,7 +375,14 @@ do {
 // MARK: - Task 3: FileMenuTool
 
 // CatPhysics.swift is not compiled into this harness, so provide its localizer.
-func L(_ zh: String, _ en: String, _ ru: String) -> String { zh }
+var testLanguage = 0
+func L(_ zh: String, _ en: String, _ ru: String) -> String {
+    switch testLanguage {
+    case 1: return en
+    case 2: return ru
+    default: return zh
+    }
+}
 
 do {
     let config = try parse("""
@@ -549,6 +556,72 @@ _ = railState.update(pointerInside: true, pointerOnRail: false, now: 0.20)
 check(railState.update(pointerInside: false, pointerOnRail: true, now: 1.0), "pointer on rail keeps it visible")
 check(railState.update(pointerInside: false, pointerOnRail: false, now: 1.01), "rail remains after stepping off the rail")
 check(railState.update(pointerInside: false, pointerOnRail: false, now: 1.41) == false, "rail hides 400ms after leaving the rail")
+
+// MARK: - Final review regressions
+
+// Localized config errors (English) must not be hardcoded Chinese.
+do {
+    testLanguage = 1
+    defer { testLanguage = 0 }
+    do {
+        _ = try parse(#"{"schemaVersion":2,"type":"fileMenu","config":{"root":"~"}}"#, filename: "en.json", base: base)
+        check(false, "English schemaVersion error expected")
+    } catch let ToolConfigError.invalid(message) {
+        check(message.lowercased().contains("update"), "schemaVersion error is localized in English")
+    } catch {
+        check(false, "unexpected English localization error: \(error)")
+    }
+}
+
+// A bad fileMenu root keeps its specific reason in registry issues.
+do {
+    let dir = makeTempDir("registry-root-error")
+    let text = #"{"schemaVersion":1,"type":"fileMenu","config":{"root":"/definitely/missing/kurocat-root"}}"#
+    try text.write(to: dir.appendingPathComponent("broken-root.json"), atomically: true, encoding: .utf8)
+    let registry = ToolRegistry(directory: dir)
+    registry.register(FileMenuTool.self)
+    registry.reload()
+    check(registry.issues.count == 1, "bad root records one registry issue")
+    check(
+        registry.issues.first?.message.contains("不是存在的目录") == true,
+        "registry issue keeps the specific root reason, got: \(registry.issues.first?.message ?? "nil")"
+    )
+} catch {
+    check(false, "registry root error setup failed: \(error)")
+}
+
+// Sorting must happen before maxItems truncation.
+do {
+    let dir = makeTempDir("sorted-cap")
+    for index in 0..<5 {
+        try FileManager.default.createDirectory(
+            at: dir.appendingPathComponent("folder\(index)"),
+            withIntermediateDirectories: true
+        )
+    }
+    for index in 0..<5 {
+        try "x".write(
+            to: dir.appendingPathComponent("file\(index).txt"),
+            atomically: true,
+            encoding: .utf8
+        )
+    }
+    let listing = ToolFileList.listing(
+        in: dir,
+        showHidden: false,
+        maxItems: 2,
+        sortMode: .foldersFirst
+    )
+    check(listing.entries.count == 2, "sorted listing truncates to maxItems")
+    check(listing.entries.allSatisfy { $0.kind == .folder }, "foldersFirst keeps folders before truncation")
+    check(listing.overflow == 8, "sorted listing reports the full overflow")
+} catch {
+    check(false, "sorted truncation setup failed: \(error)")
+}
+
+// Folder menu depth guard.
+check(FileMenuTool.canDescend(depth: 19), "folder menu may descend below max depth")
+check(FileMenuTool.canDescend(depth: 20) == false, "folder menu stops at depth 20")
 
 if failures > 0 {
     print("\(failures) failure(s)")

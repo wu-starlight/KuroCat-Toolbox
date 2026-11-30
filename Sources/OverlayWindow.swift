@@ -1613,9 +1613,17 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        // Never leave global hotkeys suspended when the settings window goes away.
+        window?.makeFirstResponder(nil)
+        HotKeyManager.shared.resume()
         // Drop the view hierarchy & backing layers when closed so idle memory stays near zero.
         clearControlRefs()
         window?.contentView = nil
+    }
+
+    func windowDidResignKey(_ notification: Notification) {
+        window?.makeFirstResponder(nil)
+        HotKeyManager.shared.resume()
     }
 
     private func clearControlRefs() {
@@ -1664,6 +1672,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func rebuildUI() {
+        window?.makeFirstResponder(nil)
+        HotKeyManager.shared.resume()
         guard let win = window else { return }
         clearControlRefs()
         let s = CatSettings.shared
@@ -1905,7 +1915,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                 card.addSubview(makeBtn(tr("重置位置", "Reset", "Сбросить"), variant: .secondary, action: #selector(onTapResetPose), frame: NSRect(x: 386, y: r7 + 8, width: 78, height: 24)))
             }
         } else if activeTab == 1 {
-            addCard(rows: 12) { card, rh in
+            addCard(rows: 13) { card, rh in
                 card.addSubview(makeLabel(tr("拎起拖拽动画", "Scruff-Drag Lift Animation", "Анимация «за шкирку» при перетаскивании"), yPos: 3, width: 360))
                 let dragSw = makeSwitch(s.enableDragAnimation, action: #selector(onToggleDragAnim), yPos: 3)
                 card.addSubview(dragSw); dragAnimSwitch = dragSw

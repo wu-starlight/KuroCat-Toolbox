@@ -1170,6 +1170,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             ctrl.onLanguageChanged = { [weak self] in
                 self?.wakeToActive(immediateRedraw: true)
+                self?.reloadTools()
             }
             ctrl.onHotkeysChanged = { [weak self] in
                 self?.applyToolHotKeys()

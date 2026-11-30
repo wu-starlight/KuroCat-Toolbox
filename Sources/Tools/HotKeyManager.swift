@@ -226,6 +226,7 @@ final class HotKeyManager {
         for id in Array(registrations.keys) {
             unregister(id: id)
         }
+        suspendedBindings = [:]
         lastIssues = [:]
     }
 

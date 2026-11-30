@@ -86,18 +86,32 @@ final class ShortcutRecorderView: NSView {
     }
 
     override func resignFirstResponder() -> Bool {
+        endRecording()
+        needsDisplay = true
+        return super.resignFirstResponder()
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil {
+            endRecording()
+        }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
+    private func endRecording() {
+        guard isRecording else { return }
         isRecording = false
         onRecordingChanged?(false)
         needsDisplay = true
-        return super.resignFirstResponder()
     }
 
     override func keyDown(with event: NSEvent) {
         if event.keyCode == 53 || event.keyCode == 51 { // Esc / Delete
             validationIssue = nil
             combo = nil
-            onChange?(nil)
+            endRecording()
             window?.makeFirstResponder(nil)
+            onChange?(nil)
             return
         }
 
@@ -116,8 +130,9 @@ final class ShortcutRecorderView: NSView {
         validationIssue = nil
         let newCombo = KeyCombo(keyCode: UInt32(event.keyCode), carbonModifiers: carbonModifiers)
         combo = newCombo
-        onChange?(newCombo)
+        endRecording()
         window?.makeFirstResponder(nil)
+        onChange?(newCombo)
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {

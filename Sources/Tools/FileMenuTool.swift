@@ -6,9 +6,12 @@ import Carbon
 
 final class FolderMenu: NSMenu {
     let folderURL: URL
+    let depth: Int
+    var hasPopulated = false
 
-    init(folderURL: URL) {
+    init(folderURL: URL, depth: Int = 0) {
         self.folderURL = folderURL
+        self.depth = depth
         super.init(title: folderURL.lastPathComponent)
     }
 
@@ -119,6 +122,11 @@ enum ToolMenuPresenter {
 
 final class FileMenuTool: NSObject, KuroTool, KuroToolType, NSMenuDelegate {
     static let typeID = "fileMenu"
+    static let maximumDepth = 20
+
+    static func canDescend(depth: Int) -> Bool {
+        depth < maximumDepth
+    }
 
     let id: String
     let title: String
@@ -151,19 +159,27 @@ final class FileMenuTool: NSObject, KuroTool, KuroToolType, NSMenuDelegate {
     }
 
     func activate(from anchor: ToolAnchor) {
-        let menu = FolderMenu(folderURL: options.root)
+        let menu = FolderMenu(folderURL: options.root, depth: 0)
         menu.delegate = self
         rootMenu = menu
-        populate(menu: menu, directory: options.root, isRoot: true)
+        populate(menu: menu, directory: options.root, isRoot: true, depth: 0)
+        menu.hasPopulated = true
         ToolMenuPresenter.present(menu, from: anchor)
     }
 
     // MARK: NSMenuDelegate
 
     func menuNeedsUpdate(_ menu: NSMenu) {
-        guard let folderMenu = menu as? FolderMenu else { return }
+        guard let folderMenu = menu as? FolderMenu,
+              !folderMenu.hasPopulated else { return }
         let isRoot = folderMenu === rootMenu
-        populate(menu: folderMenu, directory: folderMenu.folderURL, isRoot: isRoot)
+        populate(
+            menu: folderMenu,
+            directory: folderMenu.folderURL,
+            isRoot: isRoot,
+            depth: folderMenu.depth
+        )
+        folderMenu.hasPopulated = true
     }
 
     func menu(_ menu: NSMenu, willHighlight item: NSMenuItem?) {
@@ -186,6 +202,7 @@ final class FileMenuTool: NSObject, KuroTool, KuroToolType, NSMenuDelegate {
 
     func menuDidClose(_ menu: NSMenu) {
         restoreSuppressedSubmenus()
+        (menu as? FolderMenu)?.hasPopulated = false
     }
 
     private func restoreSuppressedSubmenus() {
@@ -197,7 +214,7 @@ final class FileMenuTool: NSObject, KuroTool, KuroToolType, NSMenuDelegate {
 
     // MARK: Menu building
 
-    private func populate(menu: NSMenu, directory: URL, isRoot: Bool) {
+    private func populate(menu: NSMenu, directory: URL, isRoot: Bool, depth: Int) {
         menu.removeAllItems()
 
         if isRoot {
@@ -218,7 +235,8 @@ final class FileMenuTool: NSObject, KuroTool, KuroToolType, NSMenuDelegate {
         let listing = ToolFileList.listing(
             in: directory,
             showHidden: options.showHidden,
-            maxItems: options.maxItems
+            maxItems: options.maxItems,
+            sortMode: options.sort
         )
 
         if listing.unreadable {
@@ -238,7 +256,7 @@ final class FileMenuTool: NSObject, KuroTool, KuroToolType, NSMenuDelegate {
             return
         }
 
-        let entries = ToolFileList.sorted(listing.entries, mode: options.sort)
+        let entries = listing.entries
         let useAsyncIcons = entries.count > ToolIconLoader.asyncThreshold
         let side: CGFloat = 16
         var pendingIcons: [(item: NSMenuItem, url: URL)] = []
@@ -269,8 +287,8 @@ final class FileMenuTool: NSObject, KuroTool, KuroToolType, NSMenuDelegate {
                 Self.applyImage(ToolIconLoader.icon(for: entry.resolvedURL, side: side), to: item)
             }
 
-            if entry.kind == .folder {
-                let submenu = FolderMenu(folderURL: entry.resolvedURL)
+            if entry.kind == .folder, Self.canDescend(depth: depth) {
+                let submenu = FolderMenu(folderURL: entry.resolvedURL, depth: depth + 1)
                 submenu.delegate = self
                 item.submenu = submenu
             }

@@ -121,11 +121,6 @@ final class ToolRailController {
             return
         }
 
-        if CatSettings.shared.fullClickThrough, !NSEvent.modifierFlags.contains(.option) {
-            hideNow()
-            return
-        }
-
         let catFrame = overlayWindow.frame
         let visibleFrame = overlayWindow.screen?.visibleFrame
             ?? NSScreen.main?.visibleFrame
@@ -160,12 +155,21 @@ final class ToolRailController {
             panel.level = level
         }
 
+        if ToolMenuPresenter.isTracking {
+            applyVisibility(stateMachine.isVisible)
+            return
+        }
+
+        if CatSettings.shared.fullClickThrough, !NSEvent.modifierFlags.contains(.option) {
+            hideNow()
+            return
+        }
+
         let insideCat = catFrame.insetBy(dx: -8, dy: -8).contains(cursor)
         let onRail = panel.isVisible && panel.frame.contains(cursor)
-        let keepForMenu = ToolMenuPresenter.isTracking
 
         let shouldShow = stateMachine.update(
-            pointerInside: insideCat || keepForMenu,
+            pointerInside: insideCat,
             pointerOnRail: onRail,
             now: now
         )

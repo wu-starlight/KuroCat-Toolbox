@@ -21,9 +21,18 @@ struct ToolLoadIssue: Equatable {
     let message: String
 }
 
-enum ToolConfigError: Error, Equatable {
+enum ToolConfigError: Error, LocalizedError, Equatable {
     case unreadable
     case invalid(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .unreadable:
+            return L("无法读取文件", "Cannot read file", "Не удалось прочитать файл")
+        case .invalid(let message):
+            return message
+        }
+    }
 }
 
 enum ToolConfigLoader {
@@ -63,7 +72,11 @@ enum ToolConfigLoader {
             if index >= maximumFiles {
                 issues.append(ToolLoadIssue(
                     filename: filename,
-                    message: "最多只能加载 \(maximumFiles) 个工具配置"
+                    message: L(
+                        "最多只能加载 \(maximumFiles) 个工具配置",
+                        "At most \(maximumFiles) tool configs can be loaded",
+                        "Можно загрузить не более \(maximumFiles) конфигураций инструментов"
+                    )
                 ))
                 continue
             }
@@ -73,7 +86,11 @@ enum ToolConfigLoader {
                size > maximumFileBytes {
                 issues.append(ToolLoadIssue(
                     filename: filename,
-                    message: "文件超过 \(maximumFileBytes / 1024) KB 上限"
+                    message: L(
+                        "文件超过 \(maximumFileBytes / 1024) KB 上限",
+                        "File exceeds the \(maximumFileBytes / 1024) KB limit",
+                        "Файл превышает лимит \(maximumFileBytes / 1024) КБ"
+                    )
                 ))
                 continue
             }
@@ -84,7 +101,11 @@ enum ToolConfigLoader {
                 if seenIDs.contains(config.id) {
                     issues.append(ToolLoadIssue(
                         filename: filename,
-                        message: "id「\(config.id)」与其他工具重复"
+                        message: L(
+                            "id「\(config.id)」与其他工具重复",
+                            "id \"\(config.id)\" duplicates another tool",
+                            "id «\(config.id)» повторяется у другого инструмента"
+                        )
                     ))
                     continue
                 }
@@ -94,7 +115,7 @@ enum ToolConfigLoader {
                 let message: String
                 switch error {
                 case .unreadable:
-                    message = "无法读取文件"
+                    message = L("无法读取文件", "Cannot read file", "Не удалось прочитать файл")
                 case .invalid(let reason):
                     message = reason
                 }
@@ -112,30 +133,58 @@ enum ToolConfigLoader {
         do {
             object = try JSONSerialization.jsonObject(with: data)
         } catch {
-            throw ToolConfigError.invalid("JSON 语法错误：\(error.localizedDescription)")
+            throw ToolConfigError.invalid(L(
+                "JSON 语法错误：\(error.localizedDescription)",
+                "JSON syntax error: \(error.localizedDescription)",
+                "Ошибка синтаксиса JSON: \(error.localizedDescription)"
+            ))
         }
         guard let root = object as? [String: Any] else {
-            throw ToolConfigError.invalid("根节点必须是 JSON 对象")
+            throw ToolConfigError.invalid(L(
+                "根节点必须是 JSON 对象",
+                "The root must be a JSON object",
+                "Корень должен быть JSON-объектом"
+            ))
         }
 
         guard let rawVersion = root["schemaVersion"] else {
-            throw ToolConfigError.invalid("缺少 schemaVersion，这不是 KuroCat 工具配置")
+            throw ToolConfigError.invalid(L(
+                "缺少 schemaVersion，这不是 KuroCat 工具配置",
+                "schemaVersion is missing; this is not a KuroCat tool config",
+                "Нет schemaVersion — это не конфигурация инструмента KuroCat"
+            ))
         }
         guard let version = integerValue(rawVersion) else {
-            throw ToolConfigError.invalid("schemaVersion 必须是整数")
+            throw ToolConfigError.invalid(L(
+                "schemaVersion 必须是整数",
+                "schemaVersion must be an integer",
+                "schemaVersion должно быть целым числом"
+            ))
         }
         if version > 1 {
-            throw ToolConfigError.invalid("这个工具配置使用了更新的格式（schemaVersion \(version)），请先更新 KuroCat")
+            throw ToolConfigError.invalid(L(
+                "这个工具配置使用了更新的格式（schemaVersion \(version)），请先更新 KuroCat",
+                "This tool config uses a newer format (schemaVersion \(version)). Please update KuroCat first",
+                "Конфигурация использует более новый формат (schemaVersion \(version)). Сначала обновите KuroCat"
+            ))
         }
         if version < 1 {
-            throw ToolConfigError.invalid("schemaVersion 无效")
+            throw ToolConfigError.invalid(L(
+                "schemaVersion 无效",
+                "schemaVersion is invalid",
+                "Недопустимое значение schemaVersion"
+            ))
         }
 
         guard let rawType = root["type"] else {
-            throw ToolConfigError.invalid("缺少 type")
+            throw ToolConfigError.invalid(L("缺少 type", "type is missing", "Нет type"))
         }
         guard let type = rawType as? String, !type.isEmpty else {
-            throw ToolConfigError.invalid("type 必须是非空字符串")
+            throw ToolConfigError.invalid(L(
+                "type 必须是非空字符串",
+                "type must be a non-empty string",
+                "type должно быть непустой строкой"
+            ))
         }
 
         let derivedID = URL(fileURLWithPath: filename)
@@ -144,15 +193,23 @@ enum ToolConfigLoader {
         let id: String
         if let rawID = root["id"] {
             guard let explicit = rawID as? String else {
-                throw ToolConfigError.invalid("id 必须是字符串")
+                throw ToolConfigError.invalid(L("id 必须是字符串", "id must be a string", "id должно быть строкой"))
             }
             guard isValidExplicitID(explicit) else {
-                throw ToolConfigError.invalid("id 只能包含字母、数字、下划线和连字符，且不超过 32 个字符")
+                throw ToolConfigError.invalid(L(
+                    "id 只能包含字母、数字、下划线和连字符，且不超过 32 个字符",
+                    "id may only contain letters, digits, underscores and hyphens, and must be at most 32 characters",
+                    "id может содержать только буквы, цифры, подчёркивания и дефисы, не более 32 символов"
+                ))
             }
             id = explicit
         } else {
             guard !derivedID.isEmpty else {
-                throw ToolConfigError.invalid("无法从文件名推导 id")
+                throw ToolConfigError.invalid(L(
+                    "无法从文件名推导 id",
+                    "Cannot derive an id from the file name",
+                    "Не удалось получить id из имени файла"
+                ))
             }
             id = derivedID
         }
@@ -160,10 +217,14 @@ enum ToolConfigLoader {
         let title: String
         if let rawTitle = root["title"] {
             guard let value = rawTitle as? String else {
-                throw ToolConfigError.invalid("title 必须是字符串")
+                throw ToolConfigError.invalid(L("title 必须是字符串", "title must be a string", "title должно быть строкой"))
             }
             guard !value.isEmpty, value.count <= 40 else {
-                throw ToolConfigError.invalid("title 必须是 1–40 个字符")
+                throw ToolConfigError.invalid(L(
+                    "title 必须是 1–40 个字符",
+                    "title must be 1–40 characters",
+                    "title должно содержать 1–40 символов"
+                ))
             }
             title = value
         } else {
@@ -173,7 +234,7 @@ enum ToolConfigLoader {
         let iconKey: String
         if let rawIcon = root["icon"] {
             guard let value = rawIcon as? String else {
-                throw ToolConfigError.invalid("icon 必须是字符串")
+                throw ToolConfigError.invalid(L("icon 必须是字符串", "icon must be a string", "icon должно быть строкой"))
             }
             iconKey = value
         } else {
@@ -184,7 +245,11 @@ enum ToolConfigLoader {
         let enabled: Bool
         if let rawEnabled = root["enabled"] {
             guard let value = rawEnabled as? Bool else {
-                throw ToolConfigError.invalid("enabled 必须是布尔值")
+                throw ToolConfigError.invalid(L(
+                    "enabled 必须是布尔值",
+                    "enabled must be a boolean",
+                    "enabled должно быть логическим значением"
+                ))
             }
             enabled = value
         } else {
@@ -194,7 +259,7 @@ enum ToolConfigLoader {
         let options: [String: Any]
         if let rawOptions = root["config"] {
             guard let value = rawOptions as? [String: Any] else {
-                throw ToolConfigError.invalid("config 必须是对象")
+                throw ToolConfigError.invalid(L("config 必须是对象", "config must be an object", "config должно быть объектом"))
             }
             options = value
         } else {
@@ -320,7 +385,11 @@ final class ToolRegistry {
             guard let type = types[config.type] else {
                 allIssues.append(ToolLoadIssue(
                     filename: config.sourceURL.lastPathComponent,
-                    message: "未知工具类型：\(config.type)"
+                    message: L(
+                        "未知工具类型：\(config.type)",
+                        "Unknown tool type: \(config.type)",
+                        "Неизвестный тип инструмента: \(config.type)"
+                    )
                 ))
                 continue
             }
@@ -329,7 +398,11 @@ final class ToolRegistry {
             } catch {
                 allIssues.append(ToolLoadIssue(
                     filename: config.sourceURL.lastPathComponent,
-                    message: "工具初始化失败：\(error.localizedDescription)"
+                    message: L(
+                        "工具初始化失败：\(error.localizedDescription)",
+                        "Tool failed to initialize: \(error.localizedDescription)",
+                        "Не удалось инициализировать инструмент: \(error.localizedDescription)"
+                    )
                 ))
             }
         }
@@ -364,11 +437,19 @@ struct FileMenuOptions: Equatable {
 
     static func parse(_ config: ToolConfig) throws -> FileMenuOptions {
         guard let rawRoot = config.options["root"] as? String, !rawRoot.isEmpty else {
-            throw ToolConfigError.invalid("缺少 config.root")
+            throw ToolConfigError.invalid(L(
+                "缺少 config.root",
+                "config.root is missing",
+                "Нет config.root"
+            ))
         }
         let expanded = (rawRoot as NSString).expandingTildeInPath
         guard expanded.hasPrefix("/") else {
-            throw ToolConfigError.invalid("config.root 必须是绝对路径")
+            throw ToolConfigError.invalid(L(
+                "config.root 必须是绝对路径",
+                "config.root must be an absolute path",
+                "config.root должен быть абсолютным путём"
+            ))
         }
         let root = URL(fileURLWithPath: expanded)
             .standardizedFileURL
@@ -376,7 +457,11 @@ struct FileMenuOptions: Equatable {
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: root.path, isDirectory: &isDirectory),
               isDirectory.boolValue else {
-            throw ToolConfigError.invalid("config.root 不是存在的目录：\(rawRoot)")
+            throw ToolConfigError.invalid(L(
+                "config.root 不是存在的目录：\(rawRoot)",
+                "config.root is not an existing directory: \(rawRoot)",
+                "config.root не является существующей папкой: \(rawRoot)"
+            ))
         }
 
         let showHidden = config.options["showHidden"] as? Bool ?? false
@@ -413,7 +498,12 @@ struct ToolDirectoryListing: Equatable {
 enum ToolFileList {
     static let hiddenExtensions: Set<String> = ["app", "webloc", "txt"]
 
-    static func listing(in directory: URL, showHidden: Bool, maxItems: Int) -> ToolDirectoryListing {
+    static func listing(
+        in directory: URL,
+        showHidden: Bool,
+        maxItems: Int,
+        sortMode: ToolSortMode = .foldersFirst
+    ) -> ToolDirectoryListing {
         var options: FileManager.DirectoryEnumerationOptions = []
         if !showHidden { options.insert(.skipsHiddenFiles) }
 
@@ -428,13 +518,14 @@ enum ToolFileList {
             return ToolDirectoryListing(entries: [], overflow: 0, unreadable: true)
         }
 
-        var entries = urls
-            .filter { $0.lastPathComponent != ".DS_Store" }
-            .map(classify)
-        let overflow = max(0, entries.count - maxItems)
-        if overflow > 0 {
-            entries = Array(entries.prefix(maxItems))
-        }
+        let allEntries = sorted(
+            urls
+                .filter { $0.lastPathComponent != ".DS_Store" }
+                .map(classify),
+            mode: sortMode
+        )
+        let overflow = max(0, allEntries.count - maxItems)
+        let entries = overflow > 0 ? Array(allEntries.prefix(maxItems)) : allEntries
         return ToolDirectoryListing(entries: entries, overflow: overflow, unreadable: false)
     }
 
