@@ -221,6 +221,10 @@ final class CatSettings {
     var alwaysHunt: Bool {
         didSet { UserDefaults.standard.set(alwaysHunt, forKey: "KuroCat.AlwaysHunt") }
     }
+    /// Hover tool rail and per-tool global hotkeys (default on).
+    var toolsEnabled: Bool {
+        didSet { UserDefaults.standard.set(toolsEnabled, forKey: "KuroCat.ToolsEnabled") }
+    }
     var showsKeyboardMarquee: Bool { keyboardMarquee && obsCaptureMode != 2 }
 
     /// Runtime-only interactive resize & flip bounding box (toggled via double-click or menu)
@@ -326,6 +330,7 @@ final class CatSettings {
         language = d.string(forKey: "KuroCat.Language") ?? "zh"
         petInteraction = d.object(forKey: "KuroCat.PetInteraction") as? Bool ?? true
         alwaysHunt = d.bool(forKey: "KuroCat.AlwaysHunt")
+        toolsEnabled = d.object(forKey: "KuroCat.ToolsEnabled") as? Bool ?? true
         fullClickThrough = d.object(forKey: "KuroCat.FullClickThrough") as? Bool ?? false
         fullScreenOverlay = d.object(forKey: "KuroCat.FullScreenOverlay") as? Bool ?? true
         hourlyAnnouncement = d.object(forKey: "KuroCat.HourlyAnnouncement") as? Bool ?? true

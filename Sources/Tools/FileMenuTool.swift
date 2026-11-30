@@ -117,7 +117,7 @@ enum ToolMenuPresenter {
     }
 }
 
-final class FileMenuTool: NSObject, KuroTool, NSMenuDelegate {
+final class FileMenuTool: NSObject, KuroTool, KuroToolType, NSMenuDelegate {
     static let typeID = "fileMenu"
 
     let id: String

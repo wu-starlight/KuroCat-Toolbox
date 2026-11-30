@@ -71,6 +71,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var settingsWindow: SettingsWindowController?
     private var skinManagerWindow: SkinBatchDeleteWindowController?
     private var updatePromptController: UpdatePromptWindowController?
+    private var toolRail: ToolRailController!
+    private var toolsWatcherSource: DispatchSourceFileSystemObject?
+    private var toolsWatcherFD: Int32 = -1
+    private var toolsReloadWorkItem: DispatchWorkItem?
 
     // MARK: - Hourly Announcement
     private var minuteTimer: Timer?
@@ -86,6 +90,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         overlayWindow = OverlayWindow()
         overlayWindow.orderFrontRegardless()
+        setupTools()
         let outsideClickMask: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
         if let monitor = NSEvent.addGlobalMonitorForEvents(matching: outsideClickMask, handler: { [weak self] _ in
             self?.overlayWindow.catView.dismissEditBox()
@@ -462,11 +467,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func renderTick() {
         guard isPetVisible, !screensAsleep else {
+            toolRail?.hideNow()
             configureRenderTimer(for: .paused)
             return
         }
         let now = CACurrentMediaTime()
         if updateFullscreenAutoHide(now: now) {
+            toolRail?.hideNow()
             configureRenderTimer(for: .fullscreenHidden)
             return
         }
@@ -489,6 +496,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let wasToastActive = view.toastActive
         physics.step(dt: dt, windowFrameInScreen: physicsFrame)
         view.updateHoverAndClickThrough()
+        toolRail?.update(cursor: NSEvent.mouseLocation, now: now)
         view.tickToast(dt: dt)
 
         let lastDirectInput = max(input.lastKeyActivityTime, input.lastMouseClickTime, lastDemoKeyTime)
@@ -687,6 +695,74 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         levelKbItem.state = settings.levelKeyboard ? .on : .off
         menu.addItem(levelKbItem)
 
+        let toolsParent = NSMenuItem(
+            title: tr("🧰 工具", "🧰 Tools", "🧰 Инструменты"),
+            action: nil,
+            keyEquivalent: ""
+        )
+        let toolsMenu = NSMenu()
+        let toolsEnabledItem = NSMenuItem(
+            title: tr("启用工具", "Enable Tools", "Включить инструменты"),
+            action: #selector(toggleToolsEnabled),
+            keyEquivalent: ""
+        )
+        toolsEnabledItem.target = self
+        toolsEnabledItem.state = settings.toolsEnabled ? .on : .off
+        toolsMenu.addItem(toolsEnabledItem)
+
+        let reloadToolsItem = NSMenuItem(
+            title: tr("重新加载工具", "Reload Tools", "Перезагрузить инструменты"),
+            action: #selector(reloadToolsFromMenu),
+            keyEquivalent: ""
+        )
+        reloadToolsItem.target = self
+        toolsMenu.addItem(reloadToolsItem)
+
+        let openToolsFolderItem = NSMenuItem(
+            title: tr("打开工具配置文件夹", "Open Tools Folder", "Открыть папку инструментов"),
+            action: #selector(openToolsDirectory),
+            keyEquivalent: ""
+        )
+        openToolsFolderItem.target = self
+        toolsMenu.addItem(openToolsFolderItem)
+
+        if !ToolRegistry.shared.issues.isEmpty {
+            toolsMenu.addItem(.separator())
+            for issue in ToolRegistry.shared.issues.prefix(5) {
+                let item = NSMenuItem(
+                    title: "⚠️ \(issue.filename)：\(issue.message)",
+                    action: nil,
+                    keyEquivalent: ""
+                )
+                item.isEnabled = false
+                toolsMenu.addItem(item)
+            }
+            if ToolRegistry.shared.issues.count > 5 {
+                let item = NSMenuItem(
+                    title: tr(
+                        "还有 \(ToolRegistry.shared.issues.count - 5) 个错误",
+                        "\(ToolRegistry.shared.issues.count - 5) more errors",
+                        "Ещё ошибок: \(ToolRegistry.shared.issues.count - 5)"
+                    ),
+                    action: nil,
+                    keyEquivalent: ""
+                )
+                item.isEnabled = false
+                toolsMenu.addItem(item)
+            }
+        } else if ToolRegistry.shared.tools.isEmpty {
+            toolsMenu.addItem(.separator())
+            let item = NSMenuItem(
+                title: tr("暂无工具 · 打开配置文件夹", "No tools · Open Tools Folder", "Нет инструментов · Открыть папку"),
+                action: nil,
+                keyEquivalent: ""
+            )
+            item.isEnabled = false
+            toolsMenu.addItem(item)
+        }
+        toolsParent.submenu = toolsMenu
+        menu.addItem(toolsParent)
+
         let settingsItem = NSMenuItem(title: tr("⚙️ 设置…", "⚙️ Settings…", "⚙️ Настройки…"), action: #selector(openSettingsWindow), keyEquivalent: ",")
         settingsItem.target = self
         menu.addItem(settingsItem)
@@ -878,6 +954,156 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func postponeGamepadPrompt() {
         if let id = gamepadPromptID { postponedGamepads.insert(id) }
         dismissGamepadPrompt()
+    }
+
+    // MARK: - Tools
+
+    private func setupTools() {
+        ToolRegistry.shared.register(FileMenuTool.self)
+        ToolRegistry.shared.onChange = { [weak self] in
+            guard let self else { return }
+            self.installToolToastHandlers()
+            self.applyToolHotKeys()
+            self.toolRail?.reloadTools()
+        }
+
+        toolRail = ToolRailController(overlayWindow: overlayWindow, registry: .shared)
+        toolRail.isEnabled = CatSettings.shared.toolsEnabled
+        toolRail.isPetVisibleProvider = { [weak self] in
+            guard let self else { return false }
+            return self.isPetVisible && !self.hiddenByFullscreen && !self.screensAsleep
+        }
+        toolRail.isDraggingProvider = { [weak self] in
+            self?.overlayWindow.catView.isDraggingOrResizing ?? false
+        }
+        toolRail.isUIActiveProvider = { [weak self] in
+            guard let self else { return false }
+            return self.settingsWindow?.window?.isVisible == true
+                || self.dressingRoom?.window?.isVisible == true
+                || self.skinManagerWindow?.window?.isVisible == true
+                || self.isPresentingModalAlert
+        }
+
+        HotKeyManager.shared.onTrigger = { [weak self] id in
+            self?.activateTool(id: id, anchor: .screen(NSEvent.mouseLocation))
+        }
+
+        reloadTools()
+        startToolsWatcher()
+    }
+
+    private func reloadTools() {
+        ToolRegistry.shared.reload()
+        if settingsWindow?.window?.isVisible == true {
+            settingsWindow?.refresh()
+        }
+    }
+
+    private func installToolToastHandlers() {
+        for case let tool as FileMenuTool in ToolRegistry.shared.tools {
+            tool.onToast = { [weak self] text in
+                self?.overlayWindow.catView.showToast(text: text)
+            }
+        }
+    }
+
+    private func applyToolHotKeys() {
+        guard CatSettings.shared.toolsEnabled else {
+            HotKeyManager.shared.unregisterAll()
+            return
+        }
+
+        let firstFileMenu = ToolRegistry.shared.activeTools.first { $0 is FileMenuTool }?.id
+        HotKeyStore.shared.seedDefaultIfNeeded(firstFileMenuID: firstFileMenu)
+
+        var bindings: [String: KeyCombo] = [:]
+        for tool in ToolRegistry.shared.activeTools {
+            if let binding = HotKeyStore.shared.binding(for: tool.id) {
+                bindings[tool.id] = binding.combo
+            }
+        }
+        _ = HotKeyManager.shared.apply(bindings)
+    }
+
+    private func activateTool(id: String, anchor: ToolAnchor) {
+        guard CatSettings.shared.toolsEnabled,
+              !ToolMenuPresenter.isTracking,
+              !isPresentingModalAlert,
+              let tool = ToolRegistry.shared.tools.first(where: { $0.id == id }),
+              tool.isEnabled else { return }
+        tool.activate(from: anchor)
+    }
+
+    @objc private func toggleToolsEnabled() {
+        CatSettings.shared.toolsEnabled.toggle()
+        let enabled = CatSettings.shared.toolsEnabled
+        toolRail?.isEnabled = enabled
+        if enabled {
+            applyToolHotKeys()
+        } else {
+            HotKeyManager.shared.unregisterAll()
+            toolRail?.hideNow()
+        }
+        settingsWindow?.refresh()
+    }
+
+    @objc private func reloadToolsFromMenu() {
+        reloadTools()
+    }
+
+    @objc private func openToolsDirectory() {
+        let directory = ToolConfigLoader.toolsDirectory()
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(directory)
+    }
+
+    private func startToolsWatcher() {
+        stopToolsWatcher()
+
+        let directory = ToolConfigLoader.toolsDirectory()
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let fd = open(directory.path, O_EVTONLY)
+        guard fd >= 0 else {
+            NSLog("KuroCat: cannot watch tools directory at \(directory.path)")
+            return
+        }
+        toolsWatcherFD = fd
+
+        let source = DispatchSource.makeFileSystemObjectSource(
+            fileDescriptor: fd,
+            eventMask: [.write, .delete, .rename],
+            queue: .main
+        )
+        source.setEventHandler { [weak self, weak source] in
+            guard let self, let source else { return }
+            let flags = source.data
+            self.scheduleToolsReload()
+            if flags.contains(.delete) || flags.contains(.rename) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                    self?.startToolsWatcher()
+                }
+            }
+        }
+        source.setCancelHandler {
+            close(fd)
+        }
+        toolsWatcherSource = source
+        source.resume()
+    }
+
+    private func stopToolsWatcher() {
+        toolsWatcherSource?.cancel()
+        toolsWatcherSource = nil
+        toolsWatcherFD = -1
+    }
+
+    private func scheduleToolsReload() {
+        toolsReloadWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.reloadTools()
+        }
+        toolsReloadWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
     }
 
     @objc private func openSettingsWindow() {
