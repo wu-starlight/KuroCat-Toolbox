@@ -47,6 +47,47 @@ enum ToolConfigLoader {
         return base.appendingPathComponent("KuroCat/tools", isDirectory: true)
     }
 
+    static func quickAccessDirectory() -> URL {
+        toolsDirectory()
+            .deletingLastPathComponent()
+            .appendingPathComponent("QuickAccess", isDirectory: true)
+    }
+
+    /// Creates the default Quick Access folder and a `quick-access.json` tool
+    /// when the user has no tool configs yet.
+    static func ensureDefaultConfigIfNeeded() {
+        let fileManager = FileManager.default
+        let tools = toolsDirectory()
+        let quickAccess = quickAccessDirectory()
+        try? fileManager.createDirectory(at: tools, withIntermediateDirectories: true)
+        try? fileManager.createDirectory(at: quickAccess, withIntermediateDirectories: true)
+
+        let existing = (try? fileManager.contentsOfDirectory(
+            at: tools,
+            includingPropertiesForKeys: nil
+        ))?.filter { $0.pathExtension.lowercased() == "json" } ?? []
+        guard existing.isEmpty else { return }
+
+        let config: [String: Any] = [
+            "schemaVersion": 1,
+            "id": "quick-access",
+            "type": "fileMenu",
+            "title": L("快速访问", "Quick Access", "Быстрый доступ"),
+            "icon": "folder",
+            "order": 0,
+            "config": [
+                "root": quickAccess.path,
+                "showHidden": false,
+                "sort": "foldersFirst"
+            ]
+        ]
+        guard let data = try? JSONSerialization.data(
+            withJSONObject: config,
+            options: [.prettyPrinted, .sortedKeys]
+        ) else { return }
+        try? data.write(to: tools.appendingPathComponent("quick-access.json"))
+    }
+
     static func load(directory: URL) -> (configs: [ToolConfig], issues: [ToolLoadIssue]) {
         var configs: [ToolConfig] = []
         var issues: [ToolLoadIssue] = []

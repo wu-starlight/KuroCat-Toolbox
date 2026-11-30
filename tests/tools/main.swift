@@ -119,6 +119,7 @@ check(ToolIconKey.sfSymbol(for: "grid") == "square.grid.2x2", "grid icon mapping
 check(ToolIconKey.sfSymbol(for: "folder") == "folder", "folder icon mapping")
 check(ToolIconKey.sfSymbol(for: "unknown-key") == "square.grid.2x2", "unknown icon falls back to grid")
 check(ToolIconKey.known.contains("folder"), "known icon list contains folder")
+check(ToolConfigLoader.quickAccessDirectory().lastPathComponent == "QuickAccess", "quick access folder name")
 
 // Loader: duplicate ids, sorted order, file cap, size cap.
 do {

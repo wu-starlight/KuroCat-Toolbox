@@ -726,6 +726,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         openToolsFolderItem.target = self
         toolsMenu.addItem(openToolsFolderItem)
 
+        let openQuickAccessItem = NSMenuItem(
+            title: tr("打开快速访问文件夹", "Open Quick Access Folder", "Открыть папку быстрого доступа"),
+            action: #selector(openQuickAccessDirectory),
+            keyEquivalent: ""
+        )
+        openQuickAccessItem.target = self
+        toolsMenu.addItem(openQuickAccessItem)
+
         if !ToolRegistry.shared.issues.isEmpty {
             toolsMenu.addItem(.separator())
             for issue in ToolRegistry.shared.issues.prefix(5) {
@@ -959,6 +967,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: - Tools
 
     private func setupTools() {
+        ToolConfigLoader.ensureDefaultConfigIfNeeded()
         ToolRegistry.shared.register(FileMenuTool.self)
         ToolRegistry.shared.onChange = { [weak self] in
             guard let self else { return }
@@ -1077,6 +1086,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func openToolsDirectory() {
         let directory = ToolConfigLoader.toolsDirectory()
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(directory)
+    }
+
+    @objc private func openQuickAccessDirectory() {
+        let directory = ToolConfigLoader.quickAccessDirectory()
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         NSWorkspace.shared.open(directory)
     }

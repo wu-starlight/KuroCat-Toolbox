@@ -86,6 +86,15 @@ Windows / Linux 将按同一配置协议后续移植。
 
 未知键回退到 `grid`。
 
+## 默认快速访问文件夹
+
+首次启动且还没有任何工具配置时，KuroCat 会自动创建：
+
+- 配置：`~/Library/Application Support/KuroCat/tools/quick-access.json`
+- 默认文件夹：`~/Library/Application Support/KuroCat/QuickAccess`
+
+在 Finder 里按住 `⌘ + ⌥` 把需要的文件夹或文件拖进 `QuickAccess`，Finder 会生成别名；文件菜单会把这些别名解析成可展开的子菜单或可点击项。也可以从菜单栏「🧰 工具 → 打开快速访问文件夹」或右键工具按钮「打开配置文件夹」直接打开它。
+
 ## 工具按钮
 
 - 左键点击：直接弹出文件列表。
