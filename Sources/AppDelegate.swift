@@ -84,8 +84,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.6.2"
     }
 
+    /// `.accessory` apps draw no menu bar, but standard editing key equivalents
+    /// still need a main menu to dispatch through. This minimal Edit menu makes
+    /// ⌘V/⌘C/⌘X/⌘Z/⇧⌘Z/⌘A work in every panel without showing a menu bar.
+    private func installEditMainMenu() {
+        let mainMenu = NSMenu()
+        mainMenu.addItem(NSMenuItem())
+        let editItem = NSMenuItem()
+        let editMenu = NSMenu(title: L("编辑", "Edit", "Правка"))
+        let entries: [(String, Selector, String)] = [
+            (L("撤销", "Undo", "Отменить"), Selector(("undo:")), "z"),
+            (L("重做", "Redo", "Повторить"), Selector(("redo:")), "Z"),
+            (L("剪切", "Cut", "Вырезать"), #selector(NSText.cut(_:)), "x"),
+            (L("拷贝", "Copy", "Копировать"), #selector(NSText.copy(_:)), "c"),
+            (L("粘贴", "Paste", "Вставить"), #selector(NSText.paste(_:)), "v"),
+            (L("全选", "Select All", "Выбрать всё"), #selector(NSText.selectAll(_:)), "a")
+        ]
+        for (title, action, key) in entries {
+            editMenu.addItem(NSMenuItem(title: title, action: action, keyEquivalent: key))
+        }
+        editItem.submenu = editMenu
+        mainMenu.addItem(editItem)
+        NSApp.mainMenu = mainMenu
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        installEditMainMenu()
         if resolveDuplicateRunningCopies() { return }
 
         overlayWindow = OverlayWindow()
@@ -751,6 +776,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             )
             openNotesItem.target = self
             toolsMenu.addItem(openNotesItem)
+
+            let quickCaptureItem = NSMenuItem(
+                title: tr("极速速记…", "Quick Capture…", "Быстрая заметка…"),
+                action: #selector(openQuickCaptureFromMenu),
+                keyEquivalent: ""
+            )
+            quickCaptureItem.target = self
+            toolsMenu.addItem(quickCaptureItem)
+
+            let libraryItem = NSMenuItem(
+                title: tr("全部便签与归档…", "All Notes & Archive…", "Все заметки и архив…"),
+                action: #selector(openNotesLibraryFromMenu),
+                keyEquivalent: ""
+            )
+            libraryItem.target = self
+            toolsMenu.addItem(libraryItem)
         }
 
         if !ToolRegistry.shared.issues.isEmpty {
@@ -1014,14 +1055,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         toolRail.isUIActiveProvider = { [weak self] in
             guard let self else { return false }
+            if #available(macOS 15.0, *) {
+                for case let tool as StickyNotesTool in ToolRegistry.shared.tools {
+                    if tool.isLibraryVisible || tool.isQuickCaptureVisible { return true }
+                }
+            }
             return self.settingsWindow?.window?.isVisible == true
                 || self.dressingRoom?.window?.isVisible == true
                 || self.skinManagerWindow?.window?.isVisible == true
                 || self.isPresentingModalAlert
         }
 
+        if #available(macOS 15.0, *) {
+            // Match the Settings window so a library opened from Settings is not
+            // hidden behind it.
+            StickyNotesLibraryWindow.windowLevelProvider = {
+                CatSettings.shared.fullScreenOverlay
+                    ? NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.popUpMenuWindow)) + 1)
+                    : .floating
+            }
+        }
+
         HotKeyManager.shared.onTrigger = { [weak self] id in
-            self?.activateTool(id: id, anchor: .screen(NSEvent.mouseLocation))
+            guard let self else { return }
+            // Literal ids win first: a config file may legitimately derive an id
+            // that ends in "#quickCapture".
+            if ToolRegistry.shared.tools.contains(where: { $0.id == id }) {
+                self.activateTool(id: id, anchor: .screen(NSEvent.mouseLocation))
+                return
+            }
+            guard #available(macOS 15.0, *),
+                  let toolID = StickyNotesHotKeys.toolID(fromQuickCaptureBindingID: id),
+                  let tool = ToolRegistry.shared.tools
+                      .first(where: { $0.id == toolID }) as? StickyNotesTool
+            else { return }
+            guard CatSettings.shared.toolsEnabled,
+                  !ToolMenuPresenter.isTracking,
+                  !self.isPresentingModalAlert,
+                  tool.isEnabled,
+                  !ToolPreferences.shared.isHidden(tool.id) else { return }
+            tool.toggleQuickCapture()
         }
         toolRail.onOpenSettings = { [weak self] toolID in
             self?.showSettingsWindow(tab: 3, selectedToolID: toolID)
@@ -1100,12 +1173,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let firstStickyNotes = ToolRegistry.shared.activeTools
                 .first { $0 is StickyNotesTool }?.id
             HotKeyStore.shared.seedDefaultStickyNotesIfNeeded(firstStickyNotesID: firstStickyNotes)
+            HotKeyStore.shared.seedDefaultQuickCaptureIfNeeded(
+                firstStickyNotesID: firstStickyNotes
+            )
         }
 
         var bindings: [String: KeyCombo] = [:]
         for tool in ToolRegistry.shared.activeTools where !ToolPreferences.shared.isHidden(tool.id) {
             if let binding = HotKeyStore.shared.binding(for: tool.id) {
                 bindings[tool.id] = binding.combo
+            }
+            if #available(macOS 15.0, *), tool is StickyNotesTool {
+                let quickID = StickyNotesHotKeys.quickCaptureBindingID(for: tool.id)
+                if let binding = HotKeyStore.shared.binding(for: quickID) {
+                    bindings[quickID] = binding.combo
+                }
             }
         }
         _ = HotKeyManager.shared.apply(bindings)
@@ -1158,6 +1240,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let directory = sticky?.options.storageDir ?? ToolConfigLoader.notesDirectory()
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         NSWorkspace.shared.open(directory)
+    }
+
+    @objc private func openQuickCaptureFromMenu() {
+        guard #available(macOS 15.0, *),
+              CatSettings.shared.toolsEnabled,
+              !ToolMenuPresenter.isTracking,
+              !isPresentingModalAlert,
+              let tool = ToolRegistry.shared.tools
+                  .compactMap({ $0 as? StickyNotesTool }).first,
+              tool.isEnabled,
+              !ToolPreferences.shared.isHidden(tool.id) else { return }
+        tool.toggleQuickCapture()
+    }
+
+    @objc private func openNotesLibraryFromMenu() {
+        guard #available(macOS 15.0, *),
+              let tool = ToolRegistry.shared.tools
+                  .compactMap({ $0 as? StickyNotesTool }).first else { return }
+        tool.openLibrary(mode: .all)
     }
 
     private func startToolsWatcher() {

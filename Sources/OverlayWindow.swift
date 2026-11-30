@@ -1577,6 +1577,12 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private var sortSeg: NSSegmentedControl?
     private var globalHotkeyRecorder: ShortcutRecorderView?
     private var hotkeyStatusLabel: NSTextField?
+    private var quickCaptureRecorder: ShortcutRecorderView?
+    private var quickCaptureStatusLabel: NSTextField?
+    private var noteFontPopup: NSPopUpButton?
+    private var noteFontSizeStepper: NSStepper?
+    private var noteFontSizeLabel: NSTextField?
+    private var noteMarkdownSwitch: KuroSwitchControl?
     private var copyPathRecorder: ModifierRecorderView?
     private var terminalModifierRecorder: ModifierRecorderView?
 
@@ -2271,7 +2277,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                         card.addSubview(termHelp)
                     }
                 } else if #available(macOS 15.0, *), let noteTool = selected as? StickyNotesTool {
-                    addCard(rows: 3) { card, rh in
+                    let displayPrefs = StickyNotesDisplayPrefs.shared
+                    addCard(rows: 6) { card, rh in
                         let r0: CGFloat = 3
                         card.addSubview(makeLabel(tr("启用", "Enable", "Включить"), yPos: r0, width: 120))
                         let enableSw = makeSwitch(
@@ -2298,61 +2305,159 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                         addRowDivider(card, yPos: r1 + rh)
 
                         let r2 = r1 + rh
-                        card.addSubview(makeLabel(tr("便签数据", "Notes Data", "Данные заметок"), yPos: r2, width: 120))
+                        card.addSubview(makeLabel(tr("字体", "Note Font", "Шрифт заметок"), yPos: r2, width: 200))
+                        let faces = StickyNotesInk.faces
+                        let fontP = NSPopUpButton(frame: NSRect(x: 220, y: r2 + 8, width: 244, height: 24), pullsDown: false)
+                        fontP.addItems(withTitles: faces.map(\.localizedName))
+                        let currentFace = StickyNotesInk.face(for: displayPrefs.fontName)
+                        fontP.selectItem(at: faces.firstIndex(of: currentFace) ?? 0)
+                        fontP.target = self
+                        fontP.action = #selector(onNoteFontChanged(_:))
+                        card.addSubview(fontP); noteFontPopup = fontP
+                        addRowDivider(card, yPos: r2 + rh)
+
+                        let r3 = r2 + rh
+                        card.addSubview(makeLabel(tr("字号", "Font Size", "Размер шрифта"), yPos: r3, width: 200))
+                        let sizeLabel = NSTextField(labelWithString: String(
+                            format: "%.1f pt", displayPrefs.fontSize
+                        ))
+                        sizeLabel.font = .systemFont(ofSize: 11.5)
+                        sizeLabel.textColor = .secondaryLabelColor
+                        sizeLabel.frame = NSRect(x: 220, y: r3 + 9, width: 62, height: 20)
+                        card.addSubview(sizeLabel); noteFontSizeLabel = sizeLabel
+                        let stepper = NSStepper(frame: NSRect(x: 286, y: r3 + 6, width: 19, height: 27))
+                        stepper.minValue = Double(StickyNotesDisplayPrefs.minimumFontSize)
+                        stepper.maxValue = Double(StickyNotesDisplayPrefs.maximumFontSize)
+                        stepper.increment = Double(StickyNotesDisplayPrefs.fontStep)
+                        stepper.doubleValue = Double(displayPrefs.fontSize)
+                        stepper.target = self
+                        stepper.action = #selector(onNoteFontSizeChanged(_:))
+                        card.addSubview(stepper); noteFontSizeStepper = stepper
+                        let sizeHint = NSTextField(labelWithString: tr(
+                            "⌃= / ⌃- 在编辑区实时调整",
+                            "⌃= / ⌃- adjusts while editing",
+                            "⌃= / ⌃- меняет размер при правке"
+                        ))
+                        sizeHint.font = .systemFont(ofSize: 10.5)
+                        sizeHint.textColor = .secondaryLabelColor
+                        sizeHint.frame = NSRect(x: 314, y: r3 + 9, width: 150, height: 20)
+                        card.addSubview(sizeHint)
+                        addRowDivider(card, yPos: r3 + rh)
+
+                        let r4 = r3 + rh
+                        card.addSubview(makeLabel(tr("Markdown 排版", "Markdown Styling", "Стиль Markdown"), yPos: r4, width: 200))
+                        let mdSwitch = makeSwitch(
+                            displayPrefs.markdownEnabled,
+                            action: #selector(onNoteMarkdownChanged),
+                            yPos: r4
+                        )
+                        card.addSubview(mdSwitch); noteMarkdownSwitch = mdSwitch
+                        addRowDivider(card, yPos: r4 + rh)
+
+                        let r5 = r4 + rh
+                        card.addSubview(makeLabel(tr("便签数据", "Notes Data", "Данные заметок"), yPos: r5, width: 120))
                         card.addSubview(makeBtn(
-                            tr("打开便签文件夹", "Open Notes Folder", "Открыть папку заметок"),
+                            tr("打开文件夹", "Open Folder", "Открыть папку"),
                             variant: .secondary,
                             action: #selector(onOpenNotesFolder),
-                            frame: NSRect(x: 144, y: r2 + 8, width: 160, height: 24),
-                            fontSize: 11
+                            frame: NSRect(x: 140, y: r5 + 8, width: 100, height: 24),
+                            fontSize: 10.5
+                        ))
+                        card.addSubview(makeBtn(
+                            tr("全部便签与归档…", "All Notes & Archive…", "Все заметки и архив…"),
+                            variant: .secondary,
+                            action: #selector(onOpenNotesLibrary),
+                            frame: NSRect(x: 246, y: r5 + 8, width: 122, height: 24),
+                            fontSize: 10.5
                         ))
                         let unpin = makeBtn(
-                            tr("取消全部钉住", "Unpin All Notes", "Открепить все заметки"),
+                            tr("取消全部钉住", "Unpin All", "Открепить все"),
                             variant: .secondary,
                             action: #selector(onUnpinAllNotes),
-                            frame: NSRect(x: 312, y: r2 + 8, width: 152, height: 24),
-                            fontSize: 11
+                            frame: NSRect(x: 374, y: r5 + 8, width: 90, height: 24),
+                            fontSize: 10.5
                         )
                         unpin.isEnabled = noteTool.pinnedCount > 0
                         card.addSubview(unpin)
-                        addRowDivider(card, yPos: r2 + rh)
+                        addRowDivider(card, yPos: r5 + rh)
                     }
 
-                    addCard(rows: 2) { card, rh in
+                    addCard(rows: 3) { card, rh in
                         let r0: CGFloat = 3
-                        card.addSubview(makeLabel(tr("显示便签（全局快捷键）", "Show Notes (Global Shortcut)", "Показать заметки (глобальное сочетание)"), yPos: r0, width: 260))
-                        let recorder = ShortcutRecorderView(frame: NSRect(x: 270, y: r0 + 8, width: 100, height: 26))
-                        recorder.combo = HotKeyStore.shared.binding(for: toolID)?.combo
-                        card.addSubview(recorder); globalHotkeyRecorder = recorder
-                        let reset = makeBtn(
-                            tr("恢复 ⌃⌥N", "Reset ⌃⌥N", "Сброс ⌃⌥N"),
+
+                        // Row 1 — show the deck.
+                        card.addSubview(makeLabel(tr("显示便签（全局快捷键）", "Show Notes (Global Shortcut)", "Показать заметки (глобальное сочетание)"), yPos: r0, width: 200))
+                        let deckRecorder = ShortcutRecorderView(frame: NSRect(x: 220, y: r0 + 8, width: 150, height: 26))
+                        deckRecorder.combo = HotKeyStore.shared.binding(for: toolID)?.combo
+                        card.addSubview(deckRecorder); globalHotkeyRecorder = deckRecorder
+                        card.addSubview(makeBtn(
+                            tr("恢复默认", "Reset", "Сброс"),
                             variant: .secondary,
                             action: #selector(onRestoreDefaultHotkey),
                             frame: NSRect(x: 380, y: r0 + 8, width: 84, height: 26),
                             fontSize: 11
-                        )
-                        card.addSubview(reset)
+                        ))
 
-                        let status = NSTextField(labelWithString: "")
-                        status.font = .systemFont(ofSize: 10.5)
-                        status.textColor = .secondaryLabelColor
-                        status.lineBreakMode = .byTruncatingTail
-                        status.frame = NSRect(x: 16, y: r0 + rh + 15, width: 448, height: 14)
-                        card.addSubview(status); hotkeyStatusLabel = status
+                        // Row 2 — Quick Capture.
+                        let r1 = r0 + rh
+                        card.addSubview(makeLabel(tr("极速速记（全局快捷键）", "Quick Capture (Global Shortcut)", "Быстрая заметка (глобальное сочетание)"), yPos: r1, width: 200))
+                        let quickID = StickyNotesHotKeys.quickCaptureBindingID(for: toolID)
+                        let quickRecorder = ShortcutRecorderView(frame: NSRect(x: 220, y: r1 + 8, width: 150, height: 26))
+                        quickRecorder.combo = HotKeyStore.shared.binding(for: quickID)?.combo
+                        card.addSubview(quickRecorder); quickCaptureRecorder = quickRecorder
+                        card.addSubview(makeBtn(
+                            tr("恢复默认", "Reset", "Сброс"),
+                            variant: .secondary,
+                            action: #selector(onRestoreDefaultQuickCapture),
+                            frame: NSRect(x: 380, y: r1 + 8, width: 84, height: 26),
+                            fontSize: 11
+                        ))
+
+                        // Row 3 — status for both bindings.
+                        let r2 = r1 + rh
+                        let deckStatus = NSTextField(labelWithString: "")
+                        deckStatus.font = .systemFont(ofSize: 10.5)
+                        deckStatus.textColor = .secondaryLabelColor
+                        deckStatus.lineBreakMode = .byTruncatingTail
+                        deckStatus.frame = NSRect(x: 16, y: r2 + 8, width: 220, height: 14)
+                        card.addSubview(deckStatus); hotkeyStatusLabel = deckStatus
                         if let issue = HotKeyManager.shared.lastIssues[toolID] {
-                            status.stringValue = hotKeyIssueText(issue)
-                            status.textColor = .systemRed
+                            deckStatus.stringValue = hotKeyIssueText(issue)
+                            deckStatus.textColor = .systemRed
                         } else {
-                            status.stringValue = HotKeyStore.shared.binding(for: toolID) == nil
+                            deckStatus.stringValue = HotKeyStore.shared.binding(for: toolID) == nil
                                 ? tr("未设置快捷键", "No shortcut set", "Сочетание не задано")
                                 : tr("快捷键已生效", "Shortcut is active", "Сочетание активно")
                         }
-                        recorder.onRecordingChanged = { recording in
+
+                        let quickStatus = NSTextField(labelWithString: "")
+                        quickStatus.font = .systemFont(ofSize: 10.5)
+                        quickStatus.textColor = .secondaryLabelColor
+                        quickStatus.lineBreakMode = .byTruncatingTail
+                        quickStatus.frame = NSRect(x: 240, y: r2 + 8, width: 224, height: 14)
+                        card.addSubview(quickStatus); quickCaptureStatusLabel = quickStatus
+                        if let issue = HotKeyManager.shared.lastIssues[quickID] {
+                            quickStatus.stringValue = hotKeyIssueText(issue)
+                            quickStatus.textColor = .systemRed
+                        } else {
+                            quickStatus.stringValue = HotKeyStore.shared.binding(for: quickID) == nil
+                                ? tr("未设置快捷键", "No shortcut set", "Сочетание не задано")
+                                : tr("快捷键已生效", "Shortcut is active", "Сочетание активно")
+                        }
+
+                        deckRecorder.onRecordingChanged = { recording in
                             if recording { HotKeyManager.shared.suspend() } else { HotKeyManager.shared.resume() }
                         }
-                        recorder.onChange = { [weak self, weak recorder, weak status] combo in
-                            guard let self, let recorder, let status else { return }
-                            self.applyShortcut(combo, toolID: toolID, recorder: recorder, status: status)
+                        deckRecorder.onChange = { [weak self, weak deckRecorder, weak deckStatus] combo in
+                            guard let self, let deckRecorder, let deckStatus else { return }
+                            self.applyShortcut(combo, toolID: toolID, recorder: deckRecorder, status: deckStatus)
+                        }
+                        quickRecorder.onRecordingChanged = { recording in
+                            if recording { HotKeyManager.shared.suspend() } else { HotKeyManager.shared.resume() }
+                        }
+                        quickRecorder.onChange = { [weak self, weak quickRecorder, weak quickStatus] combo in
+                            guard let self, let quickRecorder, let quickStatus else { return }
+                            self.applyShortcut(combo, toolID: quickID, recorder: quickRecorder, status: quickStatus)
                         }
                     }
                 } else {
@@ -2727,6 +2832,45 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         notifyToolPreferencesChanged()
     }
 
+    @objc private func onNoteFontChanged(_ sender: NSPopUpButton) {
+        guard #available(macOS 15.0, *) else { return }
+        let faces = StickyNotesInk.faces
+        guard !faces.isEmpty else { return }
+        let index = min(max(sender.indexOfSelectedItem, 0), faces.count - 1)
+        // Editing display prefs directly must not reload the tool registry —
+        // a reload would close any open deck while the user is choosing a font.
+        StickyNotesDisplayPrefs.shared.fontName = faces[index].bodyName
+    }
+
+    @objc private func onNoteFontSizeChanged(_ sender: NSStepper) {
+        guard #available(macOS 15.0, *) else { return }
+        let prefs = StickyNotesDisplayPrefs.shared
+        prefs.fontSize = CGFloat(sender.doubleValue)
+        noteFontSizeLabel?.stringValue = String(format: "%.1f pt", prefs.fontSize)
+    }
+
+    @objc private func onNoteMarkdownChanged() {
+        guard #available(macOS 15.0, *) else { return }
+        StickyNotesDisplayPrefs.shared.markdownEnabled = noteMarkdownSwitch?.isOn == true
+    }
+
+    @objc private func onOpenNotesLibrary() {
+        guard #available(macOS 15.0, *),
+              let tool = selectedTool as? StickyNotesTool else { return }
+        tool.openLibrary(mode: .all)
+    }
+
+    @objc private func onRestoreDefaultQuickCapture() {
+        guard #available(macOS 15.0, *),
+              let tool = selectedTool as? StickyNotesTool else { return }
+        restoreShortcut(
+            KeyComboValidator.defaultQuickCaptureCombo,
+            bindingID: StickyNotesHotKeys.quickCaptureBindingID(for: tool.id),
+            recorder: quickCaptureRecorder,
+            status: quickCaptureStatusLabel
+        )
+    }
+
     @objc private func onOpenNotesFolder() {
         guard #available(macOS 15.0, *), let tool = selectedTool as? StickyNotesTool else { return }
         try? FileManager.default.createDirectory(
@@ -2773,22 +2917,56 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         } else {
             combo = KeyComboValidator.defaultCombo
         }
+        restoreShortcut(
+            combo,
+            bindingID: tool.id,
+            recorder: globalHotkeyRecorder,
+            status: hotkeyStatusLabel
+        )
+    }
+
+    /// Restore a binding, refusing when another tool (including another sticky
+    /// notes Quick Capture binding) already owns the combo.
+    private func restoreShortcut(
+        _ combo: KeyCombo,
+        bindingID: String,
+        recorder: ShortcutRecorderView?,
+        status: NSTextField?
+    ) {
+        var allIDs = Set(ToolRegistry.shared.tools.map(\.id))
+        if #available(macOS 15.0, *) {
+            for tool in ToolRegistry.shared.tools where tool is StickyNotesTool {
+                allIDs.insert(StickyNotesHotKeys.quickCaptureBindingID(for: tool.id))
+            }
+        }
+        let others = allIDs.subtracting([bindingID])
+        if HotKeyStore.shared.owningID(of: combo, among: others) != nil {
+            status?.stringValue = tr(
+                "已被其他工具使用",
+                "Used by another tool",
+                "Занято другим инструментом"
+            )
+            status?.textColor = .systemRed
+            NSSound.beep()
+            return
+        }
+
         HotKeyStore.shared.setBinding(
             HotKeyBinding(
                 keyCode: combo.keyCode,
                 modifiers: combo.carbonModifiers,
                 savedAt: Date().timeIntervalSince1970
             ),
-            for: tool.id
+            for: bindingID
         )
-        globalHotkeyRecorder?.combo = combo
+        recorder?.combo = combo
         onHotkeysChanged?()
-        if let issue = HotKeyManager.shared.lastIssues[tool.id] {
-            hotkeyStatusLabel?.stringValue = hotKeyIssueText(issue)
-            hotkeyStatusLabel?.textColor = .systemRed
+        if let issue = HotKeyManager.shared.lastIssues[bindingID] {
+            status?.stringValue = hotKeyIssueText(issue)
+            status?.textColor = .systemRed
         } else {
-            hotkeyStatusLabel?.stringValue = tr("快捷键已生效", "Shortcut is active", "Сочетание активно")
-            hotkeyStatusLabel?.textColor = .secondaryLabelColor
+            status?.stringValue = tr("快捷键已生效", "Shortcut is active", "Сочетание активно")
+            status?.textColor = .secondaryLabelColor
         }
     }
 
@@ -2863,7 +3041,12 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             return
         }
 
-        let allIDs = Set(ToolRegistry.shared.tools.map(\.id))
+        var allIDs = Set(ToolRegistry.shared.tools.map(\.id))
+        if #available(macOS 15.0, *) {
+            for tool in ToolRegistry.shared.tools where tool is StickyNotesTool {
+                allIDs.insert(StickyNotesHotKeys.quickCaptureBindingID(for: tool.id))
+            }
+        }
         if let owner = HotKeyStore.shared.owningID(of: combo, among: allIDs), owner != toolID {
             status.stringValue = tr("已被其他工具使用", "Used by another tool", "Занято другим инструментом")
             status.textColor = .systemRed

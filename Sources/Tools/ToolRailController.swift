@@ -247,6 +247,28 @@ final class ToolRailController {
         guard let tool = registry.tools.first(where: { $0.id == button.toolID }) else { return }
         let menu = NSMenu()
 
+        if #available(macOS 15.0, *), tool is StickyNotesTool {
+            let quick = NSMenuItem(
+                title: L("极速速记…", "Quick Capture…", "Быстрая заметка…"),
+                action: #selector(contextQuickCapture(_:)),
+                keyEquivalent: ""
+            )
+            quick.target = self
+            quick.representedObject = tool.id
+            menu.addItem(quick)
+
+            let library = NSMenuItem(
+                title: L("全部便签与归档…", "All Notes & Archive…", "Все заметки и архив…"),
+                action: #selector(contextOpenLibrary(_:)),
+                keyEquivalent: ""
+            )
+            library.target = self
+            library.representedObject = tool.id
+            menu.addItem(library)
+
+            menu.addItem(.separator())
+        }
+
         if tool.settingsFolderURL != nil {
             let open = NSMenuItem(
                 title: tool.openFolderMenuTitle,
@@ -279,6 +301,22 @@ final class ToolRailController {
         menu.addItem(hide)
 
         ToolMenuPresenter.present(menu, from: .screen(NSEvent.mouseLocation))
+    }
+
+    @objc private func contextQuickCapture(_ sender: NSMenuItem) {
+        guard #available(macOS 15.0, *),
+              let id = sender.representedObject as? String,
+              let tool = registry.tools.first(where: { $0.id == id }) as? StickyNotesTool
+        else { return }
+        tool.toggleQuickCapture()
+    }
+
+    @objc private func contextOpenLibrary(_ sender: NSMenuItem) {
+        guard #available(macOS 15.0, *),
+              let id = sender.representedObject as? String,
+              let tool = registry.tools.first(where: { $0.id == id }) as? StickyNotesTool
+        else { return }
+        tool.openLibrary(mode: .all)
     }
 
     @objc private func contextOpenFolder(_ sender: NSMenuItem) {
