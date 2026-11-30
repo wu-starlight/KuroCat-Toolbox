@@ -1482,6 +1482,292 @@ do {
     check(hk.binding(for: "clipboard")?.keyCode == 1, "clipboard hotkey does not clobber an existing binding")
 }
 
+// MARK: - Clipboard Task 2: options, image normalization, store, search, color
+
+if #available(macOS 14.0, *) {
+    func clipboardConfig(_ configJSON: String = "{}") throws -> ToolConfig {
+        try parse(
+            #"{"schemaVersion":1,"id":"clipboard","type":"clipboard","icon":"maccy","config":\#(configJSON)}"#,
+            filename: "clipboard.json",
+            base: optionsBase
+        )
+    }
+
+    do {
+        let options = try ClipboardOptions.parse(try clipboardConfig())
+        check(
+            options.storageDir.standardizedFileURL.path
+                == ToolConfigLoader.clipboardDirectory().standardizedFileURL.path,
+            "clipboard storageDir defaults to KuroCat clipboard directory"
+        )
+        check(options.maxItems == 200, "clipboard maxItems defaults 200")
+        check(options.pasteByDefault == false, "clipboard pasteByDefault defaults false")
+        check(options.searchMode == .mixed, "clipboard searchMode defaults mixed")
+        check(options.sortBy == .lastCopiedAt, "clipboard sortBy defaults lastCopiedAt")
+        check(options.pinTo == .top, "clipboard pinTo defaults top")
+    } catch {
+        check(false, "clipboard options defaults failed: \(error)")
+    }
+
+    do {
+        let low = try ClipboardOptions.parse(try clipboardConfig(#"{"maxItems":5}"#))
+        check(low.maxItems == 20, "clipboard maxItems clamps up to 20")
+        let high = try ClipboardOptions.parse(try clipboardConfig(#"{"maxItems":900}"#))
+        check(high.maxItems == 500, "clipboard maxItems clamps down to 500")
+        let unknown = try ClipboardOptions.parse(try clipboardConfig(
+            #"{"searchMode":"weird","sortBy":"weird","pinTo":"weird","pasteByDefault":true}"#
+        ))
+        check(unknown.searchMode == .mixed, "unknown clipboard searchMode falls back")
+        check(unknown.sortBy == .lastCopiedAt, "unknown clipboard sortBy falls back")
+        check(unknown.pinTo == .top, "unknown clipboard pinTo falls back")
+        check(unknown.pasteByDefault, "clipboard pasteByDefault parses true")
+    } catch {
+        check(false, "clipboard options values failed: \(error)")
+    }
+
+    do {
+        _ = try ClipboardOptions.parse(try clipboardConfig(#"{"storageDir":"relative/clipboard"}"#))
+        check(false, "relative clipboard storageDir should throw")
+    } catch let ToolConfigError.invalid(message) {
+        check(message.contains("storageDir"), "relative clipboard storageDir reports a reason")
+    } catch {
+        check(false, "relative clipboard storageDir unexpected error: \(error)")
+    }
+
+    // Image normalization: Retina TIFF + PNG dedupe, TIFF transcode, 20 MB cap.
+    do {
+        let png = Data([0x89, 0x50, 0x4E, 0x47])
+        let tiff = Data(repeating: 0x11, count: 10)
+        let normalized = ClipboardImageNormalization.normalize([
+            ClipboardCapturedContent(type: "public.png", data: png),
+            ClipboardCapturedContent(type: "public.tiff", data: tiff)
+        ], tiffToPNG: { _ in nil })
+        check(normalized.count == 1, "redundant tiff is dropped when png is present")
+        check(normalized.first?.type == "public.png", "png survives tiff dedupe")
+
+        let bigTiff = Data(repeating: 0x22, count: ClipboardImageNormalization.tiffTranscodeThresholdBytes + 1)
+        let transcoded = ClipboardImageNormalization.normalize([
+            ClipboardCapturedContent(type: "public.tiff", data: bigTiff)
+        ], tiffToPNG: { _ in png })
+        check(transcoded.count == 1 && transcoded.first?.type == "public.png", "large tiff-only copy transcodes to png")
+
+        let smallTiff = Data(repeating: 0x33, count: 16)
+        let keptTiff = ClipboardImageNormalization.normalize([
+            ClipboardCapturedContent(type: "public.tiff", data: smallTiff)
+        ], tiffToPNG: { _ in png })
+        check(keptTiff.count == 1 && keptTiff.first?.type == "public.tiff", "small tiff-only copy is kept as tiff")
+
+        let oversized = Data(repeating: 0x44, count: ClipboardImageNormalization.maximumItemBytes + 1)
+        let clipped = ClipboardImageNormalization.normalize([
+            ClipboardCapturedContent(type: "public.utf8-plain-text", data: Data("hello".utf8)),
+            ClipboardCapturedContent(type: "public.png", data: oversized)
+        ], tiffToPNG: { _ in nil })
+        check(clipped.count == 1 && clipped.first?.type == "public.utf8-plain-text", "oversized blob is dropped but text survives")
+
+        let imageOnly = ClipboardImageNormalization.normalize([
+            ClipboardCapturedContent(type: "public.png", data: oversized)
+        ], tiffToPNG: { _ in nil })
+        check(imageOnly.isEmpty, "oversized image-only copy is skipped")
+    }
+
+    // Store: inline text, blob dedupe, copy counting, persistence.
+    do {
+        let dir = makeTempDir("clipboard-store")
+        let store = ClipboardStore.shared(for: dir)
+        store.loadIfNeeded()
+        check(store.items.isEmpty, "clipboard store starts empty")
+
+        let text = ClipboardCapturedContent(type: "public.utf8-plain-text", data: Data("hello".utf8))
+        let first = store.add(captured: [text], application: "com.apple.Terminal", maxItems: 200)
+        check(first != nil, "text copy is stored")
+        check(store.items.count == 1, "one text item stored")
+        check(first?.contents.first?.text == "hello", "short text is stored inline")
+        check(first?.contents.first?.blob == nil, "short text has no blob")
+        check(first?.application == "com.apple.Terminal", "application bundle is stored")
+
+        let duplicate = store.add(captured: [text], application: "com.apple.Terminal", maxItems: 200)
+        check(store.items.count == 1, "duplicate text copy does not insert a second item")
+        check(duplicate?.numberOfCopies == 2, "duplicate text copy increments copies")
+        check(first?.lastCopiedAt ?? .distantPast >= first?.firstCopiedAt ?? .distantFuture, "duplicate updates lastCopiedAt")
+
+        let png = ClipboardCapturedContent(type: "public.png", data: Data([1, 2, 3, 4]))
+        let imageItem = store.add(captured: [png], application: nil, maxItems: 200)
+        check(imageItem?.contents.first?.blob != nil, "image is stored as a blob")
+        check(imageItem?.contents.first?.byteCount == 4, "blob byte count is recorded")
+        let blobFiles = (try? FileManager.default.contentsOfDirectory(
+            atPath: dir.appendingPathComponent("blobs").path
+        )) ?? []
+        check(blobFiles.contains(where: { $0.hasSuffix(".png") }), "png blob file is written")
+        check(blobFiles.count == 1, "one png blob written")
+
+        let sameImage = store.add(captured: [png], application: nil, maxItems: 200)
+        check(sameImage?.id == imageItem?.id, "identical image deduplicates to the same item")
+        let blobFilesAfter = (try? FileManager.default.contentsOfDirectory(
+            atPath: dir.appendingPathComponent("blobs").path
+        )) ?? []
+        check(blobFilesAfter.count == 1, "identical image reuses its blob")
+
+        check(ClipboardStore.shared(for: dir) === store, "shared store is reused per directory")
+        store.flush()
+        let persisted = (try? JSONSerialization.jsonObject(
+            with: Data(contentsOf: dir.appendingPathComponent("history.json"))
+        )) as? [String: Any]
+        check((persisted?["items"] as? [Any])?.count == 2, "store persists both items to history.json")
+        check((persisted?["version"] as? Int) == 1, "history.json uses version 1")
+    }
+
+    // Pinning: valid letters, stable item-id pinOrder, unpin recycling.
+    do {
+        let dir = makeTempDir("clipboard-pins")
+        let store = ClipboardStore.shared(for: dir)
+        store.loadIfNeeded()
+        let a = store.add(
+            captured: [ClipboardCapturedContent(type: "public.utf8-plain-text", data: Data("a".utf8))],
+            application: nil,
+            maxItems: 200
+        )!
+        let b = store.add(
+            captured: [ClipboardCapturedContent(type: "public.utf8-plain-text", data: Data("b".utf8))],
+            application: nil,
+            maxItems: 200
+        )!
+        let pinA = store.togglePin(id: a.id)
+        check(pinA != nil && ClipboardHistoryItem.supportedPins.contains(pinA!), "pin assigns a supported letter")
+        check(store.pinOrder == [a.id], "pinOrder records the item id")
+        let pinB = store.togglePin(id: b.id)
+        check(pinB != nil && pinB != pinA, "second pin uses a different letter")
+        check(store.pinOrder == [a.id, b.id], "pinOrder appends in pin order")
+
+        check(store.togglePin(id: a.id) == nil, "unpin returns nil")
+        check(store.pinOrder == [b.id], "unpin removes only that item id")
+        let repinned = store.togglePin(id: a.id)
+        check(repinned != nil, "repin assigns a letter again")
+        check(store.pinOrder == [b.id, a.id], "repin appends without shifting other pins")
+        check(store.items.first(where: { $0.id == b.id })?.pin == pinB, "other pinned item keeps its letter")
+    }
+
+    // Non-destructive maxItems reduction, eviction, and orphan blob GC.
+    do {
+        let dir = makeTempDir("clipboard-evict")
+        let store = ClipboardStore.shared(for: dir)
+        store.loadIfNeeded()
+        let pinnedPNG = ClipboardCapturedContent(type: "public.png", data: Data([9, 9, 9]))
+        let pinned = store.add(
+            captured: [pinnedPNG],
+            application: nil,
+            maxItems: 200
+        )!
+        _ = store.togglePin(id: pinned.id)
+
+        for index in 0..<25 {
+            _ = store.add(
+                captured: [ClipboardCapturedContent(
+                    type: "public.utf8-plain-text",
+                    data: Data("item-\(index)".utf8)
+                )],
+                application: nil,
+                maxItems: 200
+            )
+        }
+        check(store.items.count == 26, "store keeps history while maxItems is high")
+        _ = store.add(
+            captured: [ClipboardCapturedContent(type: "public.utf8-plain-text", data: Data("last".utf8))],
+            application: nil,
+            maxItems: 20
+        )
+        let unpinned = store.items.filter { $0.pin == nil }
+        check(unpinned.count == 20, "lowering maxItems evicts oldest unpinned items on the next copy")
+        check(store.items.contains(where: { $0.id == pinned.id }), "pinned item survives eviction")
+        let blobs = (try? FileManager.default.contentsOfDirectory(
+            atPath: dir.appendingPathComponent("blobs").path
+        )) ?? []
+        check(blobs.contains(where: { $0.hasSuffix(".png") }), "pinned item's blob survives eviction")
+    }
+
+    // Shared blob is only removed when the last referencing item goes away.
+    do {
+        let dir = makeTempDir("clipboard-blob-gc")
+        let store = ClipboardStore.shared(for: dir)
+        store.loadIfNeeded()
+        let sharedPNG = Data([7, 7, 7, 7])
+        let first = store.add(captured: [
+            ClipboardCapturedContent(type: "public.utf8-plain-text", data: Data("first".utf8)),
+            ClipboardCapturedContent(type: "public.png", data: sharedPNG)
+        ], application: nil, maxItems: 200)!
+        let second = store.add(captured: [
+            ClipboardCapturedContent(type: "public.utf8-plain-text", data: Data("second".utf8)),
+            ClipboardCapturedContent(type: "public.png", data: sharedPNG)
+        ], application: nil, maxItems: 200)!
+        let blobPath = dir.appendingPathComponent("blobs")
+        let sharedName = first.contents.first(where: { $0.type == "public.png" })!.blob!
+        check(FileManager.default.fileExists(atPath: blobPath.appendingPathComponent(sharedName).path), "shared blob exists")
+
+        store.delete(id: first.id)
+        check(
+            FileManager.default.fileExists(atPath: blobPath.appendingPathComponent(sharedName).path),
+            "shared blob survives while another item references it"
+        )
+        store.delete(id: second.id)
+        check(
+            !FileManager.default.fileExists(atPath: blobPath.appendingPathComponent(sharedName).path),
+            "orphan blob is removed with its last reference"
+        )
+    }
+
+    // Corrupt history backs up and starts clean.
+    do {
+        let dir = makeTempDir("clipboard-corrupt")
+        try Data("not-json".utf8).write(
+            to: dir.appendingPathComponent("history.json"),
+            options: .atomic
+        )
+        let store = ClipboardStore.shared(for: dir)
+        var toast: String?
+        store.onToast = { toast = $0 }
+        store.loadIfNeeded()
+        check(store.items.isEmpty, "corrupt clipboard store starts empty")
+        check(toast != nil, "corrupt clipboard store notifies the user")
+        let files = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
+        check(
+            files.contains { $0.hasPrefix("history.corrupt-") && $0.hasSuffix(".json") },
+            "corrupt history.json is backed up"
+        )
+    }
+
+    // Search modes.
+    do {
+        let items = [("1", "Hello World"), ("2", "other"), ("3", "小猫猫")]
+        let exact = ClipboardSearch.search(query: "hello", mode: .exact, items: items)
+        check(exact.map(\.itemID) == ["1"], "exact search matches case-insensitively")
+        if let range = exact.first?.ranges.first {
+            check(String("Hello World"[range]).lowercased() == "hello", "exact search highlights the match")
+        }
+
+        let fuzzy = ClipboardSearch.search(query: "hlo", mode: .fuzzy, items: items)
+        check(fuzzy.map(\.itemID) == ["1"], "fuzzy search matches a subsequence")
+        check(fuzzy.first?.ranges.isEmpty == false, "fuzzy search reports highlight ranges")
+        let cjk = ClipboardSearch.search(query: "猫猫", mode: .fuzzy, items: items)
+        check(cjk.map(\.itemID) == ["3"], "fuzzy search matches CJK characters")
+        let miss = ClipboardSearch.search(query: "zzz", mode: .fuzzy, items: items)
+        check(miss.isEmpty, "fuzzy search rejects non-matches")
+
+        let regex = ClipboardSearch.search(query: "^Hello", mode: .regexp, items: items)
+        check(regex.map(\.itemID) == ["1"], "regexp search matches")
+        let badRegex = ClipboardSearch.search(query: "(", mode: .regexp, items: items)
+        check(badRegex.isEmpty, "invalid regexp returns no results")
+
+        let mixedExact = ClipboardSearch.search(query: "hello", mode: .mixed, items: items)
+        check(mixedExact.map(\.itemID) == ["1"], "mixed search prefers exact matches")
+        let mixedFuzzy = ClipboardSearch.search(query: "hlo", mode: .mixed, items: items)
+        check(mixedFuzzy.map(\.itemID) == ["1"], "mixed search falls back to fuzzy")
+    }
+
+    // HEX color swatch.
+    let swatch = ClipboardColorImage.swatch(for: "#CAF240")
+    check(swatch?.size == NSSize(width: 12, height: 12), "hex color swatch is 12x12")
+    check(ClipboardColorImage.swatch(for: "not-a-color") == nil, "invalid hex color returns nil")
+}
+
 if failures > 0 {
     print("\(failures) failure(s)")
     exit(1)
