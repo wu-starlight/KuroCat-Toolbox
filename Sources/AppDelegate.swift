@@ -741,6 +741,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             keyEquivalent: ""
         )
         let toolsMenu = NSMenu()
+
+        // Launch enabled, visible tools directly from the top of the menu.
+        let launchableTools = ToolRegistry.shared.activeTools.filter {
+            !ToolPreferences.shared.isHidden($0.id)
+        }
+        for tool in launchableTools {
+            let item = NSMenuItem(
+                title: tool.title,
+                action: #selector(launchToolFromMenu(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.representedObject = tool.id
+            item.image = ToolIconKey.image(for: tool.iconKey, side: 14)
+            toolsMenu.addItem(item)
+        }
+        if !launchableTools.isEmpty {
+            toolsMenu.addItem(.separator())
+        }
+
         let toolsEnabledItem = NSMenuItem(
             title: tr("启用工具", "Enable Tools", "Включить инструменты"),
             action: #selector(toggleToolsEnabled),
@@ -766,13 +786,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         openToolsFolderItem.target = self
         toolsMenu.addItem(openToolsFolderItem)
 
-        let openQuickAccessItem = NSMenuItem(
-            title: tr("打开快速访问文件夹", "Open Quick Access Folder", "Открыть папку быстрого доступа"),
-            action: #selector(openQuickAccessDirectory),
+        let toolsSettingsItem = NSMenuItem(
+            title: tr("工具设置…", "Tool Settings…", "Настройки инструментов…"),
+            action: #selector(openToolSettingsFromMenu),
             keyEquivalent: ""
         )
-        openQuickAccessItem.target = self
-        toolsMenu.addItem(openQuickAccessItem)
+        toolsSettingsItem.target = self
+        toolsMenu.addItem(toolsSettingsItem)
+
+        if ToolRegistry.shared.tools.contains(where: { $0 is FileMenuTool }) {
+            let openQuickAccessItem = NSMenuItem(
+                title: tr("打开快速访问文件夹", "Open Quick Access Folder", "Открыть папку быстрого доступа"),
+                action: #selector(openQuickAccessDirectory),
+                keyEquivalent: ""
+            )
+            openQuickAccessItem.target = self
+            toolsMenu.addItem(openQuickAccessItem)
+        }
 
         if #available(macOS 15.0, *) {
             let openNotesItem = NSMenuItem(
@@ -1079,6 +1109,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else {
             ToolRegistry.shared.ignoreUnsupportedType("screenshot")
         }
+        #if arch(arm64) && KURO_HAS_IMAGE_CORE
+        // The image core is an arm64-only static library; seeding on Intel
+        // would leave an unusable config file behind.
+        ToolConfigLoader.ensureDefaultImageProcessorIfNeeded()
+        ToolRegistry.shared.register(ImageProcessorTool.self)
+        #else
+        ToolRegistry.shared.ignoreUnsupportedType("imageProcessor")
+        #endif
         ToolRegistry.shared.onChange = { [weak self] in
             guard let self else { return }
             self.installToolToastHandlers()
@@ -1104,6 +1142,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     if tool.isLibraryVisible || tool.isQuickCaptureVisible { return true }
                 }
             }
+            #if arch(arm64) && KURO_HAS_IMAGE_CORE
+            // Only the modal panel hides the rail; the regular image window is
+            // non-modal and may stay open alongside it.
+            for case let tool as ImageProcessorTool in ToolRegistry.shared.tools {
+                if tool.isModalPanelActive { return true }
+            }
+            #endif
             return self.settingsWindow?.window?.isVisible == true
                 || self.dressingRoom?.window?.isVisible == true
                 || self.skinManagerWindow?.window?.isVisible == true
@@ -1241,6 +1286,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
             }
         }
+        #if arch(arm64) && KURO_HAS_IMAGE_CORE
+        for case let tool as ImageProcessorTool in ToolRegistry.shared.tools {
+            tool.onToast = handler
+        }
+        #endif
         if #available(macOS 14.0, *) {
             for case let tool as ScreenshotTool in ToolRegistry.shared.tools {
                 tool.onToast = { [weak self] text in
@@ -1312,6 +1362,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
               let tool = ToolRegistry.shared.tools.first(where: { $0.id == id }),
               tool.isEnabled else { return }
         tool.activate(from: anchor)
+    }
+
+    @objc private func launchToolFromMenu(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String else { return }
+        activateTool(id: id, anchor: .screen(NSEvent.mouseLocation))
+    }
+
+    @objc private func openToolSettingsFromMenu() {
+        showSettingsWindow(tab: 3)
     }
 
     @objc private func toggleToolsEnabled() {

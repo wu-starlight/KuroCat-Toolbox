@@ -2,6 +2,7 @@ import Foundation
 import CoreFoundation
 import AppKit
 import Carbon
+import ImageIO
 
 // MARK: - Tool configuration
 
@@ -40,6 +41,7 @@ enum ToolConfigLoader {
     static let maximumFileBytes = 64 * 1024
     static let stickyNotesSeededKey = "KuroCat.DefaultStickyNotesSeeded"
     static let clipboardSeededKey = "KuroCat.DefaultClipboardSeeded"
+    static let imageProcessorSeededKey = "KuroCat.Tools.SeededImageProcessorV1"
 
     private static func supportDirectory() -> URL {
         FileManager.default
@@ -274,6 +276,63 @@ enum ToolConfigLoader {
         do {
             try data.write(to: toolsDirectory.appendingPathComponent("screenshot.json"))
             defaults.set(true, forKey: screenshotSeededKey)
+        } catch {
+            return
+        }
+    }
+
+    /// Creates the default Image Processor tool config once. Existing installs
+    /// upgrade in place: the seed runs even when a `quick-access.json` already
+    /// exists, and the one-time flag stops a deleted or hidden tool from coming
+    /// back on the next launch. Callers gate this to Apple Silicon.
+    static func ensureDefaultImageProcessorIfNeeded(
+        toolsDirectory: URL = ToolConfigLoader.toolsDirectory(),
+        defaults: UserDefaults = .standard
+    ) {
+        guard !defaults.bool(forKey: imageProcessorSeededKey) else { return }
+
+        let fileManager = FileManager.default
+        try? fileManager.createDirectory(at: toolsDirectory, withIntermediateDirectories: true)
+
+        let existing = (try? fileManager.contentsOfDirectory(
+            at: toolsDirectory,
+            includingPropertiesForKeys: nil
+        ))?.filter { $0.pathExtension.lowercased() == "json" } ?? []
+        let alreadyConfigured = existing.contains { url in
+            if url.lastPathComponent == "image-processor.json" { return true }
+            guard let data = try? Data(contentsOf: url),
+                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            else { return false }
+            return root["type"] as? String == "imageProcessor"
+        }
+        guard !alreadyConfigured else {
+            defaults.set(true, forKey: imageProcessorSeededKey)
+            return
+        }
+
+        let config: [String: Any] = [
+            "schemaVersion": 1,
+            "id": "image-processor",
+            "type": "imageProcessor",
+            "title": L("图片处理", "Image Processor", "Обработка изображений"),
+            "icon": "image",
+            "order": 20,
+            "enabled": true,
+            "config": [
+                "defaultFormat": "jpeg",
+                "defaultQuality": 80,
+                "outputSuffix": "_compressed"
+            ]
+        ]
+        guard let data = try? JSONSerialization.data(
+            withJSONObject: config,
+            options: [.prettyPrinted, .sortedKeys]
+        ) else { return }
+        // Only consume the one-time flag once the file really landed, so a
+        // permissions/disk failure is retried on the next launch.
+        do {
+            try data.write(to: toolsDirectory.appendingPathComponent("image-processor.json"))
+            defaults.set(true, forKey: imageProcessorSeededKey)
         } catch {
             return
         }
@@ -594,6 +653,87 @@ enum ToolIconKey {
     }
 }
 
+// MARK: - Image processor configuration
+
+enum ImageOutputFormat: String, CaseIterable {
+    case jpeg
+    case png
+    case heic
+    case tiff
+    case bmp
+    case gif
+    case avif
+
+    /// Formats ImageIO can actually encode on this system. The baseline codecs
+    /// are always offered; HEIC / AVIF depend on the running macOS.
+    static func availableFormats() -> [ImageOutputFormat] {
+        let identifiers = Set((CGImageDestinationCopyTypeIdentifiers() as? [String]) ?? [])
+        return allCases.filter { format in
+            switch format {
+            case .jpeg, .png, .tiff, .bmp, .gif:
+                return true
+            case .heic:
+                return identifiers.contains("public.heic")
+                    || identifiers.contains("public.heif")
+            case .avif:
+                return identifiers.contains("public.avif")
+            }
+        }
+    }
+}
+
+struct ImageProcessorOptions: Equatable {
+    let defaultFormat: ImageOutputFormat
+    let defaultQuality: Int
+    let outputSuffix: String
+
+    static let fallbackFormat: ImageOutputFormat = .jpeg
+    static let defaultQuality = 80
+    static let defaultOutputSuffix = "_compressed"
+
+    static func parse(_ config: ToolConfig) throws -> ImageProcessorOptions {
+        let format: ImageOutputFormat
+        if let raw = config.options["defaultFormat"] as? String,
+           let parsed = ImageOutputFormat(rawValue: raw.lowercased()),
+           ImageOutputFormat.availableFormats().contains(parsed) {
+            format = parsed
+        } else {
+            format = fallbackFormat
+        }
+
+        let quality: Int
+        if let rawQuality = config.options["defaultQuality"],
+           let number = rawQuality as? NSNumber,
+           CFGetTypeID(number) != CFBooleanGetTypeID() {
+            let value = number.doubleValue
+            quality = value == value.rounded()
+                ? min(100, max(1, number.intValue))
+                : defaultQuality
+        } else {
+            quality = defaultQuality
+        }
+
+        let suffix = (config.options["outputSuffix"] as? String)
+            .map(sanitizeSuffix) ?? defaultOutputSuffix
+
+        return ImageProcessorOptions(
+            defaultFormat: format,
+            defaultQuality: quality,
+            outputSuffix: suffix
+        )
+    }
+
+    /// Mirrors the Rust `sanitize_suffix`: drop path separators and `..`, then
+    /// clamp to 32 Unicode scalars. An empty suffix is valid.
+    static func sanitizeSuffix(_ raw: String) -> String {
+        let withoutSeparators = raw.filter { $0 != "/" && $0 != "\\" }
+        let withoutTraversal = withoutSeparators.replacingOccurrences(of: "..", with: "")
+        guard withoutTraversal.unicodeScalars.count > 32 else { return withoutTraversal }
+        let scalars = withoutTraversal.unicodeScalars.prefix(32).map(\.value)
+        return String(decoding: scalars, as: UTF32.self)
+    }
+}
+
 // MARK: - Tools
 
 enum ToolAnchor {
@@ -618,9 +758,14 @@ protocol KuroTool: AnyObject {
     var openFolderMenuTitle: String { get }
     /// True while a tool-owned overlay panel is on screen.
     var isOverlayOpen: Bool { get }
+    /// True when the rail button accepts Finder file drops.
+    var acceptsFileDrops: Bool { get }
     /// Extra tool-specific context menu entries shown above "Hide".
     func contextMenuItems() -> [ToolContextMenuItem]
     func activate(from anchor: ToolAnchor)
+    func handleDroppedFiles(_ urls: [URL], from anchor: ToolAnchor)
+    /// Closes any windows/panels the tool owns before it is hidden.
+    func closeOwnedWindows()
 }
 
 extension KuroTool {
@@ -629,7 +774,10 @@ extension KuroTool {
         L("打开文件夹", "Open Folder", "Открыть папку")
     }
     var isOverlayOpen: Bool { false }
+    var acceptsFileDrops: Bool { false }
     func contextMenuItems() -> [ToolContextMenuItem] { [] }
+    func handleDroppedFiles(_ urls: [URL], from anchor: ToolAnchor) {}
+    func closeOwnedWindows() {}
 }
 
 protocol KuroToolType {
@@ -781,6 +929,7 @@ final class ToolPreferences {
     private let clipboardWindowWidthKey = "KuroCat.ClipboardWindowWidth"
     private let clipboardWindowHeightKey = "KuroCat.ClipboardWindowHeight"
     private let clipboardPreviewWidthKey = "KuroCat.ClipboardPreviewWidth"
+    private let imageWindowPinnedKey = "KuroCat.ImageWindowPinned"
 
     private struct Overrides: Codable {
         var showHidden: [String: Bool] = [:]
@@ -792,11 +941,15 @@ final class ToolPreferences {
         var screenshotSaveDirectory: [String: String] = [:]
         var screenshotImageFormat: [String: String] = [:]
         var screenshotIncludeKuroCat: [String: Bool] = [:]
+        var imageDefaultFormat: [String: String] = [:]
+        var imageDefaultQuality: [String: Int] = [:]
+        var imageOutputSuffix: [String: String] = [:]
 
         enum CodingKeys: String, CodingKey {
             case showHidden, sort
             case defaultColor, pasteByDefault, clipboardMaxItems, clipboardSearchMode
             case screenshotSaveDirectory, screenshotImageFormat, screenshotIncludeKuroCat
+            case imageDefaultFormat, imageDefaultQuality, imageOutputSuffix
         }
 
         init() {}
@@ -821,6 +974,15 @@ final class ToolPreferences {
             )) ?? [:]
             screenshotIncludeKuroCat = (try? container.decode(
                 [String: Bool].self, forKey: .screenshotIncludeKuroCat
+            )) ?? [:]
+            imageDefaultFormat = (try? container.decode(
+                [String: String].self, forKey: .imageDefaultFormat
+            )) ?? [:]
+            imageDefaultQuality = (try? container.decode(
+                [String: Int].self, forKey: .imageDefaultQuality
+            )) ?? [:]
+            imageOutputSuffix = (try? container.decode(
+                [String: String].self, forKey: .imageOutputSuffix
             )) ?? [:]
         }
     }
@@ -984,6 +1146,57 @@ final class ToolPreferences {
         var overrides = loadOverrides()
         overrides.screenshotIncludeKuroCat[id] = value
         save(overrides)
+    }
+
+    // MARK: Image processor overrides
+
+    func imageDefaultFormat(
+        for id: String,
+        fallback: ImageOutputFormat
+    ) -> ImageOutputFormat {
+        guard let raw = loadOverrides().imageDefaultFormat[id],
+              let parsed = ImageOutputFormat(rawValue: raw.lowercased()),
+              ImageOutputFormat.availableFormats().contains(parsed) else {
+            return fallback
+        }
+        return parsed
+    }
+
+    func setImageDefaultFormat(_ value: ImageOutputFormat, for id: String) {
+        var overrides = loadOverrides()
+        overrides.imageDefaultFormat[id] = value.rawValue
+        save(overrides)
+    }
+
+    func imageDefaultQuality(for id: String, fallback: Int) -> Int {
+        guard let value = loadOverrides().imageDefaultQuality[id] else { return fallback }
+        return min(100, max(1, value))
+    }
+
+    func setImageDefaultQuality(_ value: Int, for id: String) {
+        var overrides = loadOverrides()
+        overrides.imageDefaultQuality[id] = min(100, max(1, value))
+        save(overrides)
+    }
+
+    func imageOutputSuffix(for id: String, fallback: String) -> String {
+        guard let raw = loadOverrides().imageOutputSuffix[id] else { return fallback }
+        return ImageProcessorOptions.sanitizeSuffix(raw)
+    }
+
+    func setImageOutputSuffix(_ value: String, for id: String) {
+        var overrides = loadOverrides()
+        overrides.imageOutputSuffix[id] = ImageProcessorOptions.sanitizeSuffix(value)
+        save(overrides)
+    }
+
+    var imageWindowPinned: Bool {
+        get { defaults.object(forKey: imageWindowPinnedKey) as? Bool ?? true }
+        set { defaults.set(newValue, forKey: imageWindowPinnedKey) }
+    }
+
+    func setImageWindowPinned(_ value: Bool) {
+        imageWindowPinned = value
     }
 
     var iconSize: CGFloat {

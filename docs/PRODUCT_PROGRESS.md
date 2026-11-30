@@ -69,7 +69,7 @@
 | **P2** | ✅ **已纳入 v1.6.2** | **始终保持狩猎姿态**：设置开启后保持捕猎圆眼和低伏姿势，暂停自动睡眠和摇鼠眩晕。 | macOS / Windows / Linux | [#70](https://github.com/chanke17/KuroCat/pull/70) |
 | **P2** | ✅ **已纳入 v1.6.2** | **按键气泡随系统键盘布局**：气泡显示当前布局的基础字符，猫爪和键盘动画仍依据实体键位。 | macOS / Windows / Linux | [#71](https://github.com/chanke17/KuroCat/pull/71) |
 | **P2** | 🟢 已建机制 | **官网桌宠与工坊 `renderer.js` / `spec.js` 保持单源同步**：通过 `scripts/sync-web-renderer.sh` 与 `scripts/sync-web-spec.sh` 由 `check-rig.sh` 自动卡点。 | 官网 / 工坊 | CI 已强制校验 |
-| **P2** | 🟡 macOS 已实现 v2 + 剪贴板，待移植 | **Tools 工具模块（悬停工具栏 + 文件菜单 + 便签 + 剪贴板 + 全局快捷键）**：macOS 已有可扩展工具框架、「便签 v2」（macOS 15+：归档/全部便签、极速速记、内嵌图片、字体字号、拖拽排序、10 秒撤销）与「剪贴板」（macOS 14+）；Windows / Linux 需按同一 JSON 协议补齐 rail、文件菜单和快捷键，并按 `notes.json` + `<storageDir>/images/` 与 `history.json + blobs/` 格式移植便签与剪贴板。 | macOS / Windows / Linux | 便签改编自 [Noty](https://github.com/aimen08/noty)（MIT），剪贴板改编自 [Maccy](https://github.com/p0deje/Maccy)（MIT），见 [docs/tools-module.md](tools-module.md) |
+| **P2** | 🟡 macOS 已实现（含 arm64 图片处理），待 Win/Linux 原生壳移植 | **Tools 工具模块（悬停工具栏 + 文件菜单 + 便签 + 剪贴板 + 截图 + 图片处理 + 全局快捷键）**：macOS 已有可扩展工具框架、「便签 v2」（macOS 15+）、「剪贴板」（macOS 14+）、「截图」（macOS 14+）与「图片处理」（仅 Apple Silicon `arm64`，共享 `shared/image-core` Rust 引擎）；Windows / Linux 需按同一 JSON 协议补齐 rail、文件菜单和快捷键，并按 `notes.json` + `<storageDir>/images/` 与 `history.json + blobs/` 格式移植便签与剪贴板，同时复用同一 Rust C ABI 补齐图片处理原生窗口壳。 | macOS / Windows / Linux | 便签改编自 [Noty](https://github.com/aimen08/noty)（MIT），剪贴板改编自 [Maccy](https://github.com/p0deje/Maccy)（MIT）；图片处理使用 MozJPEG / OxiPNG / ExoQuant / fast_image_resize / image / png（BSD / IJG / Zlib / MIT / Apache-2.0），见 [docs/tools-module.md](tools-module.md) 与 `THIRD_PARTY_NOTICES.md` |
 
 ---
 
@@ -136,6 +136,21 @@
 - **交互**：选区 8 控制点带对应拉伸光标，拉伸时隐藏工具栏；放大镜 `Shift` 切换 HEX/RGB、`C` 复制色值；`Esc` 取消，工具栏含关闭/另存为/贴图/确认；遮罩内自绘 tooltip。
 - **默认值**：单色 PDF 模板图标 `Resources/crop_image_icon.pdf`（图标键 `screenshot`）；快捷键 `⌃⌥A`（一次性标记，清除后不复活）；贴图上限 32 张，缩放 20%–500%，透明度 20%–100%。
 - **单测覆盖**：配置解析/回退、macOS 14 门控与静默跳过、播种/不复活、图标与默认快捷键、偏好覆盖、窗口层过滤、选区状态机与跨屏激活、8 控制点/反拖、Quartz↔AppKit 坐标、标注命中/变换/局部擦除随动/Undo 上限 200、Retina 导出坐标、工具栏三段避让、贴图缩放/透明度钳制。
+
+#### 图片处理（Image Processor，Apple Silicon `arm64`）
+
+- 新增内置工具类型 `imageProcessor`，原生 AppKit 独立窗口（默认 `880×580`，最小 `720×480`），核心编解码与缩放由共享 Rust 静态库 `shared/image-core`（C ABI `kuro_image.h`）完成；无 WebView / Electron，运行期零联网、不新增系统权限。
+- **`arm64` 专属门控**：Universal 包仅 `arm64` 切片链接 `libkuro_image.a` 并注册/播种工具；`x86_64` 切片不传 `-DKURO_HAS_IMAGE_CORE`、不导入头文件、不链接静态库，不含 `kuro_img_` 符号。Intel Mac 上 `type: "imageProcessor"` 配置被静默跳过；`build.sh` 新增 `KUROCAT_ARCH_ONLY=arm64` 本地快速构建开关，默认仍输出完整 Universal 包。
+- **Squoosh 风格单图精调 + 批量套用**：左侧原图 / 右侧真实编码字节再解码的分屏对比（可拖分割线、适应 / 1:1 / 缩放 / 平移、棋盘格透明底、实时体积增减）；参数变化 150ms 防抖后台重编码并丢弃过期 generation；≥2 张图自动展开缩略图队列，单图调参后一键「全部应用并导出」，后台最多 2 并发、进度条、可取消；完成弹窗汇总成功 / 失败数与失败原因、原图 / 输出总体积与带符号的总节省，并提供「在 Finder 中显示」定位全部输出文件。
+- **格式与参数**：输出 JPEG（MozJPEG，质量 1–100）、PNG（OxiPNG 快速 / 标准 / 极限无损，可选 ExoQuant PNG-8 调色板 256/128/64/32/16 色 + 抖动 + OxiPNG 二次压缩）、TIFF / BMP / GIF，以及系统支持的 HEIC / AVIF（macOS `ImageIO`）。尺寸支持像素 / 百分比 / 最大边、锁定纵横比、不放大原图与 Lanczos3 / Catmull-Rom / Bilinear / Nearest。
+- **隐私与元数据**：解码时按 EXIF Orientation 归正为直立 sRGB，所有导出统一剥离 EXIF / GPS 等元数据；输入上限单文件 100 MB、单边 16384 px、总像素 100 MP，文件夹仅扫一级最多 200 张，动图只处理首帧并提示。队列元信息记录的是**按 EXIF 归正后的显示尺寸**（Orientation 5–8 交换宽高），与缩略图、画布及默认缩放框一致，避免竖拍照片勾选「调整尺寸」后被静默缩小。
+- **导出安全**：绝不静默覆盖原文件；同扩展名默认加 `<outputSuffix>`（默认 `_compressed`，清洗路径分隔符 / `..`、最长 32 字符），改扩展名默认保留原名，冲突自动编号 `_1` / `_2`…；批量导出在锁内预占文件名，`⌘S` 保存面板阻止直接选中原路径，并用解析符号链接 + 文件标识（`fileResourceIdentifier`）识别大小写变体或别名，杜绝覆盖源文件。
+- **内存与解码**：当前选中图只解码一次，画布原图与预览编码共用同一份 RGBA（`CGDataProvider` 直接引用缓存，不再复制）；解码在缓存锁外进行，同一张图的并发请求等待首个解码完成后复用结果，切换选中/清空时以 epoch 丢弃过期插入。100 MP 图稳态不再额外保留第二份全尺寸缓冲。
+- **配置与入口**：`image-processor.json` 的 `defaultFormat` / `defaultQuality` / `outputSuffix`；设置「工具」页可覆盖默认格式、质量、后缀并录制全局快捷键（默认不预占）；支持 rail 按钮、拖图到按钮、菜单栏「🧰 工具」、窗口拖放、`⌘V` 与「+ 添加图片」。
+- **构建与 CI**：`build.sh` 编译前自动 `cargo build --release --target aarch64-apple-darwin`，`arm64` 链接 Rust 静态库与 `ImageIO` / `UniformTypeIdentifiers`；`.github/workflows/build.yml` 新增 Rust 工具链、Cargo 缓存、`check-image-core.sh` 与 `check-tools.sh`；原有签名与资源复制流程不变。
+- **二进制体积（实测偏差）**：`arm64` 切片由基线 `6,243,304 B` 增至 `12,223,824 B`，增量 `5,980,520 B`（约 `5.70 MiB`），高于设计预期的 `~1.5–3 MB`；为满足 MozJPEG / OxiPNG / ExoQuant / fast_image_resize 功能与性能要求，按要求保持既定 release profile（`opt-level` / LTO / strip 设置）不变，不做额外裁剪。
+- **开源合规**：登记 `mozjpeg` / `mozjpeg-sys`（BSD-3-Clause / IJG / Zlib）、`oxipng`（MIT）、`exoquant`（MIT）、`fast_image_resize` / `image` / `png`（MIT OR Apache-2.0）及灵感来源 Squoosh（Apache-2.0，未复制代码）；明确不含 GPL / LGPL 或 `libimagequant`。
+- **测试**：`scripts/check-image-core.sh` 覆盖尺寸计算、预乘 Alpha 缩放、MozJPEG、OxiPNG、ExoQuant PNG-8、背景合成与 C ABI panic 安全；`scripts/check-tools.sh` 覆盖配置解析 / 回退、arm64 播种与 x86_64 静默跳过、`ToolPreferences`、队列 / 防抖取消与端到端编解码。
 
 ### `v1.6.2`（2026-11-29）
 
