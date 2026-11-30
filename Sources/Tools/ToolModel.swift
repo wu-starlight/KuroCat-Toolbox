@@ -73,7 +73,7 @@ enum ToolConfigLoader {
             "id": "quick-access",
             "type": "fileMenu",
             "title": L("快速访问", "Quick Access", "Быстрый доступ"),
-            "icon": "folder",
+            "icon": "supermenu",
             "order": 0,
             "config": [
                 "root": quickAccess.path,
@@ -342,7 +342,8 @@ enum ToolIconKey {
     static let fallback = "grid"
     static let known = [
         "folder", "doc", "star", "clock", "link", "grid",
-        "terminal", "image", "music", "code", "download", "home"
+        "terminal", "image", "music", "code", "download", "home",
+        "supermenu"
     ]
 
     private static let symbols: [String: String] = [
@@ -362,6 +363,24 @@ enum ToolIconKey {
 
     static func sfSymbol(for key: String) -> String {
         symbols[key] ?? symbols[fallback]!
+    }
+
+    /// Bundled template PDFs for keys that ship their own artwork.
+    static func image(for key: String, side: CGFloat) -> NSImage? {
+        if key == "supermenu",
+           let url = Bundle.main.url(forResource: "MenuBarIconTemplate", withExtension: "pdf"),
+           let image = NSImage(contentsOf: url) {
+            image.isTemplate = true
+            image.size = NSSize(width: side, height: side)
+            return image
+        }
+        guard let image = NSImage(
+            systemSymbolName: sfSymbol(for: key),
+            accessibilityDescription: nil
+        ) else { return nil }
+        image.isTemplate = true
+        image.size = NSSize(width: side, height: side)
+        return image
     }
 }
 

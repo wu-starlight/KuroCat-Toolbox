@@ -199,11 +199,8 @@ final class ToolRailController {
         }
         buttons = tools.map { tool in
             let iconSide = ToolPreferences.shared.iconSize
-            let image = NSImage(
-                systemSymbolName: ToolIconKey.sfSymbol(for: tool.iconKey),
-                accessibilityDescription: tool.title
-            )
-            image?.size = NSSize(width: iconSide >= 24 ? 22 : 16, height: iconSide >= 24 ? 22 : 16)
+            let displaySide: CGFloat = iconSide >= 24 ? 22 : 16
+            let image = ToolIconKey.image(for: tool.iconKey, side: displaySide)
             image?.isTemplate = true
             let button = ToolRailButton(toolID: tool.id, tooltip: tool.title, image: image)
             button.title = ""

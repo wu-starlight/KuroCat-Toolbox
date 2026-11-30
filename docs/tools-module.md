@@ -83,6 +83,7 @@ Windows / Linux 将按同一配置协议后续移植。
 | `code` | `curlybraces` |
 | `download` | `arrow.down.circle` |
 | `home` | `house` |
+| `supermenu` | 内置模板图标 `MenuBarIconTemplate.pdf` |
 
 未知键回退到 `grid`。
 
