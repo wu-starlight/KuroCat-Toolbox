@@ -79,6 +79,12 @@ private final class ToolRailButton: NSButton {
         setDragActive(false)
     }
 
+    override func draggingEnded(_ sender: NSDraggingInfo) {
+        // AppKit's cleanup hook for a cancelled drag (Escape) or a completed
+        // one; `draggingExited` only fires when the pointer leaves the bounds.
+        setDragActive(false)
+    }
+
     override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
         acceptsFileDrops && hasFileURLs(sender)
     }
@@ -117,6 +123,12 @@ private final class ToolRailButton: NSButton {
             layer?.backgroundColor = NSColor.clear.cgColor
         }
         onDragActiveChanged?(active)
+    }
+
+    /// Clears the drag highlight from a single teardown path (hide / rebuild)
+    /// instead of waiting for an exit or drop callback.
+    func cancelDragHighlight() {
+        setDragActive(false)
     }
 
     private var isMouseInside: Bool {
@@ -204,6 +216,9 @@ final class ToolRailController {
     func hideNow() {
         stateMachine.reset()
         isDragHovering = false
+        for button in buttons {
+            button.cancelDragHighlight()
+        }
         panel.ignoresMouseEvents = true
         if panel.isVisible {
             panel.alphaValue = 0
@@ -296,8 +311,10 @@ final class ToolRailController {
     private func rebuildIfNeeded(tools: [any KuroTool]) {
         guard builtRevision != registry.revision else { return }
         builtRevision = registry.revision
+        isDragHovering = false
 
         for button in buttons {
+            button.cancelDragHighlight()
             button.removeFromSuperview()
         }
         buttons = tools.map { tool in
