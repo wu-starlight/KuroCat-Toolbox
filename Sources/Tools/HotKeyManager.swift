@@ -42,6 +42,11 @@ enum KeyComboValidator {
         carbonModifiers: UInt32(cmdKey | shiftKey)
     )
 
+    static let defaultClipboardCombo = KeyCombo(
+        keyCode: 9,
+        carbonModifiers: UInt32(controlKey | optionKey)
+    )
+
     private static let reserved: [(keyCode: UInt32, modifiers: UInt32)] = [
         (12, UInt32(cmdKey | shiftKey)),       // ⌘⇧Q
         (12, UInt32(controlKey | cmdKey)),     // ⌃⌘Q
@@ -131,6 +136,7 @@ final class HotKeyStore {
     private let seededKey = "KuroCat.ToolHotkeysSeeded"
     private let stickyNotesSeededKey = "KuroCat.ToolHotkeysStickyNotesSeeded"
     private let quickCaptureSeededKey = "KuroCat.ToolHotkeysQuickCaptureSeeded"
+    private let clipboardSeededKey = "KuroCat.ToolHotkeysClipboardSeeded"
     private let maximumBindings = 128
 
     init(defaults: UserDefaults = .standard) {
@@ -245,6 +251,33 @@ final class HotKeyStore {
         guard binding(for: id) == nil else { return }
 
         let combo = KeyComboValidator.defaultQuickCaptureCombo
+        let allIDs = Set(allBindings().keys)
+        guard owningID(of: combo, among: allIDs) == nil else { return }
+
+        write(
+            HotKeyBinding(
+                keyCode: combo.keyCode,
+                modifiers: combo.carbonModifiers,
+                savedAt: Date().timeIntervalSince1970
+            ),
+            for: id
+        )
+    }
+
+    var hasSeededClipboardDefault: Bool {
+        get { defaults.bool(forKey: clipboardSeededKey) }
+        set { defaults.set(newValue, forKey: clipboardSeededKey) }
+    }
+
+    /// Seeds `⌃⌥V` for the first Clipboard tool once. Existing bindings and a
+    /// combo already owned by another tool are left untouched; clearing the
+    /// shortcut later never re-seeds it.
+    func seedDefaultClipboardIfNeeded(firstClipboardID: String?) {
+        guard !hasSeededClipboardDefault, let id = firstClipboardID else { return }
+        hasSeededClipboardDefault = true
+        guard binding(for: id) == nil else { return }
+
+        let combo = KeyComboValidator.defaultClipboardCombo
         let allIDs = Set(allBindings().keys)
         guard owningID(of: combo, among: allIDs) == nil else { return }
 

@@ -5,13 +5,16 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
 swiftc -swift-version 5 -O -module-cache-path "$TMP/cache" \
-  -framework AppKit -framework Carbon -framework SwiftUI -framework Combine \
+  -framework AppKit -framework Carbon -framework SwiftUI -framework Combine -framework Vision \
   "$ROOT/Sources/Tools/ToolModel.swift" "$ROOT/Sources/Tools/FileMenuTool.swift" \
   "$ROOT/Sources/Tools/HotKeyManager.swift" "$ROOT/Sources/Tools/StickyNotesCore.swift" \
   "$ROOT/Sources/Tools/StickyNotesImages.swift" \
   "$ROOT/Sources/Tools/StickyNotesMarkdown.swift" "$ROOT/Sources/Tools/StickyNotesEditor.swift" \
   "$ROOT/Sources/Tools/StickyNotesUI.swift" "$ROOT/Sources/Tools/StickyNotesExtras.swift" \
   "$ROOT/Sources/Tools/StickyNotesTool.swift" \
+  "$ROOT/Sources/Tools/ClipboardCore.swift" "$ROOT/Sources/Tools/ClipboardMonitor.swift" \
+  "$ROOT/Sources/Tools/ClipboardState.swift" \
+  "$ROOT/Sources/Tools/ClipboardUI.swift" "$ROOT/Sources/Tools/ClipboardTool.swift" \
   "$ROOT/tests/tools/main.swift" \
   -o "$TMP/tools_test"
 "$TMP/tools_test"

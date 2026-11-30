@@ -1961,6 +1961,1091 @@ check(
     "pinned Esc dismisses when no find bar is open"
 )
 
+// MARK: - Clipboard Task 1: icon keys, config seed, prefs, hotkey
+
+check(ToolIconKey.known.contains("maccy"), "known icon list contains maccy")
+check(ToolIconKey.known.contains("clipboard"), "known icon list contains clipboard")
+check(ToolIconKey.sfSymbol(for: "maccy") == "doc.on.clipboard", "maccy icon maps to clipboard symbol")
+check(ToolIconKey.sfSymbol(for: "clipboard") == "doc.on.clipboard", "clipboard icon maps to clipboard symbol")
+
+// One-time default clipboard config, including for existing quick-access/sticky users.
+do {
+    let (seedDefaults, seedSuite) = freshDefaults("clipboard-config-seed")
+    defer { seedDefaults.removePersistentDomain(forName: seedSuite) }
+    let toolsDir = makeTempDir("clipboard-tools")
+    let clipboardDir = makeTempDir("clipboard-store-dir")
+    let quick = #"{"schemaVersion":1,"id":"quick-access","type":"fileMenu","title":"Quick","config":{"root":"~"}}"#
+    try quick.write(to: toolsDir.appendingPathComponent("quick-access.json"), atomically: true, encoding: .utf8)
+    let sticky = #"{"schemaVersion":1,"id":"sticky-notes","type":"stickyNotes","icon":"noty","config":{}}"#
+    try sticky.write(to: toolsDir.appendingPathComponent("sticky-notes.json"), atomically: true, encoding: .utf8)
+
+    ToolConfigLoader.ensureDefaultClipboardIfNeeded(
+        toolsDirectory: toolsDir,
+        clipboardDirectory: clipboardDir,
+        defaults: seedDefaults
+    )
+    let clipboardURL = toolsDir.appendingPathComponent("clipboard.json")
+    check(FileManager.default.fileExists(atPath: clipboardURL.path), "default clipboard.json is created")
+    do {
+        let config = try ToolConfigLoader.parse(
+            data: Data(contentsOf: clipboardURL),
+            filename: "clipboard.json",
+            sourceURL: clipboardURL
+        )
+        check(config.type == "clipboard", "default clipboard config type")
+        check(config.id == "clipboard", "default clipboard config id")
+        check(config.iconKey == "maccy", "default clipboard config icon")
+        check(config.order == 20, "default clipboard config order")
+        check(config.options["storageDir"] as? String == clipboardDir.path, "default clipboard storageDir")
+        check(config.options["maxItems"] as? Int == 200, "default clipboard maxItems")
+        check(config.options["pasteByDefault"] as? Bool == false, "default clipboard pasteByDefault")
+        check(config.options["searchMode"] as? String == "mixed", "default clipboard searchMode")
+        check(seedDefaults.bool(forKey: "KuroCat.DefaultClipboardSeeded"), "clipboard seed flag set")
+    } catch {
+        check(false, "default clipboard config should parse: \(error)")
+    }
+
+    try FileManager.default.removeItem(at: clipboardURL)
+    ToolConfigLoader.ensureDefaultClipboardIfNeeded(
+        toolsDirectory: toolsDir,
+        clipboardDirectory: clipboardDir,
+        defaults: seedDefaults
+    )
+    check(!FileManager.default.fileExists(atPath: clipboardURL.path), "deleted clipboard config is not recreated")
+} catch {
+    check(false, "clipboard config seed setup failed: \(error)")
+}
+
+// Unsupported clipboard configs are silently skipped on macOS < 14.
+do {
+    let dir = makeTempDir("ignore-clipboard-type")
+    let text = #"{"schemaVersion":1,"id":"clipboard","type":"clipboard","title":"Clipboard","icon":"maccy","order":20,"config":{}}"#
+    try text.write(to: dir.appendingPathComponent("clipboard.json"), atomically: true, encoding: .utf8)
+    let registry = ToolRegistry(directory: dir)
+    registry.ignoreUnsupportedType("clipboard")
+    registry.reload()
+    check(registry.tools.isEmpty, "ignored clipboard type produces no tools")
+    check(registry.issues.isEmpty, "ignored clipboard type produces no issues")
+} catch {
+    check(false, "ignored clipboard type setup failed: \(error)")
+}
+
+// Legacy ToolPreferences JSON survives and gains clipboard overrides.
+do {
+    let (prefDefaults, prefSuite) = freshDefaults("clipboard-legacy-overrides")
+    defer { prefDefaults.removePersistentDomain(forName: prefSuite) }
+    let legacy = Data(#"{"showHidden":{"a":true},"sort":{"a":"name"},"defaultColor":{"b":"sky"}}"#.utf8)
+    prefDefaults.set(legacy, forKey: "KuroCat.ToolOverrides")
+    let legacyPrefs = ToolPreferences(defaults: prefDefaults)
+    check(legacyPrefs.showHidden(for: "a", fallback: false), "legacy showHidden survives clipboard keys")
+    check(legacyPrefs.sort(for: "a", fallback: .foldersFirst) == .name, "legacy sort survives clipboard keys")
+    check(legacyPrefs.defaultNoteColor(for: "b", fallback: "lemon") == "sky", "legacy note color survives clipboard keys")
+    check(legacyPrefs.pasteByDefault(for: "clipboard", fallback: false) == false, "pasteByDefault falls back")
+    check(legacyPrefs.clipboardMaxItems(for: "clipboard", fallback: 200) == 200, "clipboardMaxItems falls back")
+    check(legacyPrefs.clipboardSearchMode(for: "clipboard", fallback: "mixed") == "mixed", "clipboardSearchMode falls back")
+
+    legacyPrefs.setPasteByDefault(true, for: "clipboard")
+    legacyPrefs.setClipboardMaxItems(500, for: "clipboard")
+    legacyPrefs.setClipboardSearchMode("fuzzy", for: "clipboard")
+    check(legacyPrefs.pasteByDefault(for: "clipboard", fallback: false), "pasteByDefault persists")
+    check(legacyPrefs.clipboardMaxItems(for: "clipboard", fallback: 200) == 500, "clipboardMaxItems persists")
+    check(legacyPrefs.clipboardSearchMode(for: "clipboard", fallback: "mixed") == "fuzzy", "clipboardSearchMode persists")
+    check(legacyPrefs.showHidden(for: "a", fallback: false), "showHidden survives clipboard writes")
+    check(legacyPrefs.sort(for: "a", fallback: .foldersFirst) == .name, "sort survives clipboard writes")
+
+    let reloaded = ToolPreferences(defaults: prefDefaults)
+    check(reloaded.pasteByDefault(for: "clipboard", fallback: false), "pasteByDefault survives reload")
+    check(reloaded.clipboardMaxItems(for: "clipboard", fallback: 200) == 500, "clipboardMaxItems survives reload")
+    check(reloaded.clipboardSearchMode(for: "clipboard", fallback: "mixed") == "fuzzy", "clipboardSearchMode survives reload")
+
+    check(legacyPrefs.clipboardWindowSize == CGSize(width: 360, height: 440), "clipboard window size default")
+    legacyPrefs.setClipboardWindowSize(CGSize(width: 50, height: 900))
+    check(legacyPrefs.clipboardWindowSize == CGSize(width: 280, height: 800), "clipboard window size clamps")
+    legacyPrefs.setClipboardWindowSize(CGSize(width: 400, height: 480))
+    check(legacyPrefs.clipboardWindowSize == CGSize(width: 400, height: 480), "clipboard window size persists")
+    check(legacyPrefs.clipboardPreviewWidth == 300, "clipboard preview width default")
+    legacyPrefs.setClipboardPreviewWidth(100)
+    check(legacyPrefs.clipboardPreviewWidth == 220, "clipboard preview width clamps")
+    legacyPrefs.setClipboardPreviewWidth(360)
+    check(legacyPrefs.clipboardPreviewWidth == 360, "clipboard preview width persists")
+}
+
+// Default clipboard shortcut and seeding.
+check(
+    KeyComboValidator.defaultClipboardCombo
+        == KeyCombo(keyCode: 9, carbonModifiers: UInt32(controlKey | optionKey)),
+    "default clipboard combo is control-option-V"
+)
+check(KeyComboValidator.defaultClipboardCombo.display == "⌃⌥V", "default clipboard combo display")
+
+do {
+    let (hkDefaults, hkSuite) = freshDefaults("clipboard-hotkey")
+    defer { hkDefaults.removePersistentDomain(forName: hkSuite) }
+    let hk = HotKeyStore(defaults: hkDefaults)
+    hk.seedDefaultIfNeeded(firstFileMenuID: "file-menu")
+    hk.seedDefaultStickyNotesIfNeeded(firstStickyNotesID: "sticky-notes")
+    hk.seedDefaultClipboardIfNeeded(firstClipboardID: "clipboard")
+    check(hk.binding(for: "clipboard")?.keyCode == 9, "clipboard hotkey seeded keyCode")
+    check(hk.binding(for: "clipboard")?.modifiers == UInt32(controlKey | optionKey), "clipboard hotkey seeded modifiers")
+    check(hk.binding(for: "file-menu")?.keyCode == 46, "file menu hotkey is untouched")
+    check(hk.binding(for: "sticky-notes")?.keyCode == 45, "sticky hotkey is untouched")
+    hk.setBinding(nil, for: "clipboard")
+    hk.seedDefaultClipboardIfNeeded(firstClipboardID: "clipboard")
+    check(hk.binding(for: "clipboard") == nil, "clipboard hotkey is not re-seeded after clear")
+}
+
+do {
+    let (hkDefaults, hkSuite) = freshDefaults("clipboard-hotkey-occupied")
+    defer { hkDefaults.removePersistentDomain(forName: hkSuite) }
+    let hk = HotKeyStore(defaults: hkDefaults)
+    hk.setBinding(
+        HotKeyBinding(keyCode: 9, modifiers: UInt32(controlKey | optionKey), savedAt: 1),
+        for: "other-tool"
+    )
+    hk.seedDefaultClipboardIfNeeded(firstClipboardID: "clipboard")
+    check(hk.binding(for: "clipboard") == nil, "clipboard hotkey does not steal an occupied combo")
+    check(hk.binding(for: "other-tool") != nil, "occupied clipboard combo keeps its owner")
+}
+
+do {
+    let (hkDefaults, hkSuite) = freshDefaults("clipboard-hotkey-existing")
+    defer { hkDefaults.removePersistentDomain(forName: hkSuite) }
+    let hk = HotKeyStore(defaults: hkDefaults)
+    hk.setBinding(
+        HotKeyBinding(keyCode: 1, modifiers: UInt32(cmdKey | shiftKey), savedAt: 1),
+        for: "clipboard"
+    )
+    hk.seedDefaultClipboardIfNeeded(firstClipboardID: "clipboard")
+    check(hk.binding(for: "clipboard")?.keyCode == 1, "clipboard hotkey does not clobber an existing binding")
+}
+
+// MARK: - Clipboard Task 2: options, image normalization, store, search, color
+
+if #available(macOS 14.0, *) {
+    func clipboardConfig(_ configJSON: String = "{}") throws -> ToolConfig {
+        try parse(
+            #"{"schemaVersion":1,"id":"clipboard","type":"clipboard","icon":"maccy","config":\#(configJSON)}"#,
+            filename: "clipboard.json",
+            base: optionsBase
+        )
+    }
+
+    do {
+        let options = try ClipboardOptions.parse(try clipboardConfig())
+        check(
+            options.storageDir.standardizedFileURL.path
+                == ToolConfigLoader.clipboardDirectory().standardizedFileURL.path,
+            "clipboard storageDir defaults to KuroCat clipboard directory"
+        )
+        check(options.maxItems == 200, "clipboard maxItems defaults 200")
+        check(options.pasteByDefault == false, "clipboard pasteByDefault defaults false")
+        check(options.searchMode == .mixed, "clipboard searchMode defaults mixed")
+        check(options.sortBy == .lastCopiedAt, "clipboard sortBy defaults lastCopiedAt")
+        check(options.pinTo == .top, "clipboard pinTo defaults top")
+    } catch {
+        check(false, "clipboard options defaults failed: \(error)")
+    }
+
+    do {
+        let low = try ClipboardOptions.parse(try clipboardConfig(#"{"maxItems":5}"#))
+        check(low.maxItems == 20, "clipboard maxItems clamps up to 20")
+        let high = try ClipboardOptions.parse(try clipboardConfig(#"{"maxItems":900}"#))
+        check(high.maxItems == 500, "clipboard maxItems clamps down to 500")
+        let unknown = try ClipboardOptions.parse(try clipboardConfig(
+            #"{"searchMode":"weird","sortBy":"weird","pinTo":"weird","pasteByDefault":true}"#
+        ))
+        check(unknown.searchMode == .mixed, "unknown clipboard searchMode falls back")
+        check(unknown.sortBy == .lastCopiedAt, "unknown clipboard sortBy falls back")
+        check(unknown.pinTo == .top, "unknown clipboard pinTo falls back")
+        check(unknown.pasteByDefault, "clipboard pasteByDefault parses true")
+    } catch {
+        check(false, "clipboard options values failed: \(error)")
+    }
+
+    do {
+        _ = try ClipboardOptions.parse(try clipboardConfig(#"{"storageDir":"relative/clipboard"}"#))
+        check(false, "relative clipboard storageDir should throw")
+    } catch let ToolConfigError.invalid(message) {
+        check(message.contains("storageDir"), "relative clipboard storageDir reports a reason")
+    } catch {
+        check(false, "relative clipboard storageDir unexpected error: \(error)")
+    }
+
+    // Image normalization: Retina TIFF + PNG dedupe, TIFF transcode, 20 MB cap.
+    do {
+        let png = Data([0x89, 0x50, 0x4E, 0x47])
+        let tiff = Data(repeating: 0x11, count: 10)
+        let normalized = ClipboardImageNormalization.normalize([
+            ClipboardCapturedContent(type: "public.png", data: png),
+            ClipboardCapturedContent(type: "public.tiff", data: tiff)
+        ], tiffToPNG: { _ in nil })
+        check(normalized.count == 1, "redundant tiff is dropped when png is present")
+        check(normalized.first?.type == "public.png", "png survives tiff dedupe")
+
+        let bigTiff = Data(repeating: 0x22, count: ClipboardImageNormalization.tiffTranscodeThresholdBytes + 1)
+        let transcoded = ClipboardImageNormalization.normalize([
+            ClipboardCapturedContent(type: "public.tiff", data: bigTiff)
+        ], tiffToPNG: { _ in png })
+        check(transcoded.count == 1 && transcoded.first?.type == "public.png", "large tiff-only copy transcodes to png")
+
+        let smallTiff = Data(repeating: 0x33, count: 16)
+        let keptTiff = ClipboardImageNormalization.normalize([
+            ClipboardCapturedContent(type: "public.tiff", data: smallTiff)
+        ], tiffToPNG: { _ in png })
+        check(keptTiff.count == 1 && keptTiff.first?.type == "public.tiff", "small tiff-only copy is kept as tiff")
+
+        let oversized = Data(repeating: 0x44, count: ClipboardImageNormalization.maximumItemBytes + 1)
+        let clipped = ClipboardImageNormalization.normalize([
+            ClipboardCapturedContent(type: "public.utf8-plain-text", data: Data("hello".utf8)),
+            ClipboardCapturedContent(type: "public.png", data: oversized)
+        ], tiffToPNG: { _ in nil })
+        check(clipped.count == 1 && clipped.first?.type == "public.utf8-plain-text", "oversized blob is dropped but text survives")
+
+        let imageOnly = ClipboardImageNormalization.normalize([
+            ClipboardCapturedContent(type: "public.png", data: oversized)
+        ], tiffToPNG: { _ in nil })
+        check(imageOnly.isEmpty, "oversized image-only copy is skipped")
+    }
+
+    // Store: inline text, blob dedupe, copy counting, persistence.
+    do {
+        let dir = makeTempDir("clipboard-store")
+        let store = ClipboardStore.shared(for: dir)
+        store.loadIfNeeded()
+        check(store.items.isEmpty, "clipboard store starts empty")
+
+        let text = ClipboardCapturedContent(type: "public.utf8-plain-text", data: Data("hello".utf8))
+        let first = store.add(captured: [text], application: "com.apple.Terminal", maxItems: 200)
+        check(first != nil, "text copy is stored")
+        check(store.items.count == 1, "one text item stored")
+        check(first?.contents.first?.text == "hello", "short text is stored inline")
+        check(first?.contents.first?.blob == nil, "short text has no blob")
+        check(first?.application == "com.apple.Terminal", "application bundle is stored")
+
+        let duplicate = store.add(captured: [text], application: "com.apple.Terminal", maxItems: 200)
+        check(store.items.count == 1, "duplicate text copy does not insert a second item")
+        check(duplicate?.numberOfCopies == 2, "duplicate text copy increments copies")
+        check(first?.lastCopiedAt ?? .distantPast >= first?.firstCopiedAt ?? .distantFuture, "duplicate updates lastCopiedAt")
+
+        let png = ClipboardCapturedContent(type: "public.png", data: Data([1, 2, 3, 4]))
+        let imageItem = store.add(captured: [png], application: nil, maxItems: 200)
+        check(imageItem?.contents.first?.blob != nil, "image is stored as a blob")
+        check(imageItem?.contents.first?.byteCount == 4, "blob byte count is recorded")
+        let blobFiles = (try? FileManager.default.contentsOfDirectory(
+            atPath: dir.appendingPathComponent("blobs").path
+        )) ?? []
+        check(blobFiles.contains(where: { $0.hasSuffix(".png") }), "png blob file is written")
+        check(blobFiles.count == 1, "one png blob written")
+
+        let sameImage = store.add(captured: [png], application: nil, maxItems: 200)
+        check(sameImage?.id == imageItem?.id, "identical image deduplicates to the same item")
+        let blobFilesAfter = (try? FileManager.default.contentsOfDirectory(
+            atPath: dir.appendingPathComponent("blobs").path
+        )) ?? []
+        check(blobFilesAfter.count == 1, "identical image reuses its blob")
+
+        check(ClipboardStore.shared(for: dir) === store, "shared store is reused per directory")
+        store.flush()
+        let persisted = (try? JSONSerialization.jsonObject(
+            with: Data(contentsOf: dir.appendingPathComponent("history.json"))
+        )) as? [String: Any]
+        check((persisted?["items"] as? [Any])?.count == 2, "store persists both items to history.json")
+        check((persisted?["version"] as? Int) == 1, "history.json uses version 1")
+    }
+
+    // Pinning: valid letters, stable item-id pinOrder, unpin recycling.
+    do {
+        let dir = makeTempDir("clipboard-pins")
+        let store = ClipboardStore.shared(for: dir)
+        store.loadIfNeeded()
+        let a = store.add(
+            captured: [ClipboardCapturedContent(type: "public.utf8-plain-text", data: Data("a".utf8))],
+            application: nil,
+            maxItems: 200
+        )!
+        let b = store.add(
+            captured: [ClipboardCapturedContent(type: "public.utf8-plain-text", data: Data("b".utf8))],
+            application: nil,
+            maxItems: 200
+        )!
+        let pinA = store.togglePin(id: a.id)
+        check(pinA != nil && ClipboardHistoryItem.supportedPins.contains(pinA!), "pin assigns a supported letter")
+        check(store.pinOrder == [a.id], "pinOrder records the item id")
+        let pinB = store.togglePin(id: b.id)
+        check(pinB != nil && pinB != pinA, "second pin uses a different letter")
+        check(store.pinOrder == [a.id, b.id], "pinOrder appends in pin order")
+
+        check(store.togglePin(id: a.id) == nil, "unpin returns nil")
+        check(store.pinOrder == [b.id], "unpin removes only that item id")
+        let repinned = store.togglePin(id: a.id)
+        check(repinned != nil, "repin assigns a letter again")
+        check(store.pinOrder == [b.id, a.id], "repin appends without shifting other pins")
+        check(store.items.first(where: { $0.id == b.id })?.pin == pinB, "other pinned item keeps its letter")
+    }
+
+    // Non-destructive maxItems reduction, eviction, and orphan blob GC.
+    do {
+        let dir = makeTempDir("clipboard-evict")
+        let store = ClipboardStore.shared(for: dir)
+        store.loadIfNeeded()
+        let pinnedPNG = ClipboardCapturedContent(type: "public.png", data: Data([9, 9, 9]))
+        let pinned = store.add(
+            captured: [pinnedPNG],
+            application: nil,
+            maxItems: 200
+        )!
+        _ = store.togglePin(id: pinned.id)
+
+        for index in 0..<25 {
+            _ = store.add(
+                captured: [ClipboardCapturedContent(
+                    type: "public.utf8-plain-text",
+                    data: Data("item-\(index)".utf8)
+                )],
+                application: nil,
+                maxItems: 200
+            )
+        }
+        check(store.items.count == 26, "store keeps history while maxItems is high")
+        _ = store.add(
+            captured: [ClipboardCapturedContent(type: "public.utf8-plain-text", data: Data("last".utf8))],
+            application: nil,
+            maxItems: 20
+        )
+        let unpinned = store.items.filter { $0.pin == nil }
+        check(unpinned.count == 20, "lowering maxItems evicts oldest unpinned items on the next copy")
+        check(store.items.contains(where: { $0.id == pinned.id }), "pinned item survives eviction")
+        let blobs = (try? FileManager.default.contentsOfDirectory(
+            atPath: dir.appendingPathComponent("blobs").path
+        )) ?? []
+        check(blobs.contains(where: { $0.hasSuffix(".png") }), "pinned item's blob survives eviction")
+    }
+
+    // Shared blob is only removed when the last referencing item goes away.
+    do {
+        let dir = makeTempDir("clipboard-blob-gc")
+        let store = ClipboardStore.shared(for: dir)
+        store.loadIfNeeded()
+        let sharedPNG = Data([7, 7, 7, 7])
+        let first = store.add(captured: [
+            ClipboardCapturedContent(type: "public.utf8-plain-text", data: Data("first".utf8)),
+            ClipboardCapturedContent(type: "public.png", data: sharedPNG)
+        ], application: nil, maxItems: 200)!
+        let second = store.add(captured: [
+            ClipboardCapturedContent(type: "public.utf8-plain-text", data: Data("second".utf8)),
+            ClipboardCapturedContent(type: "public.png", data: sharedPNG)
+        ], application: nil, maxItems: 200)!
+        let blobPath = dir.appendingPathComponent("blobs")
+        let sharedName = first.contents.first(where: { $0.type == "public.png" })!.blob!
+        check(FileManager.default.fileExists(atPath: blobPath.appendingPathComponent(sharedName).path), "shared blob exists")
+
+        store.delete(id: first.id)
+        check(
+            FileManager.default.fileExists(atPath: blobPath.appendingPathComponent(sharedName).path),
+            "shared blob survives while another item references it"
+        )
+        store.delete(id: second.id)
+        check(
+            !FileManager.default.fileExists(atPath: blobPath.appendingPathComponent(sharedName).path),
+            "orphan blob is removed with its last reference"
+        )
+    }
+
+    // Corrupt history backs up and starts clean.
+    do {
+        let dir = makeTempDir("clipboard-corrupt")
+        try Data("not-json".utf8).write(
+            to: dir.appendingPathComponent("history.json"),
+            options: .atomic
+        )
+        let store = ClipboardStore.shared(for: dir)
+        var toast: String?
+        store.onToast = { toast = $0 }
+        store.loadIfNeeded()
+        check(store.items.isEmpty, "corrupt clipboard store starts empty")
+        check(toast != nil, "corrupt clipboard store notifies the user")
+        let files = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
+        check(
+            files.contains { $0.hasPrefix("history.corrupt-") && $0.hasSuffix(".json") },
+            "corrupt history.json is backed up"
+        )
+    }
+
+    // Search modes.
+    do {
+        let items = [("1", "Hello World"), ("2", "other"), ("3", "小猫猫")]
+        let exact = ClipboardSearch.search(query: "hello", mode: .exact, items: items)
+        check(exact.map(\.itemID) == ["1"], "exact search matches case-insensitively")
+        if let range = exact.first?.ranges.first {
+            check(String("Hello World"[range]).lowercased() == "hello", "exact search highlights the match")
+        }
+
+        let fuzzy = ClipboardSearch.search(query: "hlo", mode: .fuzzy, items: items)
+        check(fuzzy.map(\.itemID) == ["1"], "fuzzy search matches a subsequence")
+        check(fuzzy.first?.ranges.isEmpty == false, "fuzzy search reports highlight ranges")
+        let cjk = ClipboardSearch.search(query: "猫猫", mode: .fuzzy, items: items)
+        check(cjk.map(\.itemID) == ["3"], "fuzzy search matches CJK characters")
+        let miss = ClipboardSearch.search(query: "zzz", mode: .fuzzy, items: items)
+        check(miss.isEmpty, "fuzzy search rejects non-matches")
+
+        let regex = ClipboardSearch.search(query: "^Hello", mode: .regexp, items: items)
+        check(regex.map(\.itemID) == ["1"], "regexp search matches")
+        let badRegex = ClipboardSearch.search(query: "(", mode: .regexp, items: items)
+        check(badRegex.isEmpty, "invalid regexp returns no results")
+
+        let mixedExact = ClipboardSearch.search(query: "hello", mode: .mixed, items: items)
+        check(mixedExact.map(\.itemID) == ["1"], "mixed search prefers exact matches")
+        let mixedFuzzy = ClipboardSearch.search(query: "hlo", mode: .mixed, items: items)
+        check(mixedFuzzy.map(\.itemID) == ["1"], "mixed search falls back to fuzzy")
+    }
+
+    // HEX color swatch.
+    let swatch = ClipboardColorImage.swatch(for: "#CAF240")
+    check(swatch?.size == NSSize(width: 12, height: 12), "hex color swatch is 12x12")
+    check(ClipboardColorImage.swatch(for: "not-a-color") == nil, "invalid hex color returns nil")
+}
+
+// MARK: - Clipboard Task 3: pasteboard filter, privacy, self-copy marker
+
+if #available(macOS 14.0, *) {
+    let stringType = NSPasteboard.PasteboardType.string
+    let rtfType = NSPasteboard.PasteboardType.rtf
+    let pngType = NSPasteboard.PasteboardType.png
+    let fileURLType = NSPasteboard.PasteboardType.fileURL
+
+    check(
+        ClipboardPasteboardFilter.shouldIgnore(types: [stringType, .concealed]),
+        "concealed pasteboard is ignored even with text"
+    )
+    check(
+        ClipboardPasteboardFilter.shouldIgnore(types: [stringType, .transient]),
+        "transient pasteboard is ignored even with text"
+    )
+    check(
+        ClipboardPasteboardFilter.shouldIgnore(types: [stringType, .autoGenerated]),
+        "auto-generated pasteboard is ignored even with text"
+    )
+    check(
+        ClipboardPasteboardFilter.shouldIgnore(types: [stringType, rtfType]) == false,
+        "normal text/rtf pasteboard is not ignored"
+    )
+
+    check(
+        ClipboardPasteboardFilter.isPersistable(.safariWebArchive) == false,
+        "safari web archive is not persistable"
+    )
+    check(
+        ClipboardPasteboardFilter.isPersistable(.appleWebArchive) == false,
+        "apple web archive is not persistable"
+    )
+    check(
+        ClipboardPasteboardFilter.isPersistable(NSPasteboard.PasteboardType("dyn.ah62d4rv4ge81g6pq")) == false,
+        "dynamic pasteboard type is not persistable"
+    )
+    check(
+        ClipboardPasteboardFilter.isPersistable(NSPasteboard.PasteboardType("com.microsoft.ole.source.123")) == false,
+        "microsoft ole source type is not persistable"
+    )
+    check(ClipboardPasteboardFilter.isPersistable(stringType), "string is persistable")
+    check(ClipboardPasteboardFilter.isPersistable(pngType), "png is persistable")
+    check(ClipboardPasteboardFilter.isPersistable(rtfType), "rtf is persistable")
+    check(ClipboardPasteboardFilter.isPersistable(fileURLType), "file url is persistable")
+
+    let wordTypes: Set<NSPasteboard.PasteboardType> = [
+        stringType, .microsoftLinkSource, .microsoftObjectLink, .pdf
+    ]
+    let sanitized = ClipboardPasteboardFilter.sanitizedTypes(wordTypes)
+    check(sanitized.contains(.microsoftLinkSource) == false, "microsoft link source is stripped")
+    check(sanitized.contains(.microsoftObjectLink) == false, "microsoft object link is stripped")
+    check(sanitized.contains(.pdf) == false, "word pdf companion is stripped")
+    check(sanitized.contains(stringType), "string survives word sanitization")
+
+    check(
+        ClipboardPasteboardFilter.shouldIgnore(
+            sourceAppBundle: "com.1password.1password",
+            ignoredApps: ["com.1password.1password"]
+        ),
+        "ignored app bundle is matched"
+    )
+    check(
+        ClipboardPasteboardFilter.shouldIgnore(
+            sourceAppBundle: "com.1password.1password",
+            ignoredApps: ["com.1Password.1Password"]
+        ) == false,
+        "ignored app bundle matching is case-sensitive"
+    )
+    check(
+        ClipboardPasteboardFilter.shouldIgnore(string: "secret-token", regexps: ["secret.*"]),
+        "ignored regexp matches text"
+    )
+    check(
+        ClipboardPasteboardFilter.shouldIgnore(string: "harmless", regexps: ["secret.*"]) == false,
+        "ignored regexp leaves other text alone"
+    )
+    check(
+        ClipboardPasteboardFilter.shouldIgnore(string: "harmless", regexps: ["("]) == false,
+        "invalid ignore regexp is skipped safely"
+    )
+
+    let formatted: [ClipboardCapturedContent] = [
+        ClipboardCapturedContent(type: stringType.rawValue, data: Data("plain".utf8)),
+        ClipboardCapturedContent(type: fileURLType.rawValue, data: Data("file:///tmp/a".utf8)),
+        ClipboardCapturedContent(type: rtfType.rawValue, data: Data([1, 2, 3])),
+        ClipboardCapturedContent(type: NSPasteboard.PasteboardType.html.rawValue, data: Data([4, 5, 6]))
+    ]
+    let cleared = ClipboardPasteboardFilter.clearFormatting(formatted)
+    check(cleared.map(\.type) == [stringType.rawValue, fileURLType.rawValue], "clearFormatting keeps string and file url")
+    let imageOnly: [ClipboardCapturedContent] = [
+        ClipboardCapturedContent(type: pngType.rawValue, data: Data([1]))
+    ]
+    check(
+        ClipboardPasteboardFilter.clearFormatting(imageOnly).map(\.type) == [pngType.rawValue],
+        "clearFormatting leaves image-only items untouched"
+    )
+
+    check(
+        ClipboardPasteboardFilter.isSelfCopy(types: [stringType, .kuroCatClipboardSelf]),
+        "self-copy marker is recognized"
+    )
+    check(
+        ClipboardPasteboardFilter.isSelfCopy(types: [stringType]) == false,
+        "external copy is not mistaken for a self-copy"
+    )
+
+    let policy = ClipboardMonitorPolicy(
+        maxItems: 200,
+        ignoredApps: ["com.example.secret"],
+        ignoreRegexps: ["token"]
+    )
+    check(policy.maxItems == 200, "monitor policy keeps maxItems")
+}
+
+// MARK: - Clipboard Task 4: action matrix, key chords, slideout, popup state
+
+if #available(macOS 14.0, *) {
+    func clipboardStateConfig(_ configJSON: String = "{}") throws -> ToolConfig {
+        try parse(
+            #"{"schemaVersion":1,"id":"clipboard","type":"clipboard","icon":"maccy","config":\#(configJSON)}"#,
+            filename: "clipboard-state.json",
+            base: optionsBase
+        )
+    }
+
+    // Scheme 3 action matrix.
+    check(
+        ClipboardItemAction.resolve(modifiers: [], pasteByDefault: false) == .copy,
+        "default copy on plain select"
+    )
+    check(
+        ClipboardItemAction.resolve(modifiers: .command, pasteByDefault: false) == .copy,
+        "default copy on command select"
+    )
+    check(
+        ClipboardItemAction.resolve(modifiers: .option, pasteByDefault: false) == .paste,
+        "option pastes when auto-paste is off"
+    )
+    check(
+        ClipboardItemAction.resolve(modifiers: [.option, .shift], pasteByDefault: false) == .pasteWithoutFormatting,
+        "option-shift pastes plain text when auto-paste is off"
+    )
+    check(
+        ClipboardItemAction.resolve(modifiers: [], pasteByDefault: true) == .paste,
+        "plain select pastes when auto-paste is on"
+    )
+    check(
+        ClipboardItemAction.resolve(modifiers: .command, pasteByDefault: true) == .paste,
+        "command select pastes when auto-paste is on"
+    )
+    check(
+        ClipboardItemAction.resolve(modifiers: .option, pasteByDefault: true) == .copy,
+        "option copies when auto-paste is on"
+    )
+    check(
+        ClipboardItemAction.resolve(modifiers: [.command, .shift], pasteByDefault: true) == .pasteWithoutFormatting,
+        "command-shift pastes plain text when auto-paste is on"
+    )
+    check(
+        ClipboardItemAction.resolve(modifiers: .control, pasteByDefault: false) == .unknown,
+        "unsupported modifier matrix returns unknown"
+    )
+
+    // Key chords.
+    func chord(_ keyCode: UInt16, _ chars: String?, _ modifiers: NSEvent.ModifierFlags) -> ClipboardKeyChord {
+        ClipboardKeyChord.match(
+            keyCode: keyCode,
+            charactersIgnoringModifiers: chars,
+            modifiers: modifiers
+        )
+    }
+    check(chord(125, nil, []) == .moveNext, "down arrow moves next")
+    check(chord(45, "n", .control) == .moveNext, "control-n moves next")
+    check(chord(38, "j", .control) == .moveNext, "control-j moves next")
+    check(chord(126, nil, []) == .movePrevious, "up arrow moves previous")
+    check(chord(35, "p", .control) == .movePrevious, "control-p moves previous")
+    check(chord(40, "k", .control) == .movePrevious, "control-k moves previous")
+    check(chord(36, nil, []) == .select, "return selects")
+    check(chord(35, "p", .option) == .pinOrUnpin, "option-p pins")
+    check(chord(51, nil, .option) == .deleteItem, "option-delete removes item")
+    check(chord(51, nil, [.option, .command]) == .clearUnpinned, "option-command-delete clears unpinned")
+    check(chord(51, nil, [.option, .shift, .command]) == .clearAll, "option-shift-command-delete clears all")
+    check(chord(35, "p", [.option, .command]) == .togglePause, "option-command-p toggles pause")
+    check(chord(43, ",", .command) == .openSettings, "command-comma opens settings")
+    check(chord(53, nil, []) == .close, "escape closes")
+    check(chord(18, "1", .command) == .quickSelect("1"), "command-1 quick selects")
+    check(chord(25, "9", .command) == .quickSelect("9"), "command-9 quick selects")
+    check(chord(11, "b", .command) == .quickSelect("b"), "command-b quick selects a pin")
+    check(chord(116, nil, []) == .moveFirst, "page up moves first")
+    check(chord(121, nil, []) == .moveLast, "page down moves last")
+    check(chord(32, "u", .control) == .clearSearch, "control-u clears search")
+
+    // Slideout placement.
+    let slideVisible = CGRect(x: 0, y: 0, width: 1440, height: 900)
+    check(
+        ClipboardSlideoutController.computePlacement(
+            panelFrame: CGRect(x: 100, y: 100, width: 360, height: 440),
+            slideoutWidth: 300,
+            visibleFrame: slideVisible
+        ) == .right,
+        "slideout opens right when space exists"
+    )
+    check(
+        ClipboardSlideoutController.computePlacement(
+            panelFrame: CGRect(x: 1100, y: 100, width: 360, height: 440),
+            slideoutWidth: 300,
+            visibleFrame: slideVisible
+        ) == .left,
+        "slideout flips left at the right screen edge"
+    )
+
+    // Popup navigation and Esc behavior.
+    do {
+        let dir = makeTempDir("clipboard-popup-state")
+        let store = ClipboardStore.shared(for: dir)
+        store.loadIfNeeded()
+        let first = store.add(
+            captured: [ClipboardCapturedContent(type: "public.utf8-plain-text", data: Data("first".utf8))],
+            application: nil,
+            maxItems: 200
+        )!
+        let second = store.add(
+            captured: [ClipboardCapturedContent(type: "public.utf8-plain-text", data: Data("second".utf8))],
+            application: nil,
+            maxItems: 200
+        )!
+        let third = store.add(
+            captured: [ClipboardCapturedContent(type: "public.utf8-plain-text", data: Data("third".utf8))],
+            application: nil,
+            maxItems: 200
+        )!
+        _ = first
+
+        let options = try ClipboardOptions.parse(try clipboardStateConfig())
+        let model = ClipboardPopupViewModel(store: store, options: options)
+        model.refresh()
+        check(model.orderedItemIDs.count == 3, "popup sees all items")
+        check(model.selectedID == model.orderedItemIDs.first, "popup selects the first item")
+        check(model.orderedItemIDs.first == third.id, "newest item is first by default")
+
+        model.moveSelection(.next)
+        check(model.selectedID == second.id, "next moves down")
+        model.moveSelection(.next)
+        check(model.selectedID == first.id, "next moves to the last item")
+        model.moveSelection(.next)
+        check(model.selectedID == third.id, "next wraps to the first item")
+        model.moveSelection(.previous)
+        check(model.selectedID == first.id, "previous wraps to the last item")
+        model.moveSelection(.last)
+        check(model.selectedID == first.id, "last selects the final item")
+        model.moveSelection(.first)
+        check(model.selectedID == third.id, "first selects the first item")
+
+        var closeCount = 0
+        model.onRequestClose = { closeCount += 1 }
+        model.searchQuery = "abc"
+        check(model.handleKeyChord(.close, modifiers: []), "first Esc is handled")
+        check(model.searchQuery.isEmpty, "first Esc clears the search query")
+        check(closeCount == 0, "first Esc does not close the panel")
+        check(model.handleKeyChord(.close, modifiers: []), "second Esc is handled")
+        check(closeCount == 1, "second Esc requests close")
+    } catch {
+        check(false, "popup state setup failed: \(error)")
+    }
+
+    // Pinned items stay grouped ahead of unpinned ones.
+    do {
+        let dir = makeTempDir("clipboard-popup-pins")
+        let store = ClipboardStore.shared(for: dir)
+        store.loadIfNeeded()
+        let unpinned = store.add(
+            captured: [ClipboardCapturedContent(type: "public.utf8-plain-text", data: Data("unpinned".utf8))],
+            application: nil,
+            maxItems: 200
+        )!
+        let pinned = store.add(
+            captured: [ClipboardCapturedContent(type: "public.utf8-plain-text", data: Data("pinned".utf8))],
+            application: nil,
+            maxItems: 200
+        )!
+        _ = store.togglePin(id: pinned.id)
+        let model = ClipboardPopupViewModel(
+            store: store,
+            options: try ClipboardOptions.parse(try clipboardStateConfig())
+        )
+        model.refresh()
+        check(model.orderedItemIDs == [pinned.id, unpinned.id], "pinned item leads the popup order")
+        check(model.pinnedItems.first?.shortcutLabel != nil, "pinned item exposes its letter shortcut")
+    }
+}
+
+// MARK: - Clipboard Task 5: panel layout, runtime reconciliation, tool wiring
+
+if #available(macOS 14.0, *) {
+    let panelVisible = CGRect(x: 0, y: 0, width: 1440, height: 900)
+    let panelSize = CGSize(width: 360, height: 440)
+    let insetPanel = panelVisible.insetBy(dx: 8, dy: 8)
+
+    do {
+        let anchor = CGRect(x: 200, y: 300, width: 44, height: 44)
+        let frame = ClipboardPanelLayout.frame(
+            size: panelSize,
+            anchorRect: anchor,
+            cursorPoint: nil,
+            visibleFrame: panelVisible
+        )
+        check(frame.minX >= anchor.maxX, "panel opens to the right of a mid-screen button")
+        check(insetPanel.contains(frame), "anchor panel stays inside the inset visible frame")
+    }
+    do {
+        let anchor = CGRect(x: 1300, y: 300, width: 44, height: 44)
+        let frame = ClipboardPanelLayout.frame(
+            size: panelSize,
+            anchorRect: anchor,
+            cursorPoint: nil,
+            visibleFrame: panelVisible
+        )
+        check(frame.maxX <= anchor.minX, "panel flips left at the right screen edge")
+        check(insetPanel.contains(frame), "flipped panel stays inside the inset visible frame")
+    }
+    do {
+        let frame = ClipboardPanelLayout.frame(
+            size: panelSize,
+            anchorRect: nil,
+            cursorPoint: CGPoint(x: 1430, y: 10),
+            visibleFrame: panelVisible
+        )
+        check(insetPanel.contains(frame), "cursor panel is clamped inside the visible frame")
+    }
+
+    // Runtime reconciliation across shared storage dirs.
+    let dirA = makeTempDir("clipboard-runtime-a")
+    let dirB = makeTempDir("clipboard-runtime-b")
+    let policyA = ClipboardMonitorPolicy(maxItems: 100, ignoredApps: ["a"], ignoreRegexps: [])
+    let policyB = ClipboardMonitorPolicy(maxItems: 200, ignoredApps: ["b"], ignoreRegexps: [])
+
+    do {
+        let result = ClipboardRuntimeCoordinator.reconcile(
+            registrations: [
+                .init(toolID: "clipboard", order: 20, storageDir: dirA, policy: policyA, isActive: true)
+            ],
+            pausedStorageDirs: []
+        )
+        check(result[dirA.standardizedFileURL] == .some(policyA), "single active tool starts its monitor policy")
+    }
+    do {
+        let result = ClipboardRuntimeCoordinator.reconcile(
+            registrations: [
+                .init(toolID: "z", order: 20, storageDir: dirA, policy: policyB, isActive: true),
+                .init(toolID: "a", order: 10, storageDir: dirA, policy: policyA, isActive: true)
+            ],
+            pausedStorageDirs: []
+        )
+        check(result[dirA.standardizedFileURL] == .some(policyA), "lowest order wins for a shared storage dir")
+    }
+    do {
+        let result = ClipboardRuntimeCoordinator.reconcile(
+            registrations: [
+                .init(toolID: "z", order: 10, storageDir: dirA, policy: policyB, isActive: true),
+                .init(toolID: "a", order: 10, storageDir: dirA, policy: policyA, isActive: true)
+            ],
+            pausedStorageDirs: []
+        )
+        check(result[dirA.standardizedFileURL] == .some(policyA), "tool id breaks an order tie")
+    }
+    do {
+        let result = ClipboardRuntimeCoordinator.reconcile(
+            registrations: [
+                .init(toolID: "clipboard", order: 20, storageDir: dirA, policy: policyA, isActive: true)
+            ],
+            pausedStorageDirs: [dirA]
+        )
+        check(result[dirA.standardizedFileURL] == .some(nil), "paused storage dir stops the monitor")
+    }
+    do {
+        let result = ClipboardRuntimeCoordinator.reconcile(
+            registrations: [
+                .init(toolID: "clipboard", order: 20, storageDir: dirA, policy: policyA, isActive: false),
+                .init(toolID: "other", order: 30, storageDir: dirB, policy: policyB, isActive: true)
+            ],
+            pausedStorageDirs: []
+        )
+        check(result[dirA.standardizedFileURL] == .some(nil), "disabled tool stops its monitor")
+        check(result[dirB.standardizedFileURL] == .some(policyB), "other active storage dir keeps running")
+    }
+    do {
+        let result = ClipboardRuntimeCoordinator.reconcile(
+            registrations: [
+                .init(toolID: "clipboard", order: 20, storageDir: dirA, policy: policyA, isActive: true)
+            ],
+            pausedStorageDirs: [dirB]
+        )
+        check(result[dirA.standardizedFileURL] == .some(policyA), "pausing another dir does not stop this one")
+    }
+
+    // Tool wiring and preference overrides.
+    do {
+        let prefs = ToolPreferences.shared
+        let savedPaste = prefs.pasteByDefault(for: "clipboard", fallback: false)
+        let savedMax = prefs.clipboardMaxItems(for: "clipboard", fallback: 200)
+        let savedMode = prefs.clipboardSearchMode(for: "clipboard", fallback: "mixed")
+        defer {
+            prefs.setPasteByDefault(savedPaste, for: "clipboard")
+            prefs.setClipboardMaxItems(savedMax, for: "clipboard")
+            prefs.setClipboardSearchMode(savedMode, for: "clipboard")
+        }
+
+        prefs.setPasteByDefault(true, for: "clipboard")
+        prefs.setClipboardMaxItems(500, for: "clipboard")
+        prefs.setClipboardSearchMode("fuzzy", for: "clipboard")
+
+        let dir = makeTempDir("clipboard-tool-config")
+        let config = try parse(
+            #"{"schemaVersion":1,"id":"clipboard","type":"clipboard","title":"Clipboard","icon":"maccy","order":20,"config":{"storageDir":"\#(dir.path)","maxItems":100,"searchMode":"exact"}}"#,
+            filename: "clipboard.json",
+            base: optionsBase
+        )
+        let tool = try ClipboardTool.make(config: config) as! ClipboardTool
+        check(tool.id == "clipboard", "ClipboardTool keeps id")
+        check(tool.iconKey == "maccy", "ClipboardTool keeps icon")
+        check(tool.order == 20, "ClipboardTool keeps order")
+        check(tool.isEnabled, "ClipboardTool keeps enabled")
+        check(tool.settingsFolderURL == dir.standardizedFileURL, "ClipboardTool exposes its storage folder")
+        check(tool.effectivePasteByDefault, "ClipboardTool respects pasteByDefault override")
+        check(tool.effectiveMaxItems == 500, "ClipboardTool respects maxItems override")
+        check(tool.effectiveSearchMode == .fuzzy, "ClipboardTool respects searchMode override")
+        check(tool.isPaused == false, "clipboard tool starts unpaused")
+    } catch {
+        check(false, "ClipboardTool config setup failed: \(error)")
+    }
+}
+
+// MARK: - Clipboard final review fixes
+
+if #available(macOS 14.0, *) {
+    // C1: a store that was never loaded must not overwrite history or GC blobs.
+    do {
+        let dir = makeTempDir("clipboard-unloaded-flush")
+        let blobsDir = dir.appendingPathComponent("blobs")
+        try FileManager.default.createDirectory(at: blobsDir, withIntermediateDirectories: true)
+        let blob = Data([1, 2, 3, 4])
+        try blob.write(to: blobsDir.appendingPathComponent("abc.png"))
+        let history = """
+        {"version":1,"pinOrder":[],"items":[{"id":"old","title":"old","firstCopiedAt":1,"lastCopiedAt":2,"numberOfCopies":1,"contents":[{"type":"public.png","blob":"abc.png","byteCount":4}]}]}
+        """
+        let historyURL = dir.appendingPathComponent("history.json")
+        try Data(history.utf8).write(to: historyURL)
+        let before = try Data(contentsOf: historyURL)
+
+        let store = ClipboardStore.shared(for: dir)
+        store.flush()
+
+        check(try Data(contentsOf: historyURL) == before, "flush without load preserves history.json")
+        check(
+            FileManager.default.fileExists(atPath: blobsDir.appendingPathComponent("abc.png").path),
+            "flush without load preserves blobs"
+        )
+    } catch {
+        check(false, "unloaded flush setup failed: \(error)")
+    }
+
+    // I1: unhandled chords must fall through to the text field.
+    check(
+        ClipboardKeyInterception.consume(chord: .unknown, handled: true) == false,
+        "unknown chord is never swallowed"
+    )
+    check(
+        ClipboardKeyInterception.consume(chord: .quickSelect("v"), handled: false) == false,
+        "unhandled quick-select falls through to the text field"
+    )
+    check(
+        ClipboardKeyInterception.consume(chord: .quickSelect("b"), handled: true),
+        "handled quick-select is swallowed"
+    )
+
+    // I2: resuming after a reload must restart monitoring.
+    do {
+        let dir = makeTempDir("clipboard-resume-sync")
+        let config = try parse(
+            #"{"schemaVersion":1,"id":"clipboard","type":"clipboard","icon":"maccy","config":{"storageDir":"\#(dir.path)"}}"#,
+            filename: "clipboard-resume.json",
+            base: optionsBase
+        )
+        let tool = try ClipboardTool.make(config: config) as! ClipboardTool
+        let coordinator = ClipboardRuntimeCoordinator.shared
+        let monitor = ClipboardMonitor.shared(for: dir)
+        defer { coordinator.stopAllAndFlush() }
+
+        coordinator.sync(tools: [tool], toolsEnabled: true)
+        check(monitor.isRunning, "sync starts the monitor")
+
+        coordinator.setPaused(true, storageDir: dir)
+        check(monitor.isRunning == false, "pause stops the monitor")
+
+        coordinator.sync(tools: [tool], toolsEnabled: true)
+        check(monitor.isRunning == false, "a reload while paused keeps it stopped")
+
+        coordinator.setPaused(false, storageDir: dir)
+        check(monitor.isRunning, "resume restarts the monitor after a reload")
+        check(coordinator.isPaused(storageDir: dir) == false, "resume clears the paused state")
+    } catch {
+        check(false, "resume sync setup failed: \(error)")
+    }
+
+    // I3: the slideout expands the panel instead of shrinking the list.
+    do {
+        let reviewVisible = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let reviewInset = reviewVisible.insetBy(dx: 8, dy: 8)
+        let base = CGRect(x: 100, y: 100, width: 360, height: 440)
+        let right = ClipboardPanelLayout.slideoutFrame(
+            baseFrame: base,
+            previewWidth: 300,
+            placement: .right,
+            visibleFrame: reviewVisible
+        )
+        check(right.width == 660, "right slideout widens the panel")
+        check(right.minX == base.minX, "right slideout keeps the list in place")
+
+        let edge = CGRect(x: 1072, y: 100, width: 360, height: 440)
+        let left = ClipboardPanelLayout.slideoutFrame(
+            baseFrame: edge,
+            previewWidth: 300,
+            placement: .left,
+            visibleFrame: reviewVisible
+        )
+        check(left.width == 660, "left slideout widens the panel")
+        check(left.minX < edge.minX, "left slideout extends to the left")
+        check(reviewInset.contains(left), "left slideout stays inside the visible frame")
+    }
+
+    // Refreshes must reuse view models so decoded thumbnails survive.
+    do {
+        let dir = makeTempDir("clipboard-model-reuse")
+        let store = ClipboardStore.shared(for: dir)
+        store.loadIfNeeded()
+        let first = store.add(
+            captured: [ClipboardCapturedContent(type: "public.utf8-plain-text", data: Data("first".utf8))],
+            application: nil,
+            maxItems: 200
+        )!
+        _ = store.add(
+            captured: [ClipboardCapturedContent(type: "public.utf8-plain-text", data: Data("second".utf8))],
+            application: nil,
+            maxItems: 200
+        )
+        let config = try parse(
+            #"{"schemaVersion":1,"id":"clipboard","type":"clipboard","icon":"maccy","config":{}}"#,
+            filename: "clipboard-reuse.json",
+            base: optionsBase
+        )
+        let model = ClipboardPopupViewModel(store: store, options: try ClipboardOptions.parse(config))
+        model.refresh()
+        let original = (model.pinnedItems + model.unpinnedItems).first { $0.id == first.id }!
+
+        _ = store.add(
+            captured: [ClipboardCapturedContent(type: "public.utf8-plain-text", data: Data("third".utf8))],
+            application: nil,
+            maxItems: 200
+        )
+        model.refresh()
+        let reused = (model.pinnedItems + model.unpinnedItems).first { $0.id == first.id }
+        check(reused === original, "refresh reuses the existing view model for an item")
+    } catch {
+        check(false, "model reuse setup failed: \(error)")
+    }
+
+    // pinTo: bottom must place pinned items last for navigation and rendering.
+    do {
+        let dir = makeTempDir("clipboard-pin-bottom")
+        let store = ClipboardStore.shared(for: dir)
+        store.loadIfNeeded()
+        let unpinned = store.add(
+            captured: [ClipboardCapturedContent(type: "public.utf8-plain-text", data: Data("bottom-unpinned".utf8))],
+            application: nil,
+            maxItems: 200
+        )!
+        let pinned = store.add(
+            captured: [ClipboardCapturedContent(type: "public.utf8-plain-text", data: Data("bottom-pinned".utf8))],
+            application: nil,
+            maxItems: 200
+        )!
+        _ = store.togglePin(id: pinned.id)
+        let config = try parse(
+            #"{"schemaVersion":1,"id":"clipboard","type":"clipboard","icon":"maccy","config":{"pinTo":"bottom"}}"#,
+            filename: "clipboard-bottom.json",
+            base: optionsBase
+        )
+        let model = ClipboardPopupViewModel(store: store, options: try ClipboardOptions.parse(config))
+        model.refresh()
+        check(model.pinTo == .bottom, "pinTo bottom is parsed")
+        check(
+            model.orderedItemIDs == [unpinned.id, pinned.id],
+            "pinTo bottom orders unpinned items first"
+        )
+    } catch {
+        check(false, "pinTo bottom setup failed: \(error)")
+    }
+
+    // I4: spec-shaped records without byteCount still decode.
+    do {
+        let json = Data(#"{"type":"public.utf8-plain-text","text":"hello"}"#.utf8)
+        let record = try JSONDecoder().decode(ClipboardContentRecord.self, from: json)
+        check(record.text == "hello", "record without byteCount decodes text")
+        check(record.byteCount == 0, "missing byteCount defaults to zero")
+    } catch {
+        check(false, "record without byteCount should decode: \(error)")
+    }
+
+    // I5: duplicate detection compares blob names/text without disk reads.
+    do {
+        var loads = 0
+        let loader: (ClipboardContentRecord) -> Data? = { _ in
+            loads += 1
+            return nil
+        }
+        let a = ClipboardHistoryItem(contents: [
+            ClipboardContentRecord(type: "public.png", blob: "same.png", byteCount: 4)
+        ])
+        let b = ClipboardHistoryItem(contents: [
+            ClipboardContentRecord(type: "public.png", blob: "same.png", byteCount: 4)
+        ])
+        check(a.supersedes(b, dataLoader: loader), "same blob name supersedes without reading")
+        check(loads == 0, "blob supersede does not touch the disk")
+
+        let textA = ClipboardHistoryItem(contents: [
+            ClipboardContentRecord(type: "public.utf8-plain-text", text: "hello", byteCount: 5)
+        ])
+        let textB = ClipboardHistoryItem(contents: [
+            ClipboardContentRecord(type: "public.utf8-plain-text", text: "hello", byteCount: 5)
+        ])
+        check(textA.supersedes(textB, dataLoader: loader), "same inline text supersedes without reading")
+        check(loads == 0, "text supersede does not touch the loader")
+
+        let different = ClipboardHistoryItem(contents: [
+            ClipboardContentRecord(type: "public.png", blob: "other.png", byteCount: 4)
+        ])
+        check(a.supersedes(different, dataLoader: loader) == false, "different blobs do not supersede")
+    }
+}
+
 if failures > 0 {
     print("\(failures) failure(s)")
     exit(1)

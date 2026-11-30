@@ -25,6 +25,10 @@ if [ -f "$ROOT/Resources/NotyIconTemplate.pdf" ]; then
     cp "$ROOT/Resources/NotyIconTemplate.pdf" "$RES_DIR/NotyIconTemplate.pdf"
 fi
 
+if [ -f "$ROOT/Resources/MaccyIconTemplate.pdf" ]; then
+    cp "$ROOT/Resources/MaccyIconTemplate.pdf" "$RES_DIR/MaccyIconTemplate.pdf"
+fi
+
 if [ -f "$ROOT/Resources/AppIcon.icns" ]; then
     cp "$ROOT/Resources/AppIcon.icns" "$RES_DIR/AppIcon.icns"
 else
@@ -116,6 +120,11 @@ SWIFT_SOURCES=(
     "$ROOT/Sources/Tools/StickyNotesUI.swift"
     "$ROOT/Sources/Tools/StickyNotesExtras.swift"
     "$ROOT/Sources/Tools/StickyNotesTool.swift"
+    "$ROOT/Sources/Tools/ClipboardCore.swift"
+    "$ROOT/Sources/Tools/ClipboardMonitor.swift"
+    "$ROOT/Sources/Tools/ClipboardState.swift"
+    "$ROOT/Sources/Tools/ClipboardUI.swift"
+    "$ROOT/Sources/Tools/ClipboardTool.swift"
     "$ROOT/Sources/OverlayWindow.swift"
     "$ROOT/Sources/AppDelegate.swift"
     "$ROOT/Sources/main.swift"
@@ -134,6 +143,7 @@ COMMON_FLAGS=(
     -framework Carbon
     -framework SwiftUI
     -framework Combine
+    -framework Vision
 )
 
 TMP_BIN_DIR="$(mktemp -d)"
