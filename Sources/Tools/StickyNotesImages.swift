@@ -179,13 +179,32 @@ final class StickyImageStore {
 
     // MARK: Cleanup
 
+    private static let imageExtensions: Set<String> = [
+        "png", "jpg", "jpeg", "tif", "tiff", "gif", "heic", "heif", "webp", "bmp"
+    ]
+
+    /// True only for a regular file this store could have written: a UUID base
+    /// name plus an image extension. `storageDir` is user-configurable, so a
+    /// pre-existing `images/` folder may contain unrelated photos, notes or
+    /// subdirectories; the orphan sweep must never touch those.
+    private func isOwnedImageFile(_ name: String) -> Bool {
+        let ns = name as NSString
+        guard Self.imageExtensions.contains(ns.pathExtension.lowercased()),
+              UUID(uuidString: ns.deletingPathExtension) != nil else { return false }
+        let path = imagesDirectory.appendingPathComponent(name).path
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: path),
+              attributes[.type] as? FileAttributeType == .typeRegular else { return false }
+        return true
+    }
+
     func removeOrphans(keeping ids: Set<String>) {
         guard let names = try? FileManager.default.contentsOfDirectory(
             atPath: imagesDirectory.path
         ) else { return }
         for name in names {
+            guard isOwnedImageFile(name) else { continue }
             let id = (name as NSString).deletingPathExtension
-            guard StickyImageTokenParser.isValidID(id), !ids.contains(id) else { continue }
+            guard !ids.contains(id) else { continue }
             memory.removeObject(forKey: id as NSString)
             try? FileManager.default.removeItem(
                 at: imagesDirectory.appendingPathComponent(name)

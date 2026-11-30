@@ -634,7 +634,14 @@ struct PinnedNoteView: View {
 
     @State private var isFinding = false
 
-    private var note: StickyNote? { store.note(id: noteID) }
+    private var note: StickyNote? {
+        if let live = store.note(id: noteID) { return live }
+        // Keep showing the note during its 10-second undo window.
+        if let pending = store.pendingUndo, pending.note.id == noteID {
+            return pending.note
+        }
+        return nil
+    }
 
     var body: some View {
         if let note {
@@ -675,6 +682,17 @@ struct PinnedNoteView: View {
 final class PinnedNoteManager: NSObject, NSWindowDelegate {
     static let maximumPanels = 8
 
+    /// A panel survives a pending undo deletion (so the note can come back in
+    /// place) but must disappear once the note is archived or permanently gone.
+    static func shouldDismiss(
+        panelID: String,
+        note: StickyNote?,
+        pendingUndoID: String?
+    ) -> Bool {
+        guard let note else { return pendingUndoID != panelID }
+        return note.archived
+    }
+
     private static var cache: [String: PinnedNoteManager] = [:]
 
     static func shared(for storageDir: URL) -> PinnedNoteManager {
@@ -687,6 +705,7 @@ final class PinnedNoteManager: NSObject, NSWindowDelegate {
 
     private var panels: [String: PinnedNotePanel] = [:]
     private var store: StickyNotesStore?
+    private var observation: AnyCancellable?
     private(set) var isHidden = false
     var defaultColorIndex = 0
     /// Injected by the tool so a pinned card can open the library window.
@@ -710,10 +729,13 @@ final class PinnedNoteManager: NSObject, NSWindowDelegate {
         noteID: String,
         store: StickyNotesStore,
         origin: CGPoint,
-        size: CGSize
+        size: CGSize,
+        level: NSWindow.Level = .floating
     ) {
         self.store = store
+        observe(store)
         if let existing = panels[noteID] {
+            existing.level = level
             existing.orderFrontRegardless()
             existing.makeKeyAndOrderFront(nil)
             return
@@ -723,6 +745,7 @@ final class PinnedNoteManager: NSObject, NSWindowDelegate {
         let frame = CGRect(origin: origin, size: size)
         let panel = PinnedNotePanel(contentRect: frame)
         panel.noteID = noteID
+        panel.level = level
         panel.delegate = self
         panel.onEscape = { [weak self] in self?.dismiss(noteID) }
         panel.contentView = NSHostingView(rootView: PinnedNoteView(
@@ -741,6 +764,9 @@ final class PinnedNoteManager: NSObject, NSWindowDelegate {
             },
             onOpenLibrary: { [weak self] in
                 self?.onOpenLibrary?(store.storageDir)
+            },
+            onModalPanelVisibilityChanged: { [weak panel] visible in
+                panel?.level = visible ? .normal : level
             }
         ))
         panel.contentView?.layoutSubtreeIfNeeded()
@@ -778,6 +804,31 @@ final class PinnedNoteManager: NSObject, NSWindowDelegate {
             visibleFrame: visibleFrame
         )
         present(noteID: note.id, store: store, origin: origin, size: size)
+    }
+
+    /// Panels outlive `ToolRegistry.reload()`, so they observe the store rather
+    /// than relying on whichever tool instance opened them.
+    private func observe(_ store: StickyNotesStore) {
+        guard observation == nil else { return }
+        observation = store.objectWillChange
+            .receive(on: RunLoop.main)
+            .sink { [weak self, weak store] _ in
+                guard let self, let store else { return }
+                DispatchQueue.main.async { self.reconcile(with: store) }
+            }
+    }
+
+    private func reconcile(with store: StickyNotesStore) {
+        let pendingID = store.pendingUndo?.note.id
+        for id in Array(panels.keys) {
+            if Self.shouldDismiss(
+                panelID: id,
+                note: store.note(id: id),
+                pendingUndoID: pendingID
+            ) {
+                dismiss(id)
+            }
+        }
     }
 
     func dismiss(_ noteID: String) {

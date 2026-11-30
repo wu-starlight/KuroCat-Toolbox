@@ -39,7 +39,14 @@ enum StickyQuickCaptureLogic {
     }
 }
 
-// MARK: - Shared overlay level
+// MARK: - Overlay levels
+
+enum StickyOverlayLevels {
+    /// Keeps a pinned card above a library window it was just created from.
+    static func pinnedAbove(_ level: NSWindow.Level) -> NSWindow.Level {
+        NSWindow.Level(rawValue: level.rawValue + 1)
+    }
+}
 
 @available(macOS 15.0, *)
 private func stickyOverlayLevel() -> NSWindow.Level {
@@ -733,6 +740,8 @@ private struct StickyLibraryView: View {
                     isReadOnlyArchive: note.archived,
                     actions: actions(for: note)
                 )
+                // Archived notes are a preview; the bar above owns restore/delete.
+                .allowsHitTesting(!note.archived)
             }
             .id(note.id)
         } else {
@@ -776,7 +785,14 @@ private struct StickyLibraryView: View {
             onNewNote: { _ = store.create(defaultColorIndex: defaultColorIndex) },
             onDeleteNote: { store.softDelete(id: note.id) },
             onOpenLibrary: {},
-            onClose: {}
+            onClose: {},
+            onModalPanelVisibilityChanged: { visible in
+                // NSOpenPanel (`.modalPanel`) must not open underneath the
+                // library window. Lower it for the modal session and restore.
+                guard let window = NSApp.keyWindow else { return }
+                let base = StickyNotesLibraryWindow.windowLevelProvider?() ?? .floating
+                window.level = visible ? .normal : base
+            }
         )
     }
 
@@ -804,6 +820,13 @@ private struct StickyLibraryView: View {
             visibleFrame: visible
         )
         manager.defaultColorIndex = defaultColorIndex
-        manager.present(noteID: note.id, store: store, origin: origin, size: size)
+        let libraryLevel = StickyNotesLibraryWindow.windowLevelProvider?() ?? .floating
+        manager.present(
+            noteID: note.id,
+            store: store,
+            origin: origin,
+            size: size,
+            level: StickyOverlayLevels.pinnedAbove(libraryLevel)
+        )
     }
 }

@@ -91,6 +91,18 @@ enum StickyNoteShortcutAction: Equatable {
     }
 }
 
+/// Keeps read-only archive previews and unfocused editors from mutating the
+/// store through keyboard shortcuts.
+enum StickyNoteEditPolicy {
+    static func canHandleEditorAction(isEditable: Bool, isFirstResponder: Bool) -> Bool {
+        isEditable && isFirstResponder
+    }
+
+    static func allowsCardMutation(isReadOnly: Bool) -> Bool {
+        !isReadOnly
+    }
+}
+
 @available(macOS 15.0, *)
 struct StickyNoteCardActions {
     var onPinToggle: () -> Void = {}
@@ -461,7 +473,7 @@ final class TaskTextView: NSTextView {
 
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
-        if toggleBox(at: point) { return }
+        if isEditable, toggleBox(at: point) { return }
         if event.modifierFlags.contains(.command), openLink(at: point) { return }
         super.mouseDown(with: event)
     }
@@ -510,8 +522,12 @@ final class TaskTextView: NSTextView {
             return super.performKeyEquivalent(with: event)
         }
         // Editor chords must not fire while a title/find/search field owns the
-        // keyboard; `⌘⌫` there is ordinary text editing, not note deletion.
-        if action.isEditorOnly, window?.firstResponder !== self {
+        // keyboard, and never on a read-only archive preview.
+        if action.isEditorOnly,
+           !StickyNoteEditPolicy.canHandleEditorAction(
+               isEditable: isEditable,
+               isFirstResponder: window?.firstResponder === self
+           ) {
             return super.performKeyEquivalent(with: event)
         }
         switch action {
@@ -1259,7 +1275,10 @@ struct StickyNoteCardView: View {
                     isFinding = true
                     DispatchQueue.main.async { findFocused = true }
                 },
-                onToggleTask: { bridge.toggleTaskLine() },
+                onToggleTask: {
+                    guard !isReadOnlyArchive else { return }
+                    bridge.toggleTaskLine()
+                },
                 onShortcut: { handle($0, note) },
                 onEscape: {
                     if isFinding {
@@ -1292,6 +1311,7 @@ struct StickyNoteCardView: View {
                     .textFieldStyle(.plain)
                     .foregroundStyle(note.palette.ink.opacity(0.92))
                     .focused($titleFocused)
+                    .disabled(isReadOnlyArchive)
             }
             .font(StickyNotesInk.bodyFont(12.5, fontName: prefs.fontName).weight(.semibold))
             .tint(note.palette.ink)
@@ -1309,10 +1329,12 @@ struct StickyNoteCardView: View {
             .lineLimit(1)
             .layoutPriority(-1)
 
-            StickyNoteTextDirectionMenu(
-                direction: note.textDirection,
-                foreground: note.palette.ink
-            ) { store.setTextDirection(id: noteID, direction: $0) }
+            if !isReadOnlyArchive {
+                StickyNoteTextDirectionMenu(
+                    direction: note.textDirection,
+                    foreground: note.palette.ink
+                ) { store.setTextDirection(id: noteID, direction: $0) }
+            }
 
             if !note.archived {
                 iconButton(
@@ -1324,12 +1346,14 @@ struct StickyNoteCardView: View {
                     action: resolvedActions.onPinToggle
                 )
             }
-            iconButton(
-                note.palette.ink,
-                symbol: "checklist",
-                help: L("切换待办", "Toggle Task", "Переключить задачу"),
-                action: { bridge.toggleTaskLine() }
-            )
+            if !isReadOnlyArchive {
+                iconButton(
+                    note.palette.ink,
+                    symbol: "checklist",
+                    help: L("切换待办", "Toggle Task", "Переключить задачу"),
+                    action: { bridge.toggleTaskLine() }
+                )
+            }
             iconButton(
                 note.palette.ink,
                 symbol: "magnifyingglass",
@@ -1418,6 +1442,7 @@ struct StickyNoteCardView: View {
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
+                .disabled(isReadOnlyArchive)
                 .help(color.localizedName)
             }
             Spacer(minLength: 3)
@@ -1485,6 +1510,22 @@ struct StickyNoteCardView: View {
 
     private func handle(_ action: StickyNoteShortcutAction, _ note: StickyNote) -> Bool {
         let actions = resolvedActions
+        if !StickyNoteEditPolicy.allowsCardMutation(isReadOnly: isReadOnlyArchive) {
+            switch action {
+            case .find:
+                isFinding = true
+                DispatchQueue.main.async { findFocused = true }
+                return true
+            case .close:
+                actions.onClose()
+                return true
+            case .openLibrary:
+                actions.onOpenLibrary()
+                return true
+            default:
+                return false
+            }
+        }
         switch action {
         case .deleteNote:
             guard !isReadOnlyArchive else { return false }

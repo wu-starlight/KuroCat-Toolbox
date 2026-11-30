@@ -1798,6 +1798,96 @@ if #available(macOS 15.0, *) {
     }
 }
 
+// MARK: - Final review fixes
+
+// Orphan cleanup must only touch regular image files the app itself named
+// (UUIDs). A user folder called `images/` may contain unrelated files.
+do {
+    let dir = makeTempDir("sticky-image-orphan-safety")
+    let store = StickyImageStore.shared(for: dir)
+    let imagesDir = dir.appendingPathComponent("images", isDirectory: true)
+    let image = NSImage(size: NSSize(width: 2, height: 2))
+    image.lockFocus()
+    NSColor.green.setFill()
+    NSRect(x: 0, y: 0, width: 2, height: 2).fill()
+    image.unlockFocus()
+
+    let keptID = store.save(image: image)!
+    let orphanID = store.save(image: image)!
+    let foreignImage = imagesDir.appendingPathComponent("IMG-1234.jpg")
+    try Data([0xFF, 0xD8]).write(to: foreignImage)
+    let textFile = imagesDir.appendingPathComponent("report.txt")
+    try Data("keep".utf8).write(to: textFile)
+    let subdir = imagesDir.appendingPathComponent("2024-06", isDirectory: true)
+    try FileManager.default.createDirectory(at: subdir, withIntermediateDirectories: true)
+
+    store.removeOrphans(keeping: [keptID])
+    check(
+        FileManager.default.fileExists(atPath: foreignImage.path),
+        "non-UUID image file survives orphan cleanup"
+    )
+    check(
+        FileManager.default.fileExists(atPath: textFile.path),
+        "non-image file survives orphan cleanup"
+    )
+    check(
+        FileManager.default.fileExists(atPath: subdir.path),
+        "subdirectory survives orphan cleanup"
+    )
+    check(store.image(id: orphanID) == nil, "UUID-named orphan is removed")
+}
+
+// Editing policy: archived/read-only cards must reject body and card mutations.
+check(
+    StickyNoteEditPolicy.canHandleEditorAction(isEditable: true, isFirstResponder: true),
+    "editable editor with focus handles editor actions"
+)
+check(
+    StickyNoteEditPolicy.canHandleEditorAction(isEditable: false, isFirstResponder: true) == false,
+    "read-only editor rejects editor actions"
+)
+check(
+    StickyNoteEditPolicy.canHandleEditorAction(isEditable: true, isFirstResponder: false) == false,
+    "unfocused editor rejects editor actions"
+)
+check(
+    StickyNoteEditPolicy.allowsCardMutation(isReadOnly: false),
+    "active card allows mutations"
+)
+check(
+    StickyNoteEditPolicy.allowsCardMutation(isReadOnly: true) == false,
+    "read-only card rejects mutations"
+)
+
+if #available(macOS 15.0, *) {
+    var activeNote = StickyNote()
+    activeNote.archived = false
+    var archivedNote = StickyNote()
+    archivedNote.archived = true
+
+    check(
+        PinnedNoteManager.shouldDismiss(panelID: "n", note: activeNote, pendingUndoID: nil) == false,
+        "active pinned note keeps its panel"
+    )
+    check(
+        PinnedNoteManager.shouldDismiss(panelID: "n", note: archivedNote, pendingUndoID: nil),
+        "archived pinned note dismisses its panel"
+    )
+    check(
+        PinnedNoteManager.shouldDismiss(panelID: "n", note: nil, pendingUndoID: "n") == false,
+        "pending-undo delete keeps the pinned panel for undo"
+    )
+    check(
+        PinnedNoteManager.shouldDismiss(panelID: "n", note: nil, pendingUndoID: "other"),
+        "committed delete dismisses the pinned panel"
+    )
+}
+
+check(
+    StickyOverlayLevels.pinnedAbove(.floating).rawValue > NSWindow.Level.floating.rawValue,
+    "pinned panels can be raised above a floating library"
+)
+
 if failures > 0 {
     print("\(failures) failure(s)")
     exit(1)
