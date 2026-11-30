@@ -3,7 +3,7 @@
 > **所有 AI Agent 与开发者在修改代码、回退提交或发版前，必须先完整阅读本文档！**  
 > 每次完成功能改动、Bug 修复或版本发布后，必须同步更新本文档对应条目。
 
-最后更新：2026-11-29（当前最新线上版本：`v1.6.2`）
+最后更新：2026-11-30（当前最新线上版本：`v1.6.2`）
 
 ---
 
@@ -69,7 +69,7 @@
 | **P2** | ✅ **已纳入 v1.6.2** | **始终保持狩猎姿态**：设置开启后保持捕猎圆眼和低伏姿势，暂停自动睡眠和摇鼠眩晕。 | macOS / Windows / Linux | [#70](https://github.com/chanke17/KuroCat/pull/70) |
 | **P2** | ✅ **已纳入 v1.6.2** | **按键气泡随系统键盘布局**：气泡显示当前布局的基础字符，猫爪和键盘动画仍依据实体键位。 | macOS / Windows / Linux | [#71](https://github.com/chanke17/KuroCat/pull/71) |
 | **P2** | 🟢 已建机制 | **官网桌宠与工坊 `renderer.js` / `spec.js` 保持单源同步**：通过 `scripts/sync-web-renderer.sh` 与 `scripts/sync-web-spec.sh` 由 `check-rig.sh` 自动卡点。 | 官网 / 工坊 | CI 已强制校验 |
-| **P2** | 🟡 macOS 已实现，待移植 | **Tools 工具模块（悬停工具栏 + 文件菜单 + 全局快捷键）**：macOS 新增可扩展工具框架；Windows / Linux 需按同一 JSON 协议补齐 rail、文件菜单和快捷键。 | macOS / Windows / Linux | 首版仅 macOS，见 [docs/tools-module.md](tools-module.md) |
+| **P2** | 🟡 macOS 已实现，待移植 | **Tools 工具模块（悬停工具栏 + 文件菜单 + 截图 + 全局快捷键）**：macOS 新增可扩展工具框架、快捷文件菜单与 macOS 14+ Snipaste 风格截图；Windows / Linux 需按同一 JSON 协议补齐 rail、文件菜单和快捷键。 | macOS / Windows / Linux | 首版仅 macOS，见 [docs/tools-module.md](tools-module.md) |
 
 ---
 
@@ -95,6 +95,14 @@
 - 每个工具实例可绑定一个全局快捷键，设置新增第 4 个「快捷键」页；首个文件菜单默认 `⌃⌥M`。
 - 组合键要求至少两个修饰键并拒绝系统保留组合；冲突时保留旧绑定并提示。
 - 快捷键通过 Carbon 注册，不新增辅助功能权限；按下时短暂激活菜单栏应用并在鼠标位置弹出，关闭后还给原 App。
+
+#### Snipaste 风格截图（macOS 14+）
+- 新增 `Sources/Tools/Screenshot/`：`ScreenCaptureKit`（`SCScreenshotManager`）多屏原生 Retina 抓屏、窗口级吸附、冻结全屏遮罩、像素放大镜/取色、9 种可二次编辑矢量标注、双层参数工具栏、复制/保存/多窗口贴图。
+- **兼容门控**：主程序仍为 `macos11.0` Universal；`ScreenCaptureKit` 弱链接（`otool -L` 显示 `(weak)`），所有 14+ API 包在 `@available(macOS 14.0, *)`。macOS 11–13 不注册工具、不播种 `screenshot.json`、不注册快捷键，`ToolRegistry.ignoreUnsupportedType("screenshot")` 静默跳过同步来的配置。
+- **权限**：仅按需请求「屏幕录制」，不新增辅助功能权限；窗口吸附只用 `CGWindowListCopyWindowInfo`。
+- **配置与设置**：`type: "screenshot"`（`saveDirectory` / `imageFormat` / `includeKuroCat`）；设置第 4 页升级为通用「工具 / Tools / Инструменты」，可切换快速访问与截图并即时生效。
+- **默认值**：图标 `screenshot` → `scissors`；快捷键 `⌃⌥A`（一次性标记，清除后不复活）；贴图上限 32 张。
+- **单测覆盖**：配置解析与回退、macOS 14 门控与静默跳过、种植/不复活、图标与默认快捷键、偏好覆盖、选区状态机与窗口 Z-order 吸附、8 控制点/反拖、Quartz↔AppKit 坐标、标注命中/变换/局部擦除随动/Undo 上限 200、Retina 导出坐标、工具栏三段避让、贴图缩放/透明度钳制。
 
 ### `v1.6.2`（2026-11-29）
 
