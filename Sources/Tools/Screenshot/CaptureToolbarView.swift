@@ -32,13 +32,15 @@ private final class ToolbarButton: NSButton {
         super.init(frame: .zero)
         self.title = title ?? ""
         if let symbol {
-            let configuration = NSImage.SymbolConfiguration(pointSize: 11, weight: .regular)
+            let configuration = NSImage.SymbolConfiguration(pointSize: 16, weight: .regular)
             image = NSImage(
                 systemSymbolName: symbol,
                 accessibilityDescription: tooltip
             )?.withSymbolConfiguration(configuration)
             imagePosition = .imageOnly
-            imageScaling = .scaleProportionallyUpOrDown
+            // Never upscale the symbol: otherwise every pointSize below the
+            // button size renders identically, and the size setting has no effect.
+            imageScaling = .scaleProportionallyDown
         }
         isBordered = false
         bezelStyle = .regularSquare
