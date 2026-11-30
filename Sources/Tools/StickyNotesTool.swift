@@ -31,6 +31,11 @@ final class StickyNotesTool: NSObject, KuroTool, KuroToolType {
     private var cancellables = Set<AnyCancellable>()
     private var isClosing = false
     private var environmentHidden = false
+    private var isPresentingModalPanel = false
+
+    private var undoToast: StickyUndoToastController?
+    private lazy var quickCapture = StickyQuickCaptureController.shared(for: options.storageDir)
+    private lazy var libraryWindow = StickyNotesLibraryWindow.shared(for: options.storageDir)
 
     lazy var pinnedManager = PinnedNoteManager.shared(for: options.storageDir)
 
@@ -40,6 +45,8 @@ final class StickyNotesTool: NSObject, KuroTool, KuroToolType {
     }
     var isOverlayOpen: Bool { deckPanel != nil }
     var pinnedCount: Int { pinnedManager.pinnedCount }
+    var isLibraryVisible: Bool { libraryWindow.isVisible }
+    var isQuickCaptureVisible: Bool { quickCapture.isVisible }
 
     init(config: ToolConfig) throws {
         let parsed = try StickyNotesOptions.parse(config)
@@ -89,17 +96,18 @@ final class StickyNotesTool: NSObject, KuroTool, KuroToolType {
 
     private func openDeck(from anchor: ToolAnchor) {
         let store = ensureStore()
-        if store.notes.isEmpty {
+        if store.activeNotes.isEmpty {
             let fresh = store.create(defaultColorIndex: options.defaultColorIndex)
             store.selectedNoteID = fresh.id
-        } else if let selected = store.selectedNoteID, store.note(id: selected) != nil {
+        } else if let selected = store.selectedNoteID,
+                  store.activeNotes.contains(where: { $0.id == selected }) {
             // keep selection
         } else {
-            store.selectedNoteID = store.sortedNotes.first?.id
+            store.selectedNoteID = store.activeNotes.first?.id
         }
 
         let page = StickyNoteDeckPagination.slice(
-            notes: store.notes,
+            notes: store.activeNotes,
             selectedID: store.selectedNoteID,
             maxVisibleTabs: options.maxVisibleTabs
         )
@@ -131,7 +139,13 @@ final class StickyNotesTool: NSObject, KuroTool, KuroToolType {
             onPinToggle: { [weak self] noteID in self?.togglePin(noteID: noteID) },
             onNewNote: { [weak self] in self?.newDeckNote() },
             onDeleteNote: { [weak self] noteID in self?.deleteNote(noteID: noteID) },
-            onClose: { [weak self] in self?.closeDeck(restoreFocus: true) }
+            onClose: { [weak self] in self?.closeDeck(restoreFocus: true) },
+            onArchive: { [weak self] noteID in self?.archiveNote(noteID: noteID) },
+            onOpenLibrary: { [weak self] in self?.openLibrary(mode: .all) },
+            defaultColorIndex: options.defaultColorIndex,
+            onModalPanelVisibilityChanged: { [weak self] visible in
+                self?.setModalPanelVisible(visible)
+            }
         ))
         panel.setFrame(frame, display: true)
         panel.contentView?.layoutSubtreeIfNeeded()
@@ -159,12 +173,59 @@ final class StickyNotesTool: NSObject, KuroTool, KuroToolType {
     private func deleteNote(noteID: String) {
         let store = ensureStore()
         pinnedManager.dismiss(noteID)
-        store.delete(id: noteID)
-        if store.notes.isEmpty {
+        store.softDelete(
+            id: noteID,
+            ensureNonEmptyDeck: true,
+            defaultColorIndex: options.defaultColorIndex
+        )
+        resizeDeckIfNeeded()
+    }
+
+    private func archiveNote(noteID: String) {
+        let store = ensureStore()
+        pinnedManager.dismiss(noteID)
+        store.setArchived(true, id: noteID)
+        if store.activeNotes.isEmpty {
             let fresh = store.create(defaultColorIndex: options.defaultColorIndex)
             store.selectedNoteID = fresh.id
         }
         resizeDeckIfNeeded()
+    }
+
+    // MARK: Quick Capture / Library
+
+    func toggleQuickCapture() {
+        guard !environmentHidden else { return }
+        let store = ensureStore()
+        quickCapture.toggle(
+            store: store,
+            defaultColorIndex: options.defaultColorIndex
+        ) { [weak self] in
+            self?.closeDeck(restoreFocus: false)
+        }
+    }
+
+    func openLibrary(mode: StickyLibraryMode = .all) {
+        let store = ensureStore()
+        closeDeck(restoreFocus: false)
+        libraryWindow.show(
+            mode: mode,
+            store: store,
+            defaultColorIndex: options.defaultColorIndex
+        )
+    }
+
+    private func setModalPanelVisible(_ visible: Bool) {
+        guard isPresentingModalPanel != visible else { return }
+        isPresentingModalPanel = visible
+        if visible {
+            removeMonitors()
+            deckPanel?.level = .normal
+        } else if let panel = deckPanel {
+            panel.level = .popUpMenu
+            installMonitors()
+            panel.makeKeyAndOrderFront(nil)
+        }
     }
 
     private func togglePin(noteID: String) {
@@ -181,7 +242,7 @@ final class StickyNotesTool: NSObject, KuroTool, KuroToolType {
             ))
             return
         }
-        guard let note = store.note(id: noteID) else { return }
+        guard let note = store.note(id: noteID), !note.archived else { return }
 
         let size = CGSize(
             width: note.pinnedWidth ?? 340,
@@ -232,6 +293,8 @@ final class StickyNotesTool: NSObject, KuroTool, KuroToolType {
     /// OBS capture, fullscreen auto-hide, screen sleep or tools disabled.
     func setEnvironmentHidden(_ hidden: Bool) {
         environmentHidden = hidden
+        undoToast?.setEnvironmentHidden(hidden)
+        quickCapture.setEnvironmentHidden(hidden)
         if hidden {
             closeDeck(restoreFocus: false)
             pinnedManager.hideAll()
@@ -246,6 +309,8 @@ final class StickyNotesTool: NSObject, KuroTool, KuroToolType {
 
     func flushAndCloseAll() {
         closeDeck(restoreFocus: false)
+        quickCapture.dismiss()
+        store?.commitPendingDelete()
         pinnedManager.flushStore()
         pinnedManager.unpinAll()
         store?.flushAll()
@@ -293,6 +358,10 @@ final class StickyNotesTool: NSObject, KuroTool, KuroToolType {
         let created = StickyNotesStore.shared(for: options.storageDir)
         created.onToast = { [weak self] message in self?.onToast?(message) }
         created.loadIfNeeded()
+        let toast = StickyUndoToastController.shared(for: options.storageDir)
+        toast.attach(to: created)
+        undoToast = toast
+        pinnedManager.onOpenLibrary = { [weak self] _ in self?.openLibrary(mode: .all) }
         store = created
         return created
     }
@@ -309,7 +378,7 @@ final class StickyNotesTool: NSObject, KuroTool, KuroToolType {
     private func resizeDeckIfNeeded() {
         guard let panel = deckPanel, let store, let model = deckModel else { return }
         let page = StickyNoteDeckPagination.slice(
-            notes: store.notes,
+            notes: store.activeNotes,
             selectedID: store.selectedNoteID,
             maxVisibleTabs: model.maxVisibleTabs
         )
@@ -336,8 +405,12 @@ final class StickyNotesTool: NSObject, KuroTool, KuroToolType {
         removeMonitors()
 
         let esc = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self, event.keyCode == 53 else { return event }
-            if let textView = NSApp.keyWindow?.firstResponder as? NSTextView,
+            // Scope Esc strictly to the deck: the library, Quick Capture and
+            // pinned panels own their own Esc handling.
+            guard let self, event.keyCode == 53,
+                  let eventWindow = event.window,
+                  eventWindow === self.deckPanel else { return event }
+            if let textView = eventWindow.firstResponder as? NSTextView,
                textView.hasMarkedText() {
                 return event
             }
@@ -361,9 +434,14 @@ final class StickyNotesTool: NSObject, KuroTool, KuroToolType {
             if deck.childWindows?.contains(where: { $0 === event.window }) == true {
                 return event
             }
+            if self.isPresentingModalPanel { return event }
+            if self.undoToast?.contains(window: event.window) == true { return event }
             let point = NSEvent.mouseLocation
             if deck.frame.contains(point) { return event }
             if let anchor = self.anchorScreenRect, anchor.contains(point) { return event }
+            if let toastFrame = self.undoToast?.visibleFrame, toastFrame.contains(point) {
+                return event
+            }
             if self.pinnedManager.visibleFrames.contains(where: { $0.contains(point) }) {
                 return event
             }
@@ -379,7 +457,11 @@ final class StickyNotesTool: NSObject, KuroTool, KuroToolType {
                 guard let self,
                       !self.isClosing,
                       self.deckPanel?.isVisible == true else { return }
+                if self.isPresentingModalPanel { return }
                 let point = NSEvent.mouseLocation
+                if let toastFrame = self.undoToast?.visibleFrame, toastFrame.contains(point) {
+                    return
+                }
                 if self.pinnedManager.visibleFrames.contains(where: { $0.contains(point) }) {
                     return
                 }

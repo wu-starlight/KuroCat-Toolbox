@@ -163,6 +163,7 @@ struct StickyNotesDeckView: View {
     var onArchive: (String) -> Void = { _ in }
     var onOpenLibrary: () -> Void = {}
     var defaultColorIndex: Int = 0
+    var onModalPanelVisibilityChanged: (Bool) -> Void = { _ in }
 
     @State private var previewNoteID: String?
     @State private var previewWork: DispatchWorkItem?
@@ -227,7 +228,8 @@ struct StickyNotesDeckView: View {
                             onNewNote: onNewNote,
                             onDeleteNote: { onDeleteNote(active.id) },
                             onOpenLibrary: onOpenLibrary,
-                            onClose: onClose
+                            onClose: onClose,
+                            onModalPanelVisibilityChanged: onModalPanelVisibilityChanged
                         )
                     )
                     .frame(width: StickyNotesDeckLayout.cardWidth,
