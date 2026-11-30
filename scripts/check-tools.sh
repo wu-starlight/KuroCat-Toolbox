@@ -19,6 +19,8 @@ SOURCES=(
   "$ROOT/Sources/Tools/Screenshot/AnnotationEngine.swift" \
   "$ROOT/Sources/Tools/ImageProcessor/ImageCodecBridge.swift" \
   "$ROOT/Sources/Tools/ImageProcessor/ImageJobModel.swift" \
+  "$ROOT/Sources/Tools/ImageProcessor/SplitCompareCanvasView.swift" \
+  "$ROOT/Sources/Tools/ImageProcessor/BatchQueueStripView.swift" \
   "$ROOT/tests/tools/main.swift"
 )
 

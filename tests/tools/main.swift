@@ -4478,6 +4478,153 @@ do {
 
 #endif
 
+// MARK: - Image Processor Task 5: SplitCompareViewport & ImageSizeDeltaFormatter
+
+do {
+    // Fit mode scales a large image down to the view and centres it.
+    var viewport = SplitCompareViewport()
+    let viewSize = CGSize(width: 800, height: 600)
+    let largeImage = CGSize(width: 1600, height: 1200)
+    check(viewport.fitMode, "split viewport starts in fit mode")
+    check(viewport.dividerFraction == 0.5, "split viewport starts centred")
+    check(
+        abs(viewport.effectiveScale(viewSize: viewSize, imageSize: largeImage) - 0.5) < 0.0001,
+        "fit scale shrinks a large image to the view"
+    )
+    check(
+        viewport.imageRect(viewSize: viewSize, imageSize: largeImage)
+            == CGRect(x: 0, y: 0, width: 800, height: 600),
+        "fit rect fills the view"
+    )
+
+    // 1:1 actual size centres the image in the view.
+    viewport.fitMode = false
+    viewport.zoom = 1
+    let smallImage = CGSize(width: 400, height: 300)
+    let actualRect = viewport.imageRect(viewSize: viewSize, imageSize: smallImage)
+    check(
+        actualRect == CGRect(x: 200, y: 150, width: 400, height: 300),
+        "actual size centres a smaller image"
+    )
+
+    // Zoom and divider clamping.
+    viewport.zoom = 20
+    check(viewport.zoom == 8.0, "zoom clamps at 800%")
+    viewport.zoom = 0.01
+    check(viewport.zoom == 0.1, "zoom clamps at 10%")
+    viewport.dividerFraction = 1.5
+    check(viewport.dividerFraction == 1.0, "divider clamps at the right edge")
+    viewport.dividerFraction = -0.5
+    check(viewport.dividerFraction == 0.0, "divider clamps at the left edge")
+
+    // Zooming around the centre keeps the centre fixed.
+    var centred = SplitCompareViewport()
+    centred.fitMode = false
+    centred.zoom = 1
+    centred.setZoom(
+        2,
+        around: CGPoint(x: 400, y: 300),
+        viewSize: viewSize,
+        imageSize: smallImage
+    )
+    check(!centred.fitMode, "manual zoom leaves fit mode")
+    check(centred.zoom == 2, "manual zoom applies the requested scale")
+    check(
+        centred.imageRect(viewSize: viewSize, imageSize: smallImage)
+            == CGRect(x: 0, y: 0, width: 800, height: 600),
+        "zooming around the centre keeps the centre fixed"
+    )
+
+    // Zooming around a corner keeps the image point under the cursor fixed.
+    var corner = SplitCompareViewport()
+    corner.fitMode = false
+    corner.zoom = 1
+    corner.setZoom(
+        2,
+        around: CGPoint(x: 200, y: 150),
+        viewSize: viewSize,
+        imageSize: smallImage
+    )
+    check(
+        corner.imageRect(viewSize: viewSize, imageSize: smallImage)
+            == CGRect(x: 200, y: 150, width: 800, height: 600),
+        "zooming around a corner keeps that corner under the cursor"
+    )
+
+    // setZoom also clamps.
+    corner.setZoom(100, around: .zero, viewSize: viewSize, imageSize: smallImage)
+    check(corner.zoom == 8.0, "setZoom clamps at 800%")
+}
+
+do {
+    let smaller = ImageSizeDeltaFormatter.format(
+        originalBytes: 1_840_000,
+        outputBytes: 246_000,
+        srcSize: (2560, 1440),
+        dstSize: (2560, 1440),
+        srcFormat: "PNG",
+        dstFormat: .jpeg
+    )
+    check(
+        smaller.text == "PNG 2560×1440 · 1.84 MB → JPEG · 246 KB -87%",
+        "smaller output formats the Squoosh comparison line"
+    )
+    check(smaller.isSmaller == true, "smaller output reports isSmaller true")
+
+    let larger = ImageSizeDeltaFormatter.format(
+        originalBytes: 200_000,
+        outputBytes: 230_000,
+        srcSize: (100, 100),
+        dstSize: (100, 100),
+        srcFormat: "JPEG",
+        dstFormat: .png
+    )
+    check(
+        larger.text == "JPEG 100×100 · 200 KB → PNG · 230 KB +15%",
+        "larger output uses a plus sign"
+    )
+    check(larger.isSmaller == false, "larger output reports isSmaller false")
+
+    let equal = ImageSizeDeltaFormatter.format(
+        originalBytes: 50_000,
+        outputBytes: 50_000,
+        srcSize: (64, 64),
+        dstSize: (64, 64),
+        srcFormat: "PNG",
+        dstFormat: .png
+    )
+    check(
+        equal.text == "PNG 64×64 · 50 KB → PNG · 50 KB 0%",
+        "equal output formats 0%"
+    )
+    check(equal.isSmaller == nil, "equal output has no smaller/larger state")
+
+    let resized = ImageSizeDeltaFormatter.format(
+        originalBytes: 1_000_000,
+        outputBytes: 500_000,
+        srcSize: (2560, 1440),
+        dstSize: (1280, 720),
+        srcFormat: "PNG",
+        dstFormat: .jpeg
+    )
+    check(
+        resized.text == "PNG 2560×1440 · 1.00 MB → JPEG 1280×720 · 500 KB -50%",
+        "resized output includes the destination dimensions"
+    )
+    check(resized.isSmaller == true, "resized output still reports isSmaller")
+
+    let unknown = ImageSizeDeltaFormatter.format(
+        originalBytes: 0,
+        outputBytes: 0,
+        srcSize: (10, 10),
+        dstSize: (10, 10),
+        srcFormat: "PNG",
+        dstFormat: .jpeg
+    )
+    check(unknown.isSmaller == nil, "zero original bytes has no delta state")
+    check(!unknown.text.contains("%"), "zero original bytes omits the percentage")
+}
+
 if failures > 0 {
     print("\(failures) failure(s)")
     exit(1)
