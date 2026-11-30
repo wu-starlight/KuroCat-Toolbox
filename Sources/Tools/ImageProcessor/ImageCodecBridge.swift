@@ -153,9 +153,14 @@ enum ImageCodecBridge {
 
     static func inspectMetadata(from input: ImageInputSource) throws -> ImageItemMetadata {
         let info = try headerInfo(for: input)
+        // Orientations 5–8 rotate the stored pixels by 90°, so the displayed
+        // (upright) box swaps the stored metadata dimensions. The queue
+        // thumbnail, the canvas and `decodeUprightRGBA` all present the upright
+        // box, so metadata must match them.
+        let swapped = info.orientation >= 5 && info.orientation <= 8
         return ImageItemMetadata(
-            pixelWidth: info.width,
-            pixelHeight: info.height,
+            pixelWidth: swapped ? info.height : info.width,
+            pixelHeight: swapped ? info.width : info.height,
             fileBytes: info.fileBytes,
             sourceFormatLabel: info.formatLabel,
             isAnimated: info.isAnimated,

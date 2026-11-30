@@ -3824,6 +3824,14 @@ do {
     check(decoded.originalBytes == jpeg.count, "decoded payload records the original byte count")
     check(decoded.sourceFormatLabel == "JPEG", "decoded payload reports the source format")
 
+    let metadata = try ImageCodecBridge.inspectMetadata(
+        from: .memory(jpeg, filename: "oriented.jpg")
+    )
+    check(
+        metadata.pixelWidth == 20 && metadata.pixelHeight == 40,
+        "inspectMetadata reports the upright 20x40 box for orientation 6"
+    )
+
     let topRight = pixel(decoded.rgba, width: 20, x: 19, y: 0)
     check(
         topRight.0 > 200 && topRight.1 < 70 && topRight.2 < 70,
@@ -3920,6 +3928,14 @@ do {
                 decoded.width == (swapped ? 20 : 40)
                     && decoded.height == (swapped ? 40 : 20),
                 "orientation \(orientation) upright dimensions"
+            )
+            let metadata = try ImageCodecBridge.inspectMetadata(
+                from: .memory(data, filename: "orientation-\(orientation).jpg")
+            )
+            check(
+                metadata.pixelWidth == decoded.width
+                    && metadata.pixelHeight == decoded.height,
+                "orientation \(orientation) metadata matches the upright decode"
             )
             for (color, x, y) in expected[orientation]! {
                 let value = pixel(decoded.rgba, width: decoded.width, x: x, y: y)
@@ -4200,12 +4216,17 @@ do {
     check(summary?.succeeded == 3, "batch export succeeds for all three images")
     check(summary?.failed == 0, "batch export reports no failures")
     check(summary?.outputURLs.count == 3, "batch export returns three output URLs")
+    check(
+        summary?.totalOriginalBytes == originals.reduce(0) { $0 + $1.count },
+        "batch summary records the original bytes"
+    )
 
     let expected: [(String, Int, Int)] = [
         ("portrait_compressed.png", 20, 40),
         ("landscape_compressed.png", 40, 20),
         ("tiny_compressed.png", 20, 16)
     ]
+    var outputBytes = 0
     for (name, width, height) in expected {
         let url = outputDirectory.appendingPathComponent(name)
         check(
@@ -4213,6 +4234,7 @@ do {
             "batch output \(name) exists"
         )
         if let data = try? Data(contentsOf: url) {
+            outputBytes += data.count
             let properties = imageProperties(data)
             check(
                 (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue == width,
@@ -4226,10 +4248,83 @@ do {
             check(false, "batch output \(name) is readable")
         }
     }
+    check(
+        summary?.totalOutputBytes == outputBytes,
+        "batch summary records the encoded output bytes"
+    )
+    check(
+        summary?.totalSavedBytes ==
+            (summary?.totalOriginalBytes ?? 0) - (summary?.totalOutputBytes ?? 0),
+        "batch summary derives total savings from both sides"
+    )
     let after = try [portrait, landscape, tiny].map { try Data(contentsOf: $0) }
     check(after == originals, "batch export leaves original files untouched")
 } catch {
     check(false, "batch export test failed: \(error)")
+}
+
+// An EXIF-rotated source must seed the resize box with the displayed (upright)
+// box. Seeding the stored 40x20 box would silently downscale the 20x40 portrait
+// to 10x20 as soon as "Resize" + lock-aspect is enabled.
+do {
+    let sourceDirectory = makeTempDir("image-exif-batch-source")
+    let outputDirectory = makeTempDir("image-exif-batch-output")
+    let stored = makeCGImage(width: 40, height: 20) { x, _ in
+        x < 20 ? (255, 0, 0, 255) : (0, 0, 255, 255)
+    }
+    let jpeg = encodeSingleImage(
+        stored,
+        type: "public.jpeg",
+        properties: [kCGImagePropertyOrientation: 6]
+    )
+    let sourceURL = sourceDirectory.appendingPathComponent("portrait.jpg")
+    try jpeg.write(to: sourceURL)
+
+    let coordinator = ImageJobCoordinator()
+    try coordinator.addSources([.file(sourceURL)])
+    let metadata = coordinator.items[0].metadata
+    check(
+        metadata.pixelWidth == 20 && metadata.pixelHeight == 40,
+        "queue metadata for an EXIF-rotated image uses the upright box"
+    )
+
+    var settings = ImageProcessSettings()
+    settings.format = .jpeg
+    settings.quality = 90
+    settings.resizeMode = .pixels
+    settings.targetWidth = metadata.pixelWidth
+    settings.targetHeight = metadata.pixelHeight
+    settings.lockAspect = true
+    settings.noUpscale = true
+    coordinator.settings = settings
+
+    let semaphore = DispatchSemaphore(value: 0)
+    var summary: BatchExportSummary?
+    coordinator.exportBatch(toDirectory: outputDirectory, completion: {
+        summary = $0
+        semaphore.signal()
+    })
+    check(
+        semaphore.wait(timeout: .now() + 30) == .success,
+        "EXIF batch export completes"
+    )
+    check(summary?.succeeded == 1, "EXIF batch export succeeds")
+    let outputURL = summary?.outputURLs.first
+    if let outputURL, let data = try? Data(contentsOf: outputURL) {
+        let properties = imageProperties(data)
+        check(
+            (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue == 20,
+            "EXIF batch output keeps the displayed width"
+        )
+        check(
+            (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue == 40,
+            "EXIF batch output keeps the displayed height"
+        )
+    } else {
+        check(false, "EXIF batch output is readable")
+    }
+} catch {
+    check(false, "EXIF batch box test failed: \(error)")
 }
 
 // Names reserved earlier in the same batch must not collide under concurrency.

@@ -330,8 +330,12 @@ final class ImageProcessorWindowController: NSWindowController, NSWindowDelegate
         canvas.setLoading(true)
         updateResizeFieldsForActiveItem()
 
+        let id = item.id
+        let coordinator = self.coordinator
         workQueue.async { [weak self] in
-            let payload = try? ImageCodecBridge.decodeUprightRGBA(from: source)
+            // Decode through the coordinator so this payload is also what the
+            // preview re-encodes; a selected image is decoded exactly once.
+            let payload = try? coordinator.decodedPayload(for: id, source: source)
             let image = payload.flatMap(Self.makeCGImage(from:))
             DispatchQueue.main.async {
                 guard let self, generation == self.originalLoadGeneration else { return }
@@ -358,8 +362,25 @@ final class ImageProcessorWindowController: NSWindowController, NSWindowDelegate
     private static func makeCGImage(from payload: DecodedImagePayload) -> CGImage? {
         guard payload.width > 0, payload.height > 0,
               payload.rgba.count == payload.width * payload.height * 4,
-              let space = CGColorSpace(name: CGColorSpace.sRGB),
-              let provider = CGDataProvider(data: payload.rgba as CFData) else {
+              let space = CGColorSpace(name: CGColorSpace.sRGB) else {
+            return nil
+        }
+        // Keep the decoded Data's backing storage alive for the provider's
+        // lifetime instead of letting `CGDataProvider(data:)` copy it, so the
+        // canvas and the coordinator cache share one RGBA buffer.
+        let backing = payload.rgba as NSData
+        let info = Unmanaged.passRetained(backing).toOpaque()
+        guard let provider = CGDataProvider(
+            dataInfo: info,
+            data: backing.bytes.assumingMemoryBound(to: UInt8.self),
+            size: backing.length,
+            releaseData: { info, _, _ in
+                if let info {
+                    Unmanaged<NSData>.fromOpaque(info).release()
+                }
+            }
+        ) else {
+            Unmanaged<NSData>.fromOpaque(info).release()
             return nil
         }
         return CGImage(
@@ -592,9 +613,10 @@ final class ImageProcessorWindowController: NSWindowController, NSWindowDelegate
         isModalPanelActive = false
         guard response == .OK, var url = panel.url else { return }
 
-        // Never overwrite the source file itself.
+        // Never overwrite the source file itself. Compare by resolved path and
+        // file identity so a case-variant or symlink alias cannot slip through.
         if case .file(let sourceURL) = item.source,
-           url.standardizedFileURL.path == sourceURL.standardizedFileURL.path {
+           Self.isSameFile(url, sourceURL) {
             url = ImageCodecBridge.resolveUniqueOutputURL(
                 directory: url.deletingLastPathComponent(),
                 sourceName: sourceURL.lastPathComponent,
@@ -629,6 +651,31 @@ final class ImageProcessorWindowController: NSWindowController, NSWindowDelegate
                 }
             }
         }
+    }
+
+    private static func isSameFile(_ lhs: URL, _ rhs: URL) -> Bool {
+        let canonicalLHS = lhs.resolvingSymlinksInPath().standardizedFileURL
+        let canonicalRHS = rhs.resolvingSymlinksInPath().standardizedFileURL
+        if canonicalLHS.path == canonicalRHS.path { return true }
+        if canonicalLHS.path.compare(
+            canonicalRHS.path,
+            options: .caseInsensitive
+        ) == .orderedSame {
+            return true
+        }
+
+        // Two different paths can still be the same file (hard links, volume
+        // aliases); file identity is authoritative when both sides exist.
+        let keys: Set<URLResourceKey> = [.fileResourceIdentifierKey]
+        let lhsValues = try? canonicalLHS.resourceValues(forKeys: keys)
+        let rhsValues = try? canonicalRHS.resourceValues(forKeys: keys)
+        guard let lhsID = lhsValues?.fileResourceIdentifier,
+              let rhsID = rhsValues?.fileResourceIdentifier,
+              let lhsObject = lhsID as? NSObject,
+              let rhsObject = rhsID as? NSObject else {
+            return false
+        }
+        return lhsObject.isEqual(rhsObject)
     }
 
     private static func defaultDirectory(for item: ImageQueueItem) -> URL {
@@ -733,20 +780,9 @@ final class ImageProcessorWindowController: NSWindowController, NSWindowDelegate
         cancelButton.isHidden = true
         refreshQueueUI()
 
-        if summary.failed == 0, summary.succeeded > 0 {
-            toast(summary.cancelled
-                ? L(
-                    "已取消，成功导出 \(summary.succeeded) 张",
-                    "Cancelled; exported \(summary.succeeded)",
-                    "Отменено; экспортировано \(summary.succeeded)"
-                )
-                : L(
-                    "已导出 \(summary.succeeded) 张图片",
-                    "Exported \(summary.succeeded) images",
-                    "Экспортировано изображений: \(summary.succeeded)"
-                ))
-            return
-        }
+        let savedText = Self.signedByteText(summary.totalSavedBytes)
+        let originalText = Self.byteText(summary.totalOriginalBytes)
+        let outputText = Self.byteText(summary.totalOutputBytes)
 
         let alert = NSAlert()
         alert.alertStyle = summary.failed > 0 ? .warning : .informational
@@ -756,6 +792,16 @@ final class ImageProcessorWindowController: NSWindowController, NSWindowDelegate
                 "成功 \(summary.succeeded) 张，失败 \(summary.failed) 张。",
                 "\(summary.succeeded) succeeded, \(summary.failed) failed.",
                 "Успешно: \(summary.succeeded), ошибок: \(summary.failed)."
+            ),
+            L(
+                "总节省：\(savedText)（原图 \(originalText) → 输出 \(outputText)）",
+                "Total saved: \(savedText) (original \(originalText) → output \(outputText))",
+                "Всего сэкономлено: \(savedText) (исходно \(originalText) → вывод \(outputText))"
+            ),
+            L(
+                "导出到：\(directory.path)",
+                "Exported to: \(directory.path)",
+                "Экспортировано в: \(directory.path)"
             )
         ]
         if summary.cancelled {
@@ -766,7 +812,17 @@ final class ImageProcessorWindowController: NSWindowController, NSWindowDelegate
         }
         alert.informativeText = lines.joined(separator: "\n")
         alert.addButton(withTitle: L("好", "OK", "Хорошо"))
-        alert.runModal()
+        if !summary.outputURLs.isEmpty {
+            alert.addButton(withTitle: L(
+                "在 Finder 中显示",
+                "Show in Finder",
+                "Показать в Finder"
+            ))
+        }
+        let response = alert.runModal()
+        if response == .alertSecondButtonReturn, !summary.outputURLs.isEmpty {
+            NSWorkspace.shared.activateFileViewerSelecting(summary.outputURLs)
+        }
     }
 
     private func refreshQueueUI() {
@@ -815,6 +871,17 @@ final class ImageProcessorWindowController: NSWindowController, NSWindowDelegate
 
     private static func byteText(_ bytes: Int) -> String {
         ByteCountFormatter.string(fromByteCount: Int64(max(0, bytes)), countStyle: .file)
+    }
+
+    /// Signed size delta for the completion summary: positive means the batch
+    /// saved space, negative means it grew.
+    private static func signedByteText(_ bytes: Int) -> String {
+        guard bytes != 0 else { return "0" }
+        let magnitude = ByteCountFormatter.string(
+            fromByteCount: Int64(abs(bytes)),
+            countStyle: .file
+        )
+        return bytes > 0 ? "+\(magnitude)" : "-\(magnitude)"
     }
 
     private static func reductionText(originalBytes: Int, outputBytes: Int) -> String? {

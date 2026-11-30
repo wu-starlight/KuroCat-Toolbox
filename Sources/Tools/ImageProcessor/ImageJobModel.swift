@@ -93,6 +93,13 @@ struct BatchExportSummary: Equatable {
     let cancelled: Bool
     let outputURLs: [URL]
     let failures: [BatchExportFailure]
+    /// Sum of the original file sizes for the images that were written.
+    let totalOriginalBytes: Int
+    /// Sum of the encoded output sizes for the images that were written.
+    let totalOutputBytes: Int
+
+    /// Positive when the batch got smaller, negative when it grew.
+    var totalSavedBytes: Int { totalOriginalBytes - totalOutputBytes }
 }
 
 // MARK: - Coordinator
@@ -116,16 +123,21 @@ final class ImageJobCoordinator {
     private let generationLock = NSLock()
     private var previewGeneration: UInt64 = 0
 
-    private let cacheLock = NSLock()
+    // The active-image cache is guarded by a condition rather than a plain
+    // lock: decoding must happen outside the lock, and a concurrent request
+    // for the same item waits for the in-flight decode instead of repeating it.
+    private let cacheCondition = NSCondition()
     private var cachedDecoded: DecodedImagePayload?
     private var cachedDecodedID: UUID?
+    private var decodingID: UUID?
+    private var cacheEpoch: UInt64 = 0
 
     private let batchLock = NSLock()
     private var cancelRequested = false
 
     var activeDecodedByteCount: Int {
-        cacheLock.lock()
-        defer { cacheLock.unlock() }
+        cacheCondition.lock()
+        defer { cacheCondition.unlock() }
         return cachedDecoded?.rgba.count ?? 0
     }
 
@@ -193,26 +205,60 @@ final class ImageJobCoordinator {
 
     /// Decodes and caches a known source without touching the queue. The caller
     /// passes a source snapshot, so this is safe to call from a background queue.
-    private func decodedPayload(
+    /// Only one decode runs at a time; a second request for the same item waits
+    /// for that decode and then reuses its payload instead of decoding again.
+    func decodedPayload(
         for id: UUID,
         source: ImageInputSource
     ) throws -> DecodedImagePayload {
-        cacheLock.lock()
-        defer { cacheLock.unlock() }
-        if cachedDecodedID == id, let cached = cachedDecoded {
-            return cached
+        cacheCondition.lock()
+        while true {
+            if cachedDecodedID == id, let cached = cachedDecoded {
+                cacheCondition.unlock()
+                return cached
+            }
+            if decodingID == nil {
+                // Reserve the decode slot, then decode outside the lock.
+                decodingID = id
+                let epoch = cacheEpoch
+                cacheCondition.unlock()
+
+                let decoded: DecodedImagePayload
+                do {
+                    decoded = try ImageCodecBridge.decodeUprightRGBA(from: source)
+                } catch {
+                    cacheCondition.lock()
+                    decodingID = nil
+                    cacheCondition.broadcast()
+                    cacheCondition.unlock()
+                    throw error
+                }
+
+                cacheCondition.lock()
+                // Only publish the result if the selection has not changed
+                // while decoding, so a stale item never replaces the active one.
+                if cacheEpoch == epoch {
+                    cachedDecoded = decoded
+                    cachedDecodedID = id
+                }
+                decodingID = nil
+                cacheCondition.broadcast()
+                cacheCondition.unlock()
+                return decoded
+            }
+            // Another decode is in flight (same or different item); wait for
+            // it to finish, then re-check the cache.
+            cacheCondition.wait()
         }
-        let decoded = try ImageCodecBridge.decodeUprightRGBA(from: source)
-        cachedDecoded = decoded
-        cachedDecodedID = id
-        return decoded
     }
 
     private func clearDecodedCache() {
-        cacheLock.lock()
+        cacheCondition.lock()
+        cacheEpoch &+= 1
         cachedDecoded = nil
         cachedDecodedID = nil
-        cacheLock.unlock()
+        cacheCondition.broadcast()
+        cacheCondition.unlock()
     }
 
     // MARK: Debounced preview
@@ -339,7 +385,9 @@ final class ImageJobCoordinator {
                 failed: 0,
                 cancelled: false,
                 outputURLs: [],
-                failures: []
+                failures: [],
+                totalOriginalBytes: 0,
+                totalOutputBytes: 0
             ))
             return
         }
@@ -357,6 +405,8 @@ final class ImageJobCoordinator {
         var succeeded = 0
         var failures: [BatchExportFailure] = []
         var outputURLs: [URL] = []
+        var totalOriginalBytes = 0
+        var totalOutputBytes = 0
 
         for item in snapshot {
             group.enter()
@@ -404,6 +454,8 @@ final class ImageJobCoordinator {
                     namingLock.lock()
                     succeeded += 1
                     outputURLs.append(outputURL)
+                    totalOriginalBytes += decoded.originalBytes
+                    totalOutputBytes += result.data.count
                     namingLock.unlock()
                 } catch {
                     namingLock.lock()
@@ -432,7 +484,9 @@ final class ImageJobCoordinator {
                 failed: failures.count,
                 cancelled: cancelled,
                 outputURLs: outputURLs,
-                failures: failures
+                failures: failures,
+                totalOriginalBytes: totalOriginalBytes,
+                totalOutputBytes: totalOutputBytes
             ))
         }
     }

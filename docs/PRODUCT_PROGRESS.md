@@ -141,12 +141,14 @@
 
 - 新增内置工具类型 `imageProcessor`，原生 AppKit 独立窗口（默认 `880×580`，最小 `720×480`），核心编解码与缩放由共享 Rust 静态库 `shared/image-core`（C ABI `kuro_image.h`）完成；无 WebView / Electron，运行期零联网、不新增系统权限。
 - **`arm64` 专属门控**：Universal 包仅 `arm64` 切片链接 `libkuro_image.a` 并注册/播种工具；`x86_64` 切片不传 `-DKURO_HAS_IMAGE_CORE`、不导入头文件、不链接静态库，不含 `kuro_img_` 符号。Intel Mac 上 `type: "imageProcessor"` 配置被静默跳过；`build.sh` 新增 `KUROCAT_ARCH_ONLY=arm64` 本地快速构建开关，默认仍输出完整 Universal 包。
-- **Squoosh 风格单图精调 + 批量套用**：左侧原图 / 右侧真实编码字节再解码的分屏对比（可拖分割线、适应 / 1:1 / 缩放 / 平移、棋盘格透明底、实时体积增减）；参数变化 150ms 防抖后台重编码并丢弃过期 generation；≥2 张图自动展开缩略图队列，单图调参后一键「全部应用并导出」，后台最多 2 并发、进度条、可取消、完成汇总。
+- **Squoosh 风格单图精调 + 批量套用**：左侧原图 / 右侧真实编码字节再解码的分屏对比（可拖分割线、适应 / 1:1 / 缩放 / 平移、棋盘格透明底、实时体积增减）；参数变化 150ms 防抖后台重编码并丢弃过期 generation；≥2 张图自动展开缩略图队列，单图调参后一键「全部应用并导出」，后台最多 2 并发、进度条、可取消；完成弹窗汇总成功 / 失败数与失败原因、原图 / 输出总体积与带符号的总节省，并提供「在 Finder 中显示」定位全部输出文件。
 - **格式与参数**：输出 JPEG（MozJPEG，质量 1–100）、PNG（OxiPNG 快速 / 标准 / 极限无损，可选 ExoQuant PNG-8 调色板 256/128/64/32/16 色 + 抖动 + OxiPNG 二次压缩）、TIFF / BMP / GIF，以及系统支持的 HEIC / AVIF（macOS `ImageIO`）。尺寸支持像素 / 百分比 / 最大边、锁定纵横比、不放大原图与 Lanczos3 / Catmull-Rom / Bilinear / Nearest。
-- **隐私与元数据**：解码时按 EXIF Orientation 归正为直立 sRGB，所有导出统一剥离 EXIF / GPS 等元数据；输入上限单文件 100 MB、单边 16384 px、总像素 100 MP，文件夹仅扫一级最多 200 张，动图只处理首帧并提示。
-- **导出安全**：绝不静默覆盖原文件；同扩展名默认加 `<outputSuffix>`（默认 `_compressed`，清洗路径分隔符 / `..`、最长 32 字符），改扩展名默认保留原名，冲突自动编号 `_1` / `_2`…；批量导出在锁内预占文件名，`⌘S` 保存面板阻止直接选中原路径。
+- **隐私与元数据**：解码时按 EXIF Orientation 归正为直立 sRGB，所有导出统一剥离 EXIF / GPS 等元数据；输入上限单文件 100 MB、单边 16384 px、总像素 100 MP，文件夹仅扫一级最多 200 张，动图只处理首帧并提示。队列元信息记录的是**按 EXIF 归正后的显示尺寸**（Orientation 5–8 交换宽高），与缩略图、画布及默认缩放框一致，避免竖拍照片勾选「调整尺寸」后被静默缩小。
+- **导出安全**：绝不静默覆盖原文件；同扩展名默认加 `<outputSuffix>`（默认 `_compressed`，清洗路径分隔符 / `..`、最长 32 字符），改扩展名默认保留原名，冲突自动编号 `_1` / `_2`…；批量导出在锁内预占文件名，`⌘S` 保存面板阻止直接选中原路径，并用解析符号链接 + 文件标识（`fileResourceIdentifier`）识别大小写变体或别名，杜绝覆盖源文件。
+- **内存与解码**：当前选中图只解码一次，画布原图与预览编码共用同一份 RGBA（`CGDataProvider` 直接引用缓存，不再复制）；解码在缓存锁外进行，同一张图的并发请求等待首个解码完成后复用结果，切换选中/清空时以 epoch 丢弃过期插入。100 MP 图稳态不再额外保留第二份全尺寸缓冲。
 - **配置与入口**：`image-processor.json` 的 `defaultFormat` / `defaultQuality` / `outputSuffix`；设置「工具」页可覆盖默认格式、质量、后缀并录制全局快捷键（默认不预占）；支持 rail 按钮、拖图到按钮、菜单栏「🧰 工具」、窗口拖放、`⌘V` 与「+ 添加图片」。
 - **构建与 CI**：`build.sh` 编译前自动 `cargo build --release --target aarch64-apple-darwin`，`arm64` 链接 Rust 静态库与 `ImageIO` / `UniformTypeIdentifiers`；`.github/workflows/build.yml` 新增 Rust 工具链、Cargo 缓存、`check-image-core.sh` 与 `check-tools.sh`；原有签名与资源复制流程不变。
+- **二进制体积（实测偏差）**：`arm64` 切片由基线 `6,243,304 B` 增至 `12,223,824 B`，增量 `5,980,520 B`（约 `5.70 MiB`），高于设计预期的 `~1.5–3 MB`；为满足 MozJPEG / OxiPNG / ExoQuant / fast_image_resize 功能与性能要求，按要求保持既定 release profile（`opt-level` / LTO / strip 设置）不变，不做额外裁剪。
 - **开源合规**：登记 `mozjpeg` / `mozjpeg-sys`（BSD-3-Clause / IJG / Zlib）、`oxipng`（MIT）、`exoquant`（MIT）、`fast_image_resize` / `image` / `png`（MIT OR Apache-2.0）及灵感来源 Squoosh（Apache-2.0，未复制代码）；明确不含 GPL / LGPL 或 `libimagequant`。
 - **测试**：`scripts/check-image-core.sh` 覆盖尺寸计算、预乘 Alpha 缩放、MozJPEG、OxiPNG、ExoQuant PNG-8、背景合成与 C ABI panic 安全；`scripts/check-tools.sh` 覆盖配置解析 / 回退、arm64 播种与 x86_64 静默跳过、`ToolPreferences`、队列 / 防抖取消与端到端编解码。
 
