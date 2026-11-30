@@ -112,6 +112,7 @@ SWIFT_SOURCES=(
     "$ROOT/Sources/Tools/Screenshot/CaptureCanvasView.swift"
     "$ROOT/Sources/Tools/Screenshot/CaptureToolbarView.swift"
     "$ROOT/Sources/Tools/Screenshot/PinWindowManager.swift"
+    "$ROOT/Sources/Tools/Screenshot/CaptureOverlayController.swift"
     "$ROOT/Sources/OverlayWindow.swift"
     "$ROOT/Sources/AppDelegate.swift"
     "$ROOT/Sources/main.swift"
