@@ -4360,6 +4360,83 @@ do {
     )
 }
 
+// The preview queue must run on a snapshot taken by the calling (UI) thread:
+// mutating `settings` and the queue after scheduling must not affect the job.
+do {
+    let directory = makeTempDir("image-preview-snapshot")
+    let image = makeCGImage(width: 32, height: 24) { _, _ in (40, 120, 200, 255) }
+    let url = directory.appendingPathComponent("preview.png")
+    try encodeSingleImage(image, type: "public.png").write(to: url)
+
+    let coordinator = ImageJobCoordinator()
+    try coordinator.addSources([.file(url)])
+    let itemID = coordinator.items[0].id
+
+    var scheduledSettings = ImageProcessSettings()
+    scheduledSettings.format = .jpeg
+    scheduledSettings.quality = 70
+    coordinator.settings = scheduledSettings
+
+    let semaphore = DispatchSemaphore(value: 0)
+    let lock = NSLock()
+    var delivered: ProcessedImageResult?
+    coordinator.schedulePreview { result in
+        lock.lock()
+        delivered = result
+        lock.unlock()
+        semaphore.signal()
+    }
+
+    // Mutate both queue-owned values before the 150 ms debounce fires.
+    var mutatedSettings = scheduledSettings
+    mutatedSettings.format = .png
+    mutatedSettings.pngLevel = .fast
+    coordinator.settings = mutatedSettings
+    coordinator.removeItem(id: itemID)
+    check(coordinator.items.isEmpty, "queue mutation after scheduling is applied immediately")
+
+    check(
+        semaphore.wait(timeout: .now() + 30) == .success,
+        "snapshotted preview still completes after the queue changed"
+    )
+    lock.lock()
+    let result = delivered
+    lock.unlock()
+    check(
+        result?.format == .jpeg,
+        "preview uses the settings snapshotted at scheduling time"
+    )
+    check(
+        result?.width == 32 && result?.height == 24,
+        "snapshotted preview still renders the queued source"
+    )
+} catch {
+    check(false, "preview snapshot test failed: \(error)")
+}
+
+// A cleared coordinator cancels the pending debounced preview entirely.
+do {
+    let coordinator = ImageJobCoordinator()
+    let semaphore = DispatchSemaphore(value: 0)
+    let lock = NSLock()
+    var called = false
+    coordinator.schedulePreview { _ in
+        lock.lock()
+        called = true
+        lock.unlock()
+        semaphore.signal()
+    }
+    coordinator.clearAll()
+    check(
+        semaphore.wait(timeout: .now() + 1) == .timedOut,
+        "a cleared coordinator never delivers the pending preview"
+    )
+    lock.lock()
+    let didCall = called
+    lock.unlock()
+    check(didCall == false, "a cleared coordinator does not invoke the preview callback")
+}
+
 // Only the selected item's full RGBA buffer is ever cached.
 do {
     let directory = makeTempDir("image-active-cache")

@@ -185,15 +185,24 @@ final class ImageJobCoordinator {
     // MARK: Active decoded cache
 
     func decodedPayload(for id: UUID) throws -> DecodedImagePayload {
+        guard let item = items.first(where: { $0.id == id }) else {
+            throw ImageProcessorError.invalidImage
+        }
+        return try decodedPayload(for: id, source: item.source)
+    }
+
+    /// Decodes and caches a known source without touching the queue. The caller
+    /// passes a source snapshot, so this is safe to call from a background queue.
+    private func decodedPayload(
+        for id: UUID,
+        source: ImageInputSource
+    ) throws -> DecodedImagePayload {
         cacheLock.lock()
         defer { cacheLock.unlock() }
         if cachedDecodedID == id, let cached = cachedDecoded {
             return cached
         }
-        guard let item = items.first(where: { $0.id == id }) else {
-            throw ImageProcessorError.invalidImage
-        }
-        let decoded = try ImageCodecBridge.decodeUprightRGBA(from: item.source)
+        let decoded = try ImageCodecBridge.decodeUprightRGBA(from: source)
         cachedDecoded = decoded
         cachedDecodedID = id
         return decoded
@@ -231,14 +240,35 @@ final class ImageJobCoordinator {
 
     /// Schedules the selected item's real re-encode preview after the 150 ms
     /// debounce. Returns the generation token for the request.
+    ///
+    /// `items`, `selectedID` and `settings` are owned by the calling (UI)
+    /// thread, so they are snapshotted here before dispatching. The preview
+    /// queue must never read mutable coordinator state directly.
     @discardableResult
     func schedulePreview(_ completion: ((ProcessedImageResult?) -> Void)? = nil) -> UInt64 {
         previewWorkItem?.cancel()
         let generation = nextPreviewGeneration()
+
+        let snapshot: (id: UUID, source: ImageInputSource, settings: ImageProcessSettings)?
+        if let id = selectedID, let item = items.first(where: { $0.id == id }) {
+            snapshot = (id: id, source: item.source, settings: settings)
+        } else {
+            snapshot = nil
+        }
+
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             guard self.shouldApplyPreview(generation: generation) else { return }
-            let result = self.produceActivePreview()
+            let result: ProcessedImageResult?
+            if let snapshot {
+                result = self.producePreview(
+                    id: snapshot.id,
+                    source: snapshot.source,
+                    settings: snapshot.settings
+                )
+            } else {
+                result = nil
+            }
             guard self.shouldApplyPreview(generation: generation) else { return }
             completion?(result)
         }
@@ -250,10 +280,13 @@ final class ImageJobCoordinator {
         return generation
     }
 
-    private func produceActivePreview() -> ProcessedImageResult? {
-        guard let id = selectedID else { return nil }
+    private func producePreview(
+        id: UUID,
+        source: ImageInputSource,
+        settings: ImageProcessSettings
+    ) -> ProcessedImageResult? {
         do {
-            let decoded = try decodedPayload(for: id)
+            let decoded = try decodedPayload(for: id, source: source)
             return try ImageCodecBridge.process(decoded, settings: settings)
         } catch {
             return nil
