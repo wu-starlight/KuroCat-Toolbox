@@ -838,6 +838,197 @@ do {
     check(hk.binding(for: "sticky-notes")?.keyCode == 1, "sticky hotkey does not clobber an existing binding")
 }
 
+// MARK: - Sticky Notes Task 2: options, palette, model, pagination, store
+
+func stickyConfig(_ configJSON: String = "{}") throws -> ToolConfig {
+    try parse(
+        #"{"schemaVersion":1,"id":"sticky-notes","type":"stickyNotes","icon":"noty","config":\#(configJSON)}"#,
+        filename: "sticky-notes.json",
+        base: optionsBase
+    )
+}
+
+do {
+    let options = try StickyNotesOptions.parse(try stickyConfig())
+    check(
+        options.storageDir.standardizedFileURL.path
+            == ToolConfigLoader.notesDirectory().standardizedFileURL.path,
+        "sticky storageDir defaults to KuroCat notes directory"
+    )
+    check(options.defaultColorKey == "lemon", "sticky default color is lemon")
+    check(options.defaultColorIndex == 0, "sticky default color index")
+    check(options.maxVisibleTabs == 5, "sticky maxVisibleTabs defaults to 5")
+} catch {
+    check(false, "sticky options defaults failed: \(error)")
+}
+
+do {
+    let options = try StickyNotesOptions.parse(try stickyConfig(
+        #"{"defaultColor":"Banana","maxVisibleTabs":1}"#
+    ))
+    check(options.defaultColorKey == "lemon", "unknown default color falls back to lemon")
+    check(options.maxVisibleTabs == 3, "maxVisibleTabs clamps up to 3")
+
+    let high = try StickyNotesOptions.parse(try stickyConfig(#"{"maxVisibleTabs":20}"#))
+    check(high.maxVisibleTabs == 8, "maxVisibleTabs clamps down to 8")
+
+    let caseInsensitive = try StickyNotesOptions.parse(try stickyConfig(#"{"defaultColor":"SKY"}"#))
+    check(caseInsensitive.defaultColorKey == "sky", "default color is case-insensitive")
+    check(caseInsensitive.defaultColorIndex == 4, "sky is color index 4")
+} catch {
+    check(false, "sticky options values failed: \(error)")
+}
+
+do {
+    _ = try StickyNotesOptions.parse(try stickyConfig(#"{"storageDir":"relative/notes"}"#))
+    check(false, "relative sticky storageDir should throw")
+} catch let ToolConfigError.invalid(message) {
+    check(message.contains("storageDir"), "relative sticky storageDir reports a reason")
+} catch {
+    check(false, "relative sticky storageDir unexpected error: \(error)")
+}
+
+// Palette values copied from Noty.
+check(StickyNoteColor.all.count == 8, "sticky palette has eight colors")
+check(StickyNoteColor.at(0).key == "lemon", "first sticky color is lemon")
+check(StickyNoteColor.at(0).paperHex == 0xFCE795, "lemon paper hex matches Noty")
+check(StickyNoteColor.at(7).key == "slate", "last sticky color is slate")
+check(StickyNoteColor.at(7).inkHex == 0x1A242E, "slate ink hex matches Noty")
+check(StickyNoteColor.index(forKey: "SLATE") == 7, "color key lookup is case-insensitive")
+check(StickyNoteColor.index(forKey: "banana") == nil, "unknown color key has no index")
+check(StickyNoteColor.at(-1).key == "slate", "negative color index wraps")
+check(StickyNoteColor.at(9).key == "peach", "overflow color index wraps")
+
+// Model helpers.
+check(
+    StickyNote.derivedTitle(from: "# 周会待办\n☐ 同步三端") == "周会待办",
+    "derived title strips heading marker and uses first line"
+)
+check(
+    StickyNote.derivedTitle(from: "☐ 买菜\n其他") == "买菜",
+    "derived title strips task marker"
+)
+check(StickyNote().displayTitle == "未命名便签", "empty note shows localized untitled title")
+var progressNote = StickyNote()
+progressNote.body = "☐ a\n☑ b\n☐ c"
+check(progressNote.taskProgress?.done == 1, "task progress counts completed")
+check(progressNote.taskProgress?.total == 3, "task progress counts total")
+var plainNote = StickyNote()
+plainNote.body = "no tasks"
+check(plainNote.taskProgress == nil, "task progress is nil without tasks")
+check(StickyTasks.toggleMarkdownOrTaskPrefix("☐ buy") == "☑ buy", "toggling an open task checks it")
+check(StickyTasks.toggleMarkdownOrTaskPrefix("- [x] done") == "- [ ] done", "toggling a markdown task unchecks it")
+
+// Deck pagination.
+func stickyNotes(count: Int) -> [StickyNote] {
+    (0..<count).map { index in
+        var note = StickyNote()
+        note.id = "note-\(index)"
+        note.order = Double(index)
+        note.body = "note \(index)"
+        return note
+    }
+}
+
+do {
+    let notes = stickyNotes(count: 5)
+    let page = StickyNoteDeckPagination.slice(
+        notes: notes,
+        selectedID: "note-0",
+        maxVisibleTabs: 5
+    )
+    check(page.overflowCount == 0, "five notes fit without overflow")
+    check(page.shingleTabs.count == 4, "five notes show four shingles")
+    check(page.shingleTabs.contains(where: { $0.id == "note-0" }) == false, "active note is not repeated as a shingle")
+}
+do {
+    let notes = stickyNotes(count: 8)
+    let page = StickyNoteDeckPagination.slice(
+        notes: notes,
+        selectedID: "note-6",
+        maxVisibleTabs: 5
+    )
+    check(page.active?.id == "note-6", "deep active note is kept")
+    check(page.shingleTabs.count == 4, "eight notes show four shingles")
+    check(page.overflowCount == 3, "eight notes overflow by three")
+    check(page.shingleTabs.contains(where: { $0.id == "note-6" }) == false, "deep active note is excluded from shingles")
+}
+
+if #available(macOS 15.0, *) {
+    // Lazy load, persistence, and session-only pinning.
+    do {
+        let dir = makeTempDir("sticky-store")
+        let store = StickyNotesStore(storageDir: dir)
+        check(store.hasLoaded == false, "sticky store does not read disk at init")
+        store.loadIfNeeded()
+        check(store.hasLoaded, "sticky store loads on demand")
+        check(store.notes.isEmpty, "sticky store starts empty")
+
+        let created = store.create(defaultColorIndex: 2)
+        store.updateBody(id: created.id, body: "hello")
+        store.setColor(id: created.id, color: 4)
+        store.selectedNoteID = created.id
+        store.setPinned(
+            true,
+            id: created.id,
+            frame: CGRect(x: 10, y: 20, width: 340, height: 300)
+        )
+        store.flushAll()
+
+        let reloaded = StickyNotesStore(storageDir: dir)
+        reloaded.loadIfNeeded()
+        check(reloaded.notes.count == 1, "sticky store reloads created note")
+        check(reloaded.notes.first?.body == "hello", "sticky body persists")
+        check(reloaded.notes.first?.color == 4, "sticky color persists")
+        check(reloaded.selectedNoteID == created.id, "sticky selection persists")
+        check(reloaded.pinnedIDs.isEmpty, "pinning is session-only and resets on reload")
+        check(reloaded.notes.first?.pinnedX == 10, "pinned x coordinate is remembered")
+        check(reloaded.notes.first?.pinnedWidth == 340, "pinned width is remembered")
+    }
+
+    // Corrupt JSON backs up and starts clean.
+    do {
+        let dir = makeTempDir("sticky-corrupt")
+        try Data("not-json".utf8).write(
+            to: dir.appendingPathComponent("notes.json"),
+            options: .atomic
+        )
+        let store = StickyNotesStore(storageDir: dir)
+        var toast: String?
+        store.onToast = { toast = $0 }
+        store.loadIfNeeded()
+        check(store.notes.isEmpty, "corrupt sticky store starts empty")
+        check(toast != nil, "corrupt sticky store notifies the user")
+        let files = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
+        check(
+            files.contains { $0.hasPrefix("notes.corrupt-") && $0.hasSuffix(".json") },
+            "corrupt notes.json is backed up"
+        )
+    } catch {
+        check(false, "sticky corrupt setup failed: \(error)")
+    }
+
+    // Blank-note cleanup.
+    do {
+        let dir = makeTempDir("sticky-cleanup")
+        let store = StickyNotesStore(storageDir: dir)
+        store.loadIfNeeded()
+        let blank = store.create()
+        let kept = store.create()
+        store.updateBody(id: kept.id, body: "content")
+        store.cleanupUnusedBlankNote(id: blank.id)
+        check(store.notes.contains(where: { $0.id == blank.id }) == false, "blank note is cleaned up")
+        check(store.notes.contains(where: { $0.id == kept.id }), "non-empty note is kept")
+
+        let onlyDir = makeTempDir("sticky-cleanup-only")
+        let onlyStore = StickyNotesStore(storageDir: onlyDir)
+        onlyStore.loadIfNeeded()
+        let onlyBlank = onlyStore.create()
+        onlyStore.cleanupUnusedBlankNote(id: onlyBlank.id)
+        check(onlyStore.notes.count == 1, "the last blank note is preserved")
+    }
+}
+
 if failures > 0 {
     print("\(failures) failure(s)")
     exit(1)
