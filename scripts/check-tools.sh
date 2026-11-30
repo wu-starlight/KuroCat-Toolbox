@@ -9,6 +9,7 @@ swiftc -swift-version 5 -O -module-cache-path "$TMP/cache" \
   "$ROOT/Sources/Tools/ToolModel.swift" "$ROOT/Sources/Tools/FileMenuTool.swift" \
   "$ROOT/Sources/Tools/HotKeyManager.swift" \
   "$ROOT/Sources/Tools/Screenshot/ScreenshotCore.swift" \
-  "$ROOT/Sources/Tools/Screenshot/CaptureSessionModel.swift" "$ROOT/tests/tools/main.swift" \
+  "$ROOT/Sources/Tools/Screenshot/CaptureSessionModel.swift" \
+  "$ROOT/Sources/Tools/Screenshot/AnnotationEngine.swift" "$ROOT/tests/tools/main.swift" \
   -o "$TMP/tools_test"
 "$TMP/tools_test"

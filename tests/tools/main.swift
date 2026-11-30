@@ -843,6 +843,98 @@ check(annotate.phase == .annotating && annotate.handle(at: CGPoint(x: 100, y: 10
 annotate.resetToDetecting()
 check(annotate.phase == .detecting && annotate.selection.isEmpty, "reset returns to detecting")
 
+// MARK: - Task 4: annotation objects, hit-testing, transforms, undo/redo
+
+var box = AnnotationObject(kind: .rectangle(CGRect(x: 10, y: 10, width: 100, height: 50)),
+                           style: AnnotationStyle.defaults(for: .rectangle))
+check(box.bounds == CGRect(x: 10, y: 10, width: 100, height: 50), "rectangle bounds")
+box.translate(dx: 20, dy: 5)
+check(box.bounds == CGRect(x: 30, y: 15, width: 100, height: 50), "translate moves bounds")
+box.setBounds(CGRect(x: 30, y: 15, width: 200, height: 100))
+check(box.bounds == CGRect(x: 30, y: 15, width: 200, height: 100), "setBounds scales rectangle")
+
+// Hollow rectangle hits edge, misses deep interior; filled rectangle hits deep interior.
+check(AnnotationHitTesting.hitTest(objects: [box], point: CGPoint(x: 130, y: 65)) == nil,
+      "hollow rectangle misses interior center")
+check(AnnotationHitTesting.hitTest(objects: [box], point: CGPoint(x: 30, y: 65)) == box.id,
+      "hollow rectangle hits border")
+var filledStyle = AnnotationStyle.defaults(for: .rectangle)
+filledStyle.filled = true
+let filledBox = AnnotationObject(kind: .rectangle(CGRect(x: 30, y: 15, width: 200, height: 100)), style: filledStyle)
+check(AnnotationHitTesting.hitTest(objects: [filledBox], point: CGPoint(x: 130, y: 65)) == filledBox.id,
+      "filled rectangle hits interior center")
+
+var stroke = AnnotationObject(kind: .pen(points: [CGPoint(x: 100, y: 65), CGPoint(x: 160, y: 65)]),
+                              style: AnnotationStyle.defaults(for: .pen))
+check(AnnotationHitTesting.hitTest(objects: [filledBox, stroke], point: CGPoint(x: 130, y: 65)) == stroke.id,
+      "reverse order prefers top overlapping object")
+check(AnnotationHitTesting.hitTest(objects: [stroke, filledBox], point: CGPoint(x: 130, y: 65)) == filledBox.id,
+      "reverse order follows z-order when swapped")
+check(AnnotationHitTesting.hitTest(objects: [filledBox, stroke], point: CGPoint(x: 400, y: 400)) == nil,
+      "no hit outside objects")
+check(abs(AnnotationHitTesting.distance(from: CGPoint(x: 0, y: 0), toSegment: CGPoint(x: 10, y: 0), CGPoint(x: 20, y: 0)) - 10) < 0.001,
+      "point-segment distance")
+
+var doc = AnnotationDocument()
+doc.add(box)
+doc.add(stroke)
+check(doc.objects.count == 2 && doc.canUndo, "add pushes undo")
+doc.undo()
+check(doc.objects.count == 1 && doc.canRedo, "undo removes last object")
+doc.redo()
+check(doc.objects.count == 2, "redo restores object")
+doc.select(id: box.id)
+check(doc.selectedObjectID == box.id, "selection stored")
+
+// Interactive drag pushes only ONE undo step across multiple mouseDragged updates.
+doc.beginInteractiveEdit()
+for _ in 0..<20 { doc.updateInPlace(id: box.id) { $0.translate(dx: 1, dy: 0) } }
+doc.commitInteractiveEdit()
+check(doc.object(id: box.id)!.bounds.minX == 50, "interactive drag applied")
+doc.undo()
+check(doc.object(id: box.id)!.bounds.minX == 30, "single undo reverts entire interactive drag")
+
+// Local erase follows object translate.
+var eraserDoc = AnnotationDocument()
+let pen = AnnotationObject(kind: .pen(points: [CGPoint(x: 0, y: 0), CGPoint(x: 100, y: 0)]),
+                           style: AnnotationStyle.defaults(for: .pen))
+eraserDoc.add(pen)
+let affected = eraserDoc.eraseStroke(EraseStroke(points: [CGPoint(x: 50, y: 0)], width: 10))
+check(affected == [pen.id], "erase stroke hits pen")
+check(eraserDoc.object(id: pen.id)!.eraseStrokes.count == 1, "erase stroke stored")
+eraserDoc.mutate(id: pen.id) { $0.translate(dx: 40, dy: 0) }
+check(eraserDoc.object(id: pen.id)!.eraseStrokes.first!.points.first!.x == 90,
+      "erase gap follows object translation")
+eraserDoc.undo()
+check(eraserDoc.object(id: pen.id)!.bounds.minX == 0, "undo restores object position")
+eraserDoc.undo()
+check(eraserDoc.object(id: pen.id)!.eraseStrokes.isEmpty, "undo restores erased stroke")
+
+// Click-erase removes an object; undo restores it.
+var clickDoc = AnnotationDocument()
+let text = AnnotationObject(kind: .text("Hi", origin: CGPoint(x: 10, y: 10), size: CGSize(width: 40, height: 20)),
+                            style: AnnotationStyle.defaults(for: .text))
+clickDoc.add(text)
+check(clickDoc.eraseClick(at: CGPoint(x: 20, y: 20)) == text.id, "click erase removes hit object")
+check(clickDoc.objects.isEmpty, "object removed")
+clickDoc.undo()
+check(clickDoc.objects.count == 1, "undo restores click-erased object")
+
+// Undo stack is capped at 200 snapshots.
+var capped = AnnotationDocument()
+for i in 0..<250 { capped.add(AnnotationObject(kind: .rectangle(CGRect(x: CGFloat(i), y: 0, width: 1, height: 1)),
+                                              style: AnnotationStyle.defaults(for: .rectangle))) }
+var undos = 0
+while capped.undo() { undos += 1 }
+check(undos == 200, "undo history caps at 200")
+
+// Retina export math.
+check(CaptureExport.pixelSize(for: CGRect(x: 0, y: 0, width: 100, height: 50), scale: 2)
+      == CGSize(width: 200, height: 100), "retina export doubles pixels")
+check(CaptureExport.pixelRect(for: CGRect(x: 10, y: 20, width: 100, height: 50),
+                              screenFrame: CGRect(x: 0, y: 0, width: 1000, height: 800), scale: 2)
+      == CGRect(x: 20, y: 1460, width: 200, height: 100), "export pixel rect flips screen-local Y")
+
 if failures > 0 {
     print("\(failures) failure(s)")
     exit(1)
