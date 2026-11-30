@@ -545,6 +545,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let isAsleep = physics.sleepiness >= 0.95
         let hasActiveSparkles = physics.sparkles.contains { !$0.isSleepZ }
         let hasMotion = hasActiveSparkles || !physics.floatingKeycaps.isEmpty
+            || physics.isSkinSwapping
             || !physics.keyGlow.isEmpty || !physics.tabletTrail.isEmpty
             || physics.kbSparkTimer > 0.005
             || physics.petHeadIntensity > 0.02 || physics.petBodyIntensity > 0.02

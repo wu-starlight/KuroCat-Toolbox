@@ -1592,6 +1592,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private var imageSuffixField: NSTextField?
 
     private var whiteOutlineSwitch: KuroSwitchControl?
+    private var skinSwapSwitch: KuroSwitchControl?
     private var flipSwitch: KuroSwitchControl?
     private var angerSwitch: KuroSwitchControl?
     private var alwaysHuntSwitch: KuroSwitchControl?
@@ -1670,6 +1671,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         imageFormatPopup = nil; imageQualitySlider = nil
         imageQualityLabel = nil; imageSuffixField = nil
         whiteOutlineSwitch = nil; flipSwitch = nil; angerSwitch = nil; dragAnimSwitch = nil
+        skinSwapSwitch = nil
         badgesSwitch = nil; mouseBadgesSwitch = nil; legendsSwitch = nil; marqueeSwitch = nil
         marqueeModePopup = nil
         levelKeyboardSwitch = nil; fullscreenOverlaySwitch = nil; clickThroughSwitch = nil
@@ -1810,7 +1812,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         }
 
         if activeTab == 0 {
-            addCard(rows: 8) { card, rh in
+            addCard(rows: 9) { card, rh in
                 // Row 0: Cat Skin + inline Rename / Delete (only when custom skin active)
                 let hasCustomActive = !s.customSkin.isEmpty && SkinLibrary.shared.skin(id: s.customSkin) != nil
                 card.addSubview(makeLabel(tr("猫咪皮肤", "Cat Skin", "Скин кота"), yPos: 3, width: 80))
@@ -1951,6 +1953,14 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                 card.addSubview(sVal)
                 scaleValLabel = sVal
                 card.addSubview(makeBtn(tr("重置位置", "Reset", "Сбросить"), variant: .secondary, action: #selector(onTapResetPose), frame: NSRect(x: 386, y: r7 + 8, width: 78, height: 24)))
+                addRowDivider(card, yPos: r7 + rh)
+
+                // Row 8: 换肤动画（新猫滑入 → 顶头 → 旧猫滑出）
+                let r8 = 3 + rh * 8
+                card.addSubview(makeLabel(tr("换肤动画（新猫滑入并顶头换位）", "Skin Swap Animation", "Анимация смены скина"), yPos: r8, width: 340))
+                let swapSw = makeSwitch(s.skinSwapAnimation, action: #selector(onToggleSkinSwap), yPos: r8)
+                card.addSubview(swapSw)
+                skinSwapSwitch = swapSw
             }
         } else if activeTab == 1 {
             addCard(rows: 13) { card, rh in
@@ -2997,6 +3007,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
     @objc private func onToggleWhiteOutline() {
         CatSettings.shared.whiteOutline = (whiteOutlineSwitch?.isOn == true)
+        onSettingsChanged?()
+    }
+
+    @objc private func onToggleSkinSwap() {
+        CatSettings.shared.skinSwapAnimation = (skinSwapSwitch?.isOn == true)
         onSettingsChanged?()
     }
 

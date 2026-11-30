@@ -159,6 +159,10 @@ final class CatSettings {
     var marqueeMode: KeyboardMarqueeMode {
         didSet { UserDefaults.standard.set(marqueeMode.rawValue, forKey: "KuroCat.MarqueeMode") }
     }
+    /// 换肤时的动画：新猫从左侧滑入 → 两只猫顶头 → 旧猫从右侧滑出
+    var skinSwapAnimation: Bool {
+        didSet { UserDefaults.standard.set(skinSwapAnimation, forKey: "KuroCat.SkinSwapAnimation") }
+    }
     var levelKeyboard: Bool {
         didSet {
             UserDefaults.standard.set(levelKeyboard, forKey: "KuroCat.LevelKeyboard")
@@ -313,6 +317,7 @@ final class CatSettings {
         tailEasterEgg = d.object(forKey: "KuroCat.TailEasterEgg") as? Bool ?? true
         keyboardMarquee = d.object(forKey: "KuroCat.KeyboardMarquee") as? Bool ?? true
         marqueeMode = KeyboardMarqueeMode(rawValue: d.object(forKey: "KuroCat.MarqueeMode") as? Int ?? 3) ?? .all
+        skinSwapAnimation = d.object(forKey: "KuroCat.SkinSwapAnimation") as? Bool ?? true
         levelKeyboard = d.object(forKey: "KuroCat.LevelKeyboard") as? Bool ?? true
         KeyboardLayout.levelKeyboard = levelKeyboard
         obsCaptureMode = d.object(forKey: "KuroCat.OBSCaptureMode") as? Int ?? 0
@@ -576,6 +581,50 @@ final class CatPhysics {
         guard selected == .all else { return selected }
         let rotation = KeyboardMarqueeMode.rotation
         return rotation[marqueeRotationIndex % rotation.count]
+    }
+
+    // MARK: - 换肤过渡动画
+
+    enum SkinSwapPhase { case incoming, bump, outgoing }
+
+    /// 一次换肤过渡的进行状态；旧皮肤快照保存在结构里，方便同帧画两只猫。
+    struct SkinSwapState {
+        var phase: SkinSwapPhase = .incoming
+        var elapsed: CGFloat = 0
+        var fromSkin: SkinSpec
+    }
+
+    /// 三段时长：新猫滑入 / 顶头 / 旧猫滑出，合计约 2 秒。
+    static let skinSwapIncomingDuration: CGFloat = 0.90
+    static let skinSwapBumpDuration: CGFloat = 0.50
+    static let skinSwapOutgoingDuration: CGFloat = 0.60
+    static let skinSwapTotalDuration = skinSwapIncomingDuration + skinSwapBumpDuration + skinSwapOutgoingDuration
+
+    private(set) var skinSwap: SkinSwapState?
+    var isSkinSwapping: Bool { skinSwap != nil }
+    /// 上一帧使用的皮肤，用来侦测换肤并保留旧外观。
+    private var lastRenderSkin: SkinSpec?
+
+    /// 推进或启动换肤过渡：皮肤 id 变化时记录旧皮肤，动画走完后自动回到 idle。
+    private func updateSkinSwap(_ skin: SkinSpec, dt: CGFloat) {
+        if var swap = skinSwap {
+            swap.elapsed += dt
+            if swap.elapsed >= Self.skinSwapTotalDuration {
+                skinSwap = nil
+            } else {
+                let bumpEnd = Self.skinSwapIncomingDuration + Self.skinSwapBumpDuration
+                swap.phase = swap.elapsed < Self.skinSwapIncomingDuration
+                    ? .incoming
+                    : (swap.elapsed < bumpEnd ? .bump : .outgoing)
+                skinSwap = swap
+            }
+        }
+        defer { lastRenderSkin = skin }
+        guard CatSettings.shared.skinSwapAnimation,
+              let previous = lastRenderSkin, previous.id != skin.id,
+              previous.renderStyle.supportsSkinSwap, skin.renderStyle.supportsSkinSwap
+        else { return }
+        skinSwap = SkinSwapState(phase: .incoming, elapsed: 0, fromSkin: previous)
     }
 
     var bodyShiftX = Spring1D(0)
@@ -1072,6 +1121,7 @@ final class CatPhysics {
         let engine = InputEngine.shared
         let kpm = CGFloat(engine.currentKPM)
         let activeSkin = CatSettings.shared.activeSkin
+        updateSkinSwap(activeSkin, dt: dt)
         let activeKeys = scripted?.activeKeys ?? engine.activeKeys
         let orderedKeys = scripted?.orderedKeys ?? engine.pressedOrder
         let curMouseVel = scripted?.mouseVelocity ?? engine.mouseVelocity
@@ -1825,6 +1875,11 @@ enum SkinBuild: String { case standard, sleek }
 enum SkinHeadSurface: String { case dome, plane }
 enum SkinAnchorPoint: String { case headTop, face, neck, tailTip }
 enum SkinRenderStyle: String { case standard, douni, dazed, beagle }
+
+extension SkinRenderStyle {
+    /// 只有走通用绘制流程的皮肤才能同帧画两只猫（小豆泥 / 比格犬有各自独立场景）。
+    var supportsSkinSwap: Bool { self != .douni && self != .beagle }
+}
 enum SkinTypingStyle: String { case standard, douni }
 
 /// One pen-tool anchor; in/out are absolute handle positions in the same part space.

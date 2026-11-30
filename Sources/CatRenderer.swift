@@ -471,11 +471,20 @@ enum CatRenderer {
             drawKeyboard(in: ctx, physics: physics, kbSkin: kbSkin, eyeTheme: settings.eyeTheme, showLegends: settings.showKeyLegends, flipped: flipped, marquee: settings.showsKeyboardMarquee)
         }
 
-        drawStandardCatAndEffects(in: ctx, physics: physics, skin: skin,
-                                  eyeTheme: settings.eyeTheme, keyboardTheme: settings.keyboardTheme,
-                                  whiteOutline: settings.whiteOutline,
-                                  flipped: flipped,
-                                  overrideSkinIris: settings.overrideSkinIris)
+        if let swap = physics.skinSwap, scruff <= 0.005, !physics.holdsGamepad,
+           swap.fromSkin.renderStyle.supportsSkinSwap, skin.renderStyle.supportsSkinSwap {
+            drawSkinSwap(in: ctx, physics: physics, swap: swap, newSkin: skin,
+                         eyeTheme: settings.eyeTheme, keyboardTheme: settings.keyboardTheme,
+                         whiteOutline: settings.whiteOutline,
+                         flipped: flipped,
+                         overrideSkinIris: settings.overrideSkinIris)
+        } else {
+            drawStandardCatAndEffects(in: ctx, physics: physics, skin: skin,
+                                      eyeTheme: settings.eyeTheme, keyboardTheme: settings.keyboardTheme,
+                                      whiteOutline: settings.whiteOutline,
+                                      flipped: flipped,
+                                      overrideSkinIris: settings.overrideSkinIris)
+        }
 
         if hasCanvasTransform {
             ctx.restoreGState()
@@ -1007,6 +1016,115 @@ enum CatRenderer {
         if !physics.sparkles.isEmpty {
             drawSparkles(in: ctx, physics: physics, eyeTheme: eyeTheme, flipped: flipped)
         }
+    }
+
+    // MARK: - 换肤过渡（新猫从左侧入场 → 顶头 → 旧猫从右侧离场）
+
+    private struct SkinSwapPose {
+        var newX: CGFloat = 0
+        var oldX: CGFloat = 0
+        var newLiftY: CGFloat = 0
+        var oldLiftY: CGFloat = 0
+        var newScale: CGFloat = 1
+        var oldScale: CGFloat = 1
+        var oldAlpha: CGFloat = 1
+    }
+
+    private static func skinSwapPose(_ swap: CatPhysics.SkinSwapState) -> SkinSwapPose {
+        let inD = CatPhysics.skinSwapIncomingDuration
+        let bumpD = CatPhysics.skinSwapBumpDuration
+        let outD = CatPhysics.skinSwapOutgoingDuration
+        let t = swap.elapsed
+        var pose = SkinSwapPose()
+
+        func clamp01(_ v: CGFloat) -> CGFloat { max(0, min(1, v)) }
+        func easeOut(_ v: CGFloat) -> CGFloat { let u = clamp01(v); return 1 - pow(1 - u, 3) }
+        func easeIn(_ v: CGFloat) -> CGFloat { let u = clamp01(v); return u * u * u }
+        func smooth(_ v: CGFloat) -> CGFloat { let u = clamp01(v); return u * u * (3 - 2 * u) }
+
+        // 新猫从画面左侧外滑入，停在旧猫左边；两头在顶头阶段刚好抵住。
+        let startX: CGFloat = -250
+        let meetNew: CGFloat = -66
+        let meetOld: CGFloat = 4
+
+        if t < inD {
+            let u = t / inD
+            pose.newX = startX + (meetNew - startX) * smooth(u)
+            pose.oldX = meetOld * smooth(u)
+            pose.newLiftY = -6 * sin(.pi * u) // 小碎步的上下起伏
+        } else if t < inD + bumpD {
+            let u = (t - inD) / bumpD
+            // 0..0.3 撞上去，之后回弹
+            let hit: CGFloat = u < 0.30 ? easeOut(u / 0.30) : 1 - smooth((u - 0.30) / 0.70)
+            pose.newX = meetNew + 10 * hit
+            pose.oldX = meetOld + 8 * hit
+            pose.newLiftY = 2 * hit
+            pose.oldLiftY = 2 * hit
+            pose.newScale = 1 - 0.03 * hit
+            pose.oldScale = 1 - 0.03 * hit
+        } else {
+            let u = (t - inD - bumpD) / outD
+            pose.newX = meetNew + (0 - meetNew) * easeOut(u)
+            pose.oldX = meetOld + 330 * easeIn(u)
+            pose.oldAlpha = 1 - smooth((u - 0.50) / 0.50)
+            pose.newLiftY = -3 * sin(.pi * u)
+        }
+        return pose
+    }
+
+    private static func drawSkinSwap(in ctx: CGContext, physics: CatPhysics,
+                                     swap: CatPhysics.SkinSwapState, newSkin: SkinSpec,
+                                     eyeTheme: EyeColorTheme, keyboardTheme: KeyboardTheme,
+                                     whiteOutline: Bool, flipped: Bool, overrideSkinIris: Bool) {
+        let pose = skinSwapPose(swap)
+
+        // 气泡/闪光只需要画一次，先暂时清空，避免两只猫各画一遍。
+        let badges = physics.floatingKeycaps
+        let sparkles = physics.sparkles
+        physics.floatingKeycaps = []
+        physics.sparkles = []
+
+        drawSwapCat(in: ctx, physics: physics, skin: swap.fromSkin,
+                    offsetX: pose.oldX, liftY: pose.oldLiftY,
+                    scale: pose.oldScale, alpha: pose.oldAlpha,
+                    eyeTheme: eyeTheme, keyboardTheme: keyboardTheme,
+                    whiteOutline: whiteOutline, flipped: flipped,
+                    overrideSkinIris: overrideSkinIris)
+
+        drawSwapCat(in: ctx, physics: physics, skin: newSkin,
+                    offsetX: pose.newX, liftY: pose.newLiftY,
+                    scale: pose.newScale, alpha: 1,
+                    eyeTheme: eyeTheme, keyboardTheme: keyboardTheme,
+                    whiteOutline: whiteOutline, flipped: flipped,
+                    overrideSkinIris: overrideSkinIris)
+
+        physics.floatingKeycaps = badges
+        physics.sparkles = sparkles
+        if !badges.isEmpty { drawFloatingKeycaps(in: ctx, physics: physics, flipped: flipped) }
+        if !sparkles.isEmpty { drawSparkles(in: ctx, physics: physics, eyeTheme: eyeTheme, flipped: flipped) }
+    }
+
+    private static func drawSwapCat(in ctx: CGContext, physics: CatPhysics, skin: SkinSpec,
+                                    offsetX: CGFloat, liftY: CGFloat,
+                                    scale: CGFloat, alpha: CGFloat,
+                                    eyeTheme: EyeColorTheme, keyboardTheme: KeyboardTheme,
+                                    whiteOutline: Bool, flipped: Bool, overrideSkinIris: Bool) {
+        guard alpha > 0.02 else { return }
+        ctx.saveGState()
+        ctx.translateBy(x: offsetX, y: liftY)
+        if abs(scale - 1) > 0.001 {
+            let anchor = CatPhysics.seatAnchor
+            ctx.translateBy(x: anchor.x, y: anchor.y)
+            ctx.scaleBy(x: scale, y: scale)
+            ctx.translateBy(x: -anchor.x, y: -anchor.y)
+        }
+        if alpha < 0.999 { ctx.setAlpha(alpha) }
+        drawStandardCatAndEffects(in: ctx, physics: physics, skin: skin,
+                                  eyeTheme: eyeTheme, keyboardTheme: keyboardTheme,
+                                  whiteOutline: whiteOutline,
+                                  flipped: flipped,
+                                  overrideSkinIris: overrideSkinIris)
+        ctx.restoreGState()
     }
 
     private static func drawEditOverlay(in ctx: CGContext, isEnglish: Bool, scale: CGFloat, rotationDeg: CGFloat = 0, flipped: Bool = false) {
