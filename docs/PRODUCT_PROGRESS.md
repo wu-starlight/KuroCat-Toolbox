@@ -69,10 +69,29 @@
 | **P2** | ✅ **已纳入 v1.6.2** | **始终保持狩猎姿态**：设置开启后保持捕猎圆眼和低伏姿势，暂停自动睡眠和摇鼠眩晕。 | macOS / Windows / Linux | [#70](https://github.com/chanke17/KuroCat/pull/70) |
 | **P2** | ✅ **已纳入 v1.6.2** | **按键气泡随系统键盘布局**：气泡显示当前布局的基础字符，猫爪和键盘动画仍依据实体键位。 | macOS / Windows / Linux | [#71](https://github.com/chanke17/KuroCat/pull/71) |
 | **P2** | 🟢 已建机制 | **官网桌宠与工坊 `renderer.js` / `spec.js` 保持单源同步**：通过 `scripts/sync-web-renderer.sh` 与 `scripts/sync-web-spec.sh` 由 `check-rig.sh` 自动卡点。 | 官网 / 工坊 | CI 已强制校验 |
+| **P2** | 🟡 macOS 已实现，待移植 | **Tools 工具模块（悬停工具栏 + 文件菜单 + 全局快捷键）**：macOS 新增可扩展工具框架；Windows / Linux 需按同一 JSON 协议补齐 rail、文件菜单和快捷键。 | macOS / Windows / Linux | 首版仅 macOS，见 [docs/tools-module.md](tools-module.md) |
 
 ---
 
 ## 三、历史版本更新与 Bug 修复全量记录
+
+### 未发布（Tools 模块，macOS）
+
+#### 可扩展工具框架
+- 新增 `Sources/Tools/`：配置模型与注册表、原生文件菜单、悬停工具 rail、Carbon 全局快捷键、快捷键录制控件。
+- 工具实例由 `~/Library/Application Support/KuroCat/tools/*.json` 声明，一个文件一个按钮，最多 32 个；目录变化 300ms 内自动重载。
+- 菜单栏新增「🧰 工具」子菜单：启用/停用工具、重新加载、打开配置文件夹、显示配置错误。
+
+#### 快捷文件菜单（适配 SuperMenu，MIT）
+- 悬停小猫 200ms 后在屏幕内侧显示工具按钮；点击弹出根目录文件列表，文件夹懒加载子菜单，`.app` 作为叶子项。
+- 支持 ⌘ 复制路径、⌥ 在终端打开、Finder 别名/符号链接解析、失效项提示、大目录上限与图标异步加载。
+- 首次访问桌面/文稿/下载等目录时遵循 macOS「文件与文件夹」授权；拒绝后显示「无法读取」并可跳转系统设置。
+- 完全穿透模式下 rail 需要按住 ⌥；任一 OBS 模式、全屏隐藏、猫隐藏时 rail 不显示。
+
+#### 全局快捷键
+- 每个工具实例可绑定一个全局快捷键，设置新增第 4 个「快捷键」页；首个文件菜单默认 `⌃⌥M`。
+- 组合键要求至少两个修饰键并拒绝系统保留组合；冲突时保留旧绑定并提示。
+- 快捷键通过 Carbon 注册，不新增辅助功能权限；按下时短暂激活菜单栏应用并在鼠标位置弹出，关闭后还给原 App。
 
 ### `v1.6.2`（2026-11-29）
 

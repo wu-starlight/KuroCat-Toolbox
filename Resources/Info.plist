@@ -51,6 +51,16 @@
 	<true/>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>KuroCat needs access to your Desktop only to list the files you add to a KuroCat tool menu. Files are read locally and never uploaded.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>KuroCat needs access to your Documents folder only to list the files you add to a KuroCat tool menu. Files are read locally and never uploaded.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>KuroCat needs access to your Downloads folder only to list the files you add to a KuroCat tool menu. Files are read locally and never uploaded.</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>KuroCat needs access to removable volumes only to list the files you add to a KuroCat tool menu. Files are read locally and never uploaded.</string>
+	<key>NSNetworkVolumesUsageDescription</key>
+	<string>KuroCat needs access to network volumes only to list the files you add to a KuroCat tool menu. Files are read locally and never uploaded.</string>
 	<key>NSInputMonitoringUsageDescription</key>
 	<string>KuroCat 需要「输入监控」权限以在打字和玩游戏时实时接收全状态键盘与鼠标按键，所有输入仅用于本地驱动桌宠动画，绝不记录或上传任何内容。</string>
 </dict>

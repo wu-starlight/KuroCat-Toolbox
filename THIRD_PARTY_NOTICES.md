@@ -1,0 +1,36 @@
+# Third-Party Notices
+
+KuroCat includes code adapted from the following MIT-licensed project.
+
+## SuperMenu
+
+- Project: https://github.com/wu-starlight/SuperMenu
+- Used in:
+  - `Sources/Tools/FileMenuTool.swift` (menu building, alias resolution, modifier-click handling, terminal launch)
+  - `Sources/Tools/HotKeyManager.swift` (Carbon `RegisterEventHotKey` wrapper, key display table)
+  - `Sources/Tools/ShortcutRecorderView.swift` (shortcut recorder interaction)
+- Adapted, not copied verbatim: strings are localized through KuroCat's `L(zh, en, ru)`, settings are stored in KuroCat's UserDefaults keys, and hotkey handling supports multiple tool instances.
+
+```
+MIT License
+
+Copyright (c) 2026 wu-starlight
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```

@@ -1,2 +1,9 @@
 /* macOS 请求「输入监控」权限时显示。 */
 "NSInputMonitoringUsageDescription" = "KuroCat 需要「输入监控」权限以在打字和玩游戏时实时接收全状态键盘与鼠标按键，所有输入仅用于本地驱动桌宠动画，绝不记录或上传任何内容。";
+
+/* macOS 请求「文件与文件夹」权限时显示（工具模块的文件菜单）。 */
+"NSDesktopFolderUsageDescription" = "KuroCat 需要访问「桌面」，以便在你配置的工具菜单中显示桌面文件。文件仅在本机读取，绝不上传。";
+"NSDocumentsFolderUsageDescription" = "KuroCat 需要访问「文稿」，以便在你配置的工具菜单中显示文稿文件。文件仅在本机读取，绝不上传。";
+"NSDownloadsFolderUsageDescription" = "KuroCat 需要访问「下载」，以便在你配置的工具菜单中显示下载文件。文件仅在本机读取，绝不上传。";
+"NSRemovableVolumesUsageDescription" = "KuroCat 需要访问可移除宗卷，以便在你配置的工具菜单中显示其中的文件。文件仅在本机读取，绝不上传。";
+"NSNetworkVolumesUsageDescription" = "KuroCat 需要访问网络宗卷，以便在你配置的工具菜单中显示其中的文件。文件仅在本机读取，绝不上传。";
