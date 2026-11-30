@@ -852,6 +852,28 @@ final class NoteImageOverlayManager: NSObject {
         return true
     }
 
+    /// Delete the token immediately after the caret, if any. Used by forward delete.
+    @discardableResult
+    func deleteTokenAfterCaret() -> Bool {
+        guard let tv = textView, let storage = tv.textStorage else { return false }
+        let caret = tv.selectedRange().location
+        let tokens = StickyImageTokenParser.tokens(in: storage.string)
+        guard let token = tokens.first(where: { $0.range.location == caret }) else { return false }
+        isHandlingAction = true
+        defer { isHandlingAction = false }
+        var range = token.range
+        let ns = storage.string as NSString
+        if NSMaxRange(range) < ns.length, ns.character(at: NSMaxRange(range)) == 10 {
+            range.length += 1
+        }
+        guard tv.shouldChangeText(in: range, replacementString: "") else { return false }
+        storage.replaceCharacters(in: range, with: "")
+        tv.didChangeText()
+        parkedCaret = nil
+        refresh()
+        return true
+    }
+
     /// Move the selection frame to the previous/next image. Returns false when
     /// no other image exists.
     @discardableResult

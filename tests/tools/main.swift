@@ -1638,6 +1638,60 @@ do {
     )
 }
 
+// MARK: - Sticky Notes v2 Task 3: save status and shortcut resolver
+
+let statusNow: TimeInterval = 1_000_000
+check(
+    StickySaveStatus.text(isSaving: true, modified: statusNow - 5, now: statusNow) == "正在保存…",
+    "saving status shows the saving label"
+)
+check(
+    StickySaveStatus.text(isSaving: false, modified: statusNow - 15, now: statusNow) == "刚刚保存",
+    "recent save shows the just-now label"
+)
+check(
+    StickySaveStatus.text(isSaving: false, modified: statusNow - 180, now: statusNow).contains("3"),
+    "older save shows elapsed minutes"
+)
+
+func resolveShortcut(
+    _ key: String,
+    keyCode: UInt16 = 0,
+    _ flags: NSEvent.ModifierFlags
+) -> StickyNoteShortcutAction? {
+    StickyNoteShortcutAction.resolve(key: key, keyCode: keyCode, modifiers: flags)
+}
+
+let cmd: NSEvent.ModifierFlags = [.command]
+check(resolveShortcut("b", cmd) == .bold, "command-B is bold")
+check(resolveShortcut("i", cmd) == .italic, "command-I is italic")
+check(resolveShortcut("e", cmd) == .code, "command-E is inline code")
+check(resolveShortcut("l", cmd) == .link, "command-L is link")
+check(resolveShortcut("t", cmd) == .toggleTask, "command-T toggles task")
+check(resolveShortcut("f", cmd) == .find, "command-F is find")
+check(resolveShortcut(".", cmd) == .cycleColor, "command-period cycles color")
+check(resolveShortcut("p", cmd) == .togglePin, "command-P toggles pin")
+check(resolveShortcut("n", cmd) == .newNote, "command-N creates a note")
+check(resolveShortcut("w", cmd) == .close, "command-W closes")
+check(resolveShortcut("", keyCode: 51, cmd) == .deleteNote, "command-delete deletes the note")
+check(resolveShortcut("a", [.command, .shift]) == .archiveNote, "shift-command-A archives")
+check(resolveShortcut("a", [.command, .option]) == .openLibrary, "option-command-A opens the library")
+check(resolveShortcut("=", [.control]) == .biggerText, "control-equals enlarges text")
+check(resolveShortcut("+", [.control]) == .biggerText, "control-plus enlarges text")
+check(resolveShortcut("-", [.control]) == .smallerText, "control-minus shrinks text")
+
+check(resolveShortcut("a", cmd) == nil, "plain command-A is never hijacked")
+check(resolveShortcut("c", cmd) == nil, "plain command-C is never hijacked")
+check(resolveShortcut("v", cmd) == nil, "plain command-V is never hijacked")
+check(resolveShortcut("z", cmd) == nil, "plain command-Z is never hijacked")
+check(resolveShortcut("z", [.command, .shift]) == nil, "shift-command-Z is never hijacked")
+
+check(StickyNoteShortcutAction.bold.isEditorOnly, "bold is editor-only")
+check(StickyNoteShortcutAction.deleteNote.isEditorOnly, "delete-note is editor-only")
+check(StickyNoteShortcutAction.togglePin.isEditorOnly == false, "pin is card-level")
+check(StickyNoteShortcutAction.archiveNote.isEditorOnly == false, "archive is card-level")
+check(StickyNoteShortcutAction.openLibrary.isEditorOnly == false, "library is card-level")
+
 if failures > 0 {
     print("\(failures) failure(s)")
     exit(1)

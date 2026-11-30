@@ -1,10 +1,106 @@
 import SwiftUI
 import AppKit
+import Combine
+import UniformTypeIdentifiers
 
 // Portions adapted from Noty (https://github.com/aimen08/noty),
 // Copyright (c) 2026 Aymen Hamza, MIT License. See THIRD_PARTY_NOTICES.md.
 // KuroCat keeps the paper editor, task text view and live Markdown styling and
-// removes Noty's image tokens, drag-to-detach gesture and deck controller.
+// removes Noty's drag-to-detach gesture and deck controller.
+
+// MARK: - Save status
+
+enum StickySaveStatus {
+    static func text(isSaving: Bool, modified: TimeInterval, now: TimeInterval) -> String {
+        if isSaving {
+            return L("正在保存…", "Saving…", "Сохранение…")
+        }
+        let elapsed = max(0, now - modified)
+        if elapsed < 60 {
+            return L("刚刚保存", "Saved · just now", "Сохранено только что")
+        }
+        let minutes = Int(elapsed / 60)
+        if minutes < 60 {
+            return L("\(minutes) 分钟前", "\(minutes) min ago", "\(minutes) мин назад")
+        }
+        let hours = minutes / 60
+        return L("\(hours) 小时前", "\(hours) h ago", "\(hours) ч назад")
+    }
+}
+
+// MARK: - Shortcut resolution
+
+enum StickyNoteShortcutAction: Equatable {
+    case bold, italic, code, link, toggleTask, deleteNote
+    case find, cycleColor, togglePin, newNote, archiveNote, openLibrary, close
+    case biggerText, smallerText
+
+    /// Editor-scoped chords only fire when the text view itself is first
+    /// responder, so `⌘⌫` in a title or search field never deletes a note.
+    var isEditorOnly: Bool {
+        switch self {
+        case .bold, .italic, .code, .link, .toggleTask, .deleteNote:
+            return true
+        default:
+            return false
+        }
+    }
+
+    static func resolve(
+        key: String,
+        keyCode: UInt16,
+        modifiers: NSEvent.ModifierFlags
+    ) -> StickyNoteShortcutAction? {
+        let flags = modifiers.intersection([.command, .shift, .option, .control])
+        let key = key.lowercased()
+
+        if flags == [.control] {
+            if keyCode == 24 || key == "=" || key == "+" { return .biggerText }
+            if keyCode == 27 || key == "-" { return .smallerText }
+            return nil
+        }
+
+        guard flags.contains(.command) else { return nil }
+
+        if flags == [.command] {
+            if keyCode == 51 { return .deleteNote }
+            switch key {
+            case "b": return .bold
+            case "i": return .italic
+            case "e": return .code
+            case "l": return .link
+            case "t": return .toggleTask
+            case "f": return .find
+            case ".": return .cycleColor
+            case "p": return .togglePin
+            case "n": return .newNote
+            case "w": return .close
+            default: return nil
+            }
+        }
+
+        if flags == [.command, .shift] {
+            return key == "a" ? .archiveNote : nil
+        }
+
+        if flags == [.command, .option] {
+            return key == "a" ? .openLibrary : nil
+        }
+
+        return nil
+    }
+}
+
+@available(macOS 15.0, *)
+struct StickyNoteCardActions {
+    var onPinToggle: () -> Void = {}
+    var onArchive: () -> Void = {}
+    var onNewNote: () -> Void = {}
+    var onDeleteNote: () -> Void = {}
+    var onOpenLibrary: () -> Void = {}
+    var onClose: () -> Void = {}
+    var onModalPanelVisibilityChanged: (Bool) -> Void = { _ in }
+}
 
 // MARK: - Pure task input rules
 
@@ -203,6 +299,142 @@ final class HidingLayoutManager: NSLayoutManager {
 @available(macOS 15.0, *)
 final class TaskTextView: NSTextView {
     var onFindRequest: (() -> Void)?
+    var imageStore: StickyImageStore?
+    var imageManager: NoteImageOverlayManager?
+    var onToggleTask: (() -> Void)?
+    var onShortcut: ((StickyNoteShortcutAction) -> Bool)?
+    var onEscape: (() -> Bool)?
+    var onModalPanelVisibilityChanged: ((Bool) -> Void)?
+
+    override init(frame frameRect: NSRect, textContainer container: NSTextContainer?) {
+        super.init(frame: frameRect, textContainer: container)
+        registerForDraggedTypes([.fileURL, .tiff, .png])
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        registerForDraggedTypes([.fileURL, .tiff, .png])
+    }
+
+    override func keyDown(with event: NSEvent) {
+        let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        if flags == [.control],
+           let action = StickyNoteShortcutAction.resolve(
+               key: event.charactersIgnoringModifiers?.lowercased() ?? "",
+               keyCode: event.keyCode,
+               modifiers: event.modifierFlags
+           ),
+           action == .biggerText || action == .smallerText {
+            StickyNotesDisplayPrefs.shared.stepFontSize(by: action == .biggerText ? 1.5 : -1.5)
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    override func cancelOperation(_ sender: Any?) {
+        if onEscape?() == true { return }
+        super.cancelOperation(sender)
+    }
+
+    // MARK: Images
+
+    override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+        if item.action == #selector(NSText.paste(_:))
+            || item.action == #selector(NSTextView.pasteAsPlainText(_:)) {
+            if StickyImagePasteboard.canProvideImage(.general) { return true }
+        }
+        return super.validateUserInterfaceItem(item)
+    }
+
+    override func paste(_ sender: Any?) {
+        if let store = imageStore {
+            let ids = StickyImagePasteboard.imageIDs(from: .general, into: store)
+            if !ids.isEmpty {
+                insertImageIDs(ids)
+                return
+            }
+        }
+        super.paste(sender)
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        if StickyImagePasteboard.canProvideImage(sender.draggingPasteboard) {
+            return .copy
+        }
+        return super.draggingEntered(sender)
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        if let store = imageStore {
+            let ids = StickyImagePasteboard.imageIDs(from: sender.draggingPasteboard, into: store)
+            if !ids.isEmpty {
+                insertImageIDs(ids)
+                return true
+            }
+        }
+        return super.performDragOperation(sender)
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let menu = super.menu(for: event) ?? NSMenu()
+        let item = NSMenuItem(
+            title: L("插入图片…", "Insert Image…", "Вставить изображение…"),
+            action: #selector(insertImageFromPanel(_:)),
+            keyEquivalent: ""
+        )
+        item.target = self
+        menu.insertItem(item, at: 0)
+        if menu.numberOfItems > 1 {
+            menu.insertItem(NSMenuItem.separator(), at: 1)
+        }
+        return menu
+    }
+
+    @objc private func insertImageFromPanel(_ sender: Any?) {
+        guard let store = imageStore else { return }
+        onModalPanelVisibilityChanged?(true)
+        defer { onModalPanelVisibilityChanged?(false) }
+        let panel = NSOpenPanel()
+        panel.title = L("插入图片", "Insert Image", "Вставить изображение")
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.allowedContentTypes = [.image]
+        guard panel.runModal() == .OK else { return }
+        let ids = panel.urls.compactMap { StickyImagePasteboard.saveFile(at: $0, into: store) }
+        insertImageIDs(ids)
+    }
+
+    private func insertImageIDs(_ ids: [String]) {
+        guard !ids.isEmpty else { return }
+        let tokens = ids.map { StickyImageTokenParser.token(id: $0, width: nil) }
+            .joined(separator: "\n")
+        let range = selectedRange()
+        guard shouldChangeText(in: range, replacementString: tokens) else { return }
+        insertText(tokens, replacementRange: range)
+    }
+
+    override func deleteBackward(_ sender: Any?) {
+        if let imageManager, imageManager.deleteTokenBeforeCaret() { return }
+        super.deleteBackward(sender)
+    }
+
+    override func deleteForward(_ sender: Any?) {
+        if let imageManager, imageManager.deleteTokenAfterCaret() { return }
+        super.deleteForward(sender)
+    }
+
+    override func moveLeft(_ sender: Any?) {
+        if imageManager?.selectedImageID != nil,
+           imageManager?.selectAdjacentImage(forward: false) == true { return }
+        super.moveLeft(sender)
+    }
+
+    override func moveRight(_ sender: Any?) {
+        if imageManager?.selectedImageID != nil,
+           imageManager?.selectAdjacentImage(forward: true) == true { return }
+        super.moveRight(sender)
+    }
 
     override func insertNewline(_ sender: Any?) {
         if handleListAutoContinuationOnNewline() { return }
@@ -270,33 +502,38 @@ final class TaskTextView: NSTextView {
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        guard event.modifierFlags.contains(.command),
-              let key = event.charactersIgnoringModifiers?.lowercased() else {
+        guard let action = StickyNoteShortcutAction.resolve(
+            key: event.charactersIgnoringModifiers?.lowercased() ?? "",
+            keyCode: event.keyCode,
+            modifiers: event.modifierFlags
+        ) else {
             return super.performKeyEquivalent(with: event)
         }
-        switch key {
-        case "f":
-            onFindRequest?()
-            return true
-        case "b":
+        // Editor chords must not fire while a title/find/search field owns the
+        // keyboard; `⌘⌫` there is ordinary text editing, not note deletion.
+        if action.isEditorOnly, window?.firstResponder !== self {
+            return super.performKeyEquivalent(with: event)
+        }
+        switch action {
+        case .bold:
             wrapSelection(prefix: "**", suffix: "**", placeholder: L("粗体", "bold", "жирный"))
-            return true
-        case "i":
+        case .italic:
             wrapSelection(prefix: "*", suffix: "*", placeholder: L("斜体", "italic", "курсив"))
-            return true
-        case "e":
+        case .code:
             wrapSelection(prefix: "`", suffix: "`", placeholder: L("代码", "code", "код"))
-            return true
-        case "l":
+        case .link:
             wrapSelection(
                 prefix: "[",
                 suffix: "](https://)",
                 placeholder: L("链接文字", "link text", "текст ссылки")
             )
-            return true
+        case .toggleTask:
+            onToggleTask?()
         default:
+            if onShortcut?(action) == true { return true }
             return super.performKeyEquivalent(with: event)
         }
+        return true
     }
 
     // MARK: Private helpers
@@ -509,10 +746,21 @@ struct StickyNoteTextView: NSViewRepresentable {
     var markdownEnabled: Bool = true
     var textDirection: StickyNoteTextDirection = .automatic
     var styleToken: String = ""
+    var imageStore: StickyImageStore?
+    var fontName: String = ""
+    var isReadOnly: Bool = false
     var onFindRequest: () -> Void = {}
+    var onToggleTask: (() -> Void)?
+    var onShortcut: ((StickyNoteShortcutAction) -> Bool)?
+    var onEscape: (() -> Bool)?
+    var onModalPanelVisibilityChanged: ((Bool) -> Void)?
 
     static func bodyFont(_ size: CGFloat) -> NSFont {
         StickyNotesInk.body(size)
+    }
+
+    static func bodyFont(_ size: CGFloat, fontName: String) -> NSFont {
+        StickyNotesInk.body(size, fontName: fontName)
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -548,8 +796,9 @@ struct StickyNoteTextView: NSViewRepresentable {
         textView.delegate = context.coordinator
         textView.isRichText = false
         textView.allowsUndo = true
+        textView.isEditable = !isReadOnly
         textView.drawsBackground = false
-        textView.font = Self.bodyFont(fontSize)
+        textView.font = Self.bodyFont(fontSize, fontName: fontName)
         textView.textColor = ink
         textView.insertionPointColor = ink
         textView.textContainerInset = NSSize(width: 12, height: 6)
@@ -562,9 +811,18 @@ struct StickyNoteTextView: NSViewRepresentable {
             .cursor: NSCursor.pointingHand
         ]
         textView.onFindRequest = onFindRequest
+        textView.onToggleTask = onToggleTask
+        textView.onShortcut = onShortcut
+        textView.onEscape = onEscape
+        textView.onModalPanelVisibilityChanged = onModalPanelVisibilityChanged
+        textView.imageStore = imageStore
         textView.string = text
         scroll.documentView = textView
         bridge.textView = textView
+
+        let manager = imageStore.map { NoteImageOverlayManager(imageStore: $0) }
+        textView.imageManager = manager
+        context.coordinator.imageManager = manager
 
         let activeLine = EditorStyleEngine.lineRange(
             containing: textView.selectedRange().location,
@@ -577,10 +835,13 @@ struct StickyNoteTextView: NSViewRepresentable {
             ink: ink,
             size: fontSize,
             markdownEnabled: markdownEnabled,
-            textDirection: textDirection
+            textDirection: textDirection,
+            fontName: fontName
         )
         Self.applyTextDirection(textDirection, to: textView)
         context.coordinator.attach(to: textView)
+        manager?.attach(to: textView, scrollView: scroll)
+        manager?.refresh()
         if autofocus {
             DispatchQueue.main.async { textView.window?.makeFirstResponder(textView) }
         }
@@ -592,6 +853,12 @@ struct StickyNoteTextView: NSViewRepresentable {
         context.coordinator.parent = self
         if let taskView = textView as? TaskTextView {
             taskView.onFindRequest = onFindRequest
+            taskView.onToggleTask = onToggleTask
+            taskView.onShortcut = onShortcut
+            taskView.onEscape = onEscape
+            taskView.onModalPanelVisibilityChanged = onModalPanelVisibilityChanged
+            taskView.imageStore = imageStore
+            taskView.isEditable = !isReadOnly
         }
         context.coordinator.synchronize(textView)
         Self.applyTextDirection(textDirection, to: textView)
@@ -617,7 +884,8 @@ struct StickyNoteTextView: NSViewRepresentable {
                             ink: NSColor,
                             size: CGFloat,
                             markdownEnabled: Bool,
-                            textDirection: StickyNoteTextDirection) {
+                            textDirection: StickyNoteTextDirection,
+                            fontName: String = "") {
         EditorStyleEngine.apply(
             to: textView,
             ranges: ranges,
@@ -626,7 +894,7 @@ struct StickyNoteTextView: NSViewRepresentable {
             size: size,
             markdownEnabled: markdownEnabled,
             textDirection: textDirection,
-            bodyFont: bodyFont,
+            bodyFont: { StickyNotesInk.body($0, fontName: fontName) },
             isCompletedTask: { StickyTasks.marker(of: $0) == StickyTasks.done }
         )
     }
@@ -639,6 +907,7 @@ struct StickyNoteTextView: NSViewRepresentable {
         private var isApplyingStyles = false
         private var needsFullPass = false
         private var appliedStyle: String?
+        var imageManager: NoteImageOverlayManager?
 
         init(_ parent: StickyNoteTextView) {
             self.parent = parent
@@ -737,10 +1006,12 @@ struct StickyNoteTextView: NSViewRepresentable {
                 ink: parent.ink,
                 size: parent.fontSize,
                 markdownEnabled: parent.markdownEnabled,
-                textDirection: parent.textDirection
+                textDirection: parent.textDirection,
+                fontName: parent.fontName
             )
             isApplyingStyles = false
             lastLine = line
+            imageManager?.refresh()
             if invalidateCursors { textView.window?.invalidateCursorRects(for: textView) }
         }
 
@@ -749,7 +1020,7 @@ struct StickyNoteTextView: NSViewRepresentable {
                 needsFullPass = true
                 return
             }
-            let font = StickyNoteTextView.bodyFont(parent.fontSize)
+            let font = StickyNoteTextView.bodyFont(parent.fontSize, fontName: parent.fontName)
             let line = activeLine(in: textView)
             isApplyingStyles = true
             textView.textColor = parent.ink
@@ -762,13 +1033,15 @@ struct StickyNoteTextView: NSViewRepresentable {
                 ink: parent.ink,
                 size: parent.fontSize,
                 markdownEnabled: parent.markdownEnabled,
-                textDirection: parent.textDirection
+                textDirection: parent.textDirection,
+                fontName: parent.fontName
             )
             isApplyingStyles = false
             edits.clear()
             lastLine = line
             needsFullPass = false
             rememberConfiguration()
+            imageManager?.refresh()
             textView.window?.invalidateCursorRects(for: textView)
         }
 
@@ -791,7 +1064,7 @@ struct StickyNoteTextView: NSViewRepresentable {
         }
 
         private var configurationToken: String {
-            "\(parent.styleToken)|\(parent.textDirection.rawValue)"
+            "\(parent.styleToken)|\(parent.textDirection.rawValue)|\(parent.fontName)"
         }
 
         private func clamped(_ selection: NSRange, to length: Int) -> NSRange {
@@ -804,6 +1077,37 @@ struct StickyNoteTextView: NSViewRepresentable {
     }
 }
 
+// MARK: - Text direction menu
+
+@available(macOS 15.0, *)
+struct StickyNoteTextDirectionMenu: View {
+    let direction: StickyNoteTextDirection
+    var foreground: Color = .primary
+    let onSelect: (StickyNoteTextDirection) -> Void
+
+    var body: some View {
+        Menu {
+            ForEach(StickyNoteTextDirection.allCases) { option in
+                Button {
+                    onSelect(option)
+                } label: {
+                    Label(option.title, systemImage: option.symbol ?? "textformat")
+                }
+            }
+        } label: {
+            Image(systemName: direction.symbol ?? "textformat")
+                .font(StickyNotesInk.bodyFont(10.5).weight(.semibold))
+                .frame(width: 18, height: 18)
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .foregroundStyle(foreground.opacity(0.55))
+        .fixedSize()
+        .help(L("文本方向", "Text Direction", "Направление текста"))
+    }
+}
+
 // MARK: - Card
 
 @available(macOS 15.0, *)
@@ -812,20 +1116,39 @@ struct StickyNoteCardView: View {
     @ObservedObject var store: StickyNotesStore
     @Binding var isFinding: Bool
     var autofocus: Bool = false
-    var fontSize: CGFloat = 13.5
-    var markdownEnabled: Bool = true
     var showsSpine: Bool = true
     var showsHeader: Bool = true
     var showsShadow: Bool = true
+    var isDraggableHeader: Bool = false
+    var showsCloseButton: Bool = true
+    var isReadOnlyArchive: Bool = false
+    var actions: StickyNoteCardActions?
+
+    // Legacy closures retained so existing call sites keep compiling while the
+    // deck and pinned cards move to `StickyNoteCardActions`.
     var onPinToggle: () -> Void = {}
     var onNewNote: () -> Void = {}
     var onDeleteNote: () -> Void = {}
     var onClose: () -> Void = {}
 
     @StateObject private var bridge = StickyEditorBridge()
+    @ObservedObject private var prefs = StickyNotesDisplayPrefs.shared
     @State private var findQuery = ""
+    @State private var now = Date()
     @FocusState private var titleFocused: Bool
     @FocusState private var findFocused: Bool
+
+    private let statusTimer = Timer.publish(every: 30, on: .main, in: .common).autoconnect()
+
+    private var resolvedActions: StickyNoteCardActions {
+        if let actions { return actions }
+        return StickyNoteCardActions(
+            onPinToggle: onPinToggle,
+            onNewNote: onNewNote,
+            onDeleteNote: onDeleteNote,
+            onClose: onClose
+        )
+    }
 
     private var note: StickyNote? { store.note(id: noteID) }
 
@@ -855,6 +1178,7 @@ struct StickyNoteCardView: View {
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .strokeBorder(note.palette.ink.opacity(0.12), lineWidth: 1)
             )
+            .onReceive(statusTimer) { now = $0 }
             .onDisappear { store.flushAll() }
         }
     }
@@ -908,20 +1232,47 @@ struct StickyNoteCardView: View {
 
     private func sheet(_ note: StickyNote) -> some View {
         VStack(spacing: 0) {
-            if showsHeader { header(note) }
+            if showsHeader {
+                header(note)
+                    .background {
+                        if isDraggableHeader {
+                            Color.clear
+                                .contentShape(Rectangle())
+                                .gesture(WindowDragGesture())
+                        }
+                    }
+            }
             if isFinding { findBar(note) }
             StickyNoteTextView(
                 text: textBinding,
                 ink: note.palette.inkNSColor,
                 bridge: bridge,
                 autofocus: autofocus,
-                fontSize: fontSize,
-                markdownEnabled: markdownEnabled,
+                fontSize: prefs.fontSize,
+                markdownEnabled: prefs.markdownEnabled,
                 textDirection: note.textDirection,
-                styleToken: "\(note.color)|\(fontSize)|\(markdownEnabled)",
+                styleToken: "\(note.color)|\(prefs.fontSize)|\(prefs.fontName)|\(prefs.markdownEnabled)",
+                imageStore: store.imageStore,
+                fontName: prefs.fontName,
+                isReadOnly: isReadOnlyArchive,
                 onFindRequest: {
                     isFinding = true
                     DispatchQueue.main.async { findFocused = true }
+                },
+                onToggleTask: { bridge.toggleTaskLine() },
+                onShortcut: { handle($0, note) },
+                onEscape: {
+                    if isFinding {
+                        isFinding = false
+                        bridge.focusText()
+                        return true
+                    }
+                    if isReadOnlyArchive { return false }
+                    resolvedActions.onClose()
+                    return true
+                },
+                onModalPanelVisibilityChanged: { visible in
+                    resolvedActions.onModalPanelVisibilityChanged(visible)
                 }
             )
             footer(note)
@@ -929,7 +1280,7 @@ struct StickyNoteCardView: View {
     }
 
     private func header(_ note: StickyNote) -> some View {
-        HStack(spacing: 7) {
+        HStack(spacing: 6) {
             ZStack(alignment: .leading) {
                 if note.title.isEmpty {
                     Text(note.displayTitle)
@@ -942,24 +1293,37 @@ struct StickyNoteCardView: View {
                     .foregroundStyle(note.palette.ink.opacity(0.92))
                     .focused($titleFocused)
             }
-            .font(StickyNotesInk.bodyFont(12.5).weight(.semibold))
+            .font(StickyNotesInk.bodyFont(12.5, fontName: prefs.fontName).weight(.semibold))
             .tint(note.palette.ink)
             .onSubmit { bridge.focusText() }
 
             Spacer(minLength: 4)
-            Text(L("已保存", "Saved", "Сохранено"))
-                .font(StickyNotesInk.bodyFont(9.5))
-                .foregroundStyle(note.palette.ink.opacity(0.4))
-                .lineLimit(1)
 
-            iconButton(
-                note.palette.ink,
-                symbol: store.pinnedIDs.contains(noteID) ? "pin.fill" : "pin",
-                help: store.pinnedIDs.contains(noteID)
-                    ? L("取消钉住", "Unpin", "Открепить")
-                    : L("钉在屏幕上", "Pin on Screen", "Закрепить на экране"),
-                action: onPinToggle
-            )
+            Text(StickySaveStatus.text(
+                isSaving: store.isSaving,
+                modified: note.modified,
+                now: now.timeIntervalSince1970
+            ))
+            .font(StickyNotesInk.bodyFont(9.5))
+            .foregroundStyle(note.palette.ink.opacity(0.4))
+            .lineLimit(1)
+            .layoutPriority(-1)
+
+            StickyNoteTextDirectionMenu(
+                direction: note.textDirection,
+                foreground: note.palette.ink
+            ) { store.setTextDirection(id: noteID, direction: $0) }
+
+            if !note.archived {
+                iconButton(
+                    note.palette.ink,
+                    symbol: store.pinnedIDs.contains(noteID) ? "pin.fill" : "pin",
+                    help: store.pinnedIDs.contains(noteID)
+                        ? L("取消钉住", "Unpin", "Открепить")
+                        : L("钉在屏幕上", "Pin on Screen", "Закрепить на экране"),
+                    action: resolvedActions.onPinToggle
+                )
+            }
             iconButton(
                 note.palette.ink,
                 symbol: "checklist",
@@ -1036,7 +1400,7 @@ struct StickyNoteCardView: View {
     }
 
     private func footer(_ note: StickyNote) -> some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 3) {
             ForEach(Array(StickyNoteColor.all.enumerated()), id: \.offset) { index, color in
                 Button { store.setColor(id: noteID, color: index) } label: {
                     Circle()
@@ -1050,19 +1414,52 @@ struct StickyNoteCardView: View {
                                 )
                                 .padding(-2)
                         )
-                        .frame(width: 15, height: 15)
+                        .frame(width: 13, height: 13)
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
                 .help(color.localizedName)
             }
-            Spacer(minLength: 6)
-            footerButton(note, symbol: "plus", help: L("新建便签", "New Note", "Новая заметка"), action: onNewNote)
-            footerButton(note, symbol: "trash", help: L("删除便签", "Delete Note", "Удалить заметку"), action: onDeleteNote)
-            footerButton(note, symbol: "xmark", help: L("关闭", "Close", "Закрыть"), action: onClose)
+            Spacer(minLength: 3)
+            if !note.archived && !isReadOnlyArchive {
+                footerButton(
+                    note,
+                    symbol: "archivebox",
+                    help: L("归档便签", "Archive Note", "Архивировать заметку"),
+                    action: resolvedActions.onArchive
+                )
+            }
+            footerButton(
+                note,
+                symbol: "rectangle.stack",
+                help: L("全部便签与归档", "All Notes & Archive", "Все заметки и архив"),
+                action: resolvedActions.onOpenLibrary
+            )
+            if !isReadOnlyArchive {
+                footerButton(
+                    note,
+                    symbol: "plus",
+                    help: L("新建便签", "New Note", "Новая заметка"),
+                    action: resolvedActions.onNewNote
+                )
+                footerButton(
+                    note,
+                    symbol: "trash",
+                    help: L("删除便签", "Delete Note", "Удалить заметку"),
+                    action: resolvedActions.onDeleteNote
+                )
+            }
+            if showsCloseButton {
+                footerButton(
+                    note,
+                    symbol: "xmark",
+                    help: L("关闭", "Close", "Закрыть"),
+                    action: resolvedActions.onClose
+                )
+            }
         }
-        .padding(.horizontal, 12)
-        .frame(height: 32)
+        .padding(.horizontal, 10)
+        .frame(height: 30)
     }
 
     private func footerButton(
@@ -1075,7 +1472,7 @@ struct StickyNoteCardView: View {
             Image(systemName: symbol)
                 .font(StickyNotesInk.bodyFont(10.5).weight(.semibold))
                 .foregroundStyle(note.palette.ink.opacity(0.65))
-                .frame(width: 22, height: 20)
+                .frame(width: 20, height: 19)
                 .background(
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
                         .fill(note.palette.ink.opacity(0.07))
@@ -1084,5 +1481,42 @@ struct StickyNoteCardView: View {
         }
         .buttonStyle(.plain)
         .help(help)
+    }
+
+    private func handle(_ action: StickyNoteShortcutAction, _ note: StickyNote) -> Bool {
+        let actions = resolvedActions
+        switch action {
+        case .deleteNote:
+            guard !isReadOnlyArchive else { return false }
+            actions.onDeleteNote()
+            return true
+        case .cycleColor:
+            store.setColor(id: noteID, color: (note.color + 1) % StickyNoteColor.all.count)
+            return true
+        case .togglePin:
+            guard !note.archived, !isReadOnlyArchive else { return false }
+            actions.onPinToggle()
+            return true
+        case .newNote:
+            guard !isReadOnlyArchive else { return false }
+            actions.onNewNote()
+            return true
+        case .archiveNote:
+            guard !note.archived, !isReadOnlyArchive else { return false }
+            actions.onArchive()
+            return true
+        case .openLibrary:
+            actions.onOpenLibrary()
+            return true
+        case .close:
+            actions.onClose()
+            return true
+        case .find:
+            isFinding = true
+            DispatchQueue.main.async { findFocused = true }
+            return true
+        default:
+            return false
+        }
     }
 }
