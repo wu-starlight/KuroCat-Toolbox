@@ -996,7 +996,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         HotKeyManager.shared.onTrigger = { [weak self] id in
             self?.activateTool(id: id, anchor: .screen(NSEvent.mouseLocation))
         }
-        toolRail.onOpenSettings = { [weak self] in
+        toolRail.onOpenSettings = { [weak self] _ in
             self?.showSettingsWindow(tab: 3)
         }
         toolRail.onPreferencesChanged = { [weak self] in

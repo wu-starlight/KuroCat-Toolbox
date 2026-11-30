@@ -88,6 +88,58 @@ enum ToolConfigLoader {
         try? data.write(to: tools.appendingPathComponent("quick-access.json"))
     }
 
+    static let screenshotSeededKey = "KuroCat.DefaultScreenshotSeeded"
+
+    /// Seeds `screenshot.json` once on macOS 14+, right next to an existing
+    /// `quick-access.json`. macOS 11–13 never seeds this file. Deleting the
+    /// file afterwards must not resurrect it.
+    static func ensureDefaultScreenshotConfigIfNeeded(
+        toolsDirectory: URL = toolsDirectory(),
+        defaults: UserDefaults = .standard,
+        isSupported: Bool = ScreenshotAvailability.isSupportedHere
+    ) {
+        guard isSupported else { return }
+        guard !defaults.bool(forKey: screenshotSeededKey) else { return }
+        defer { defaults.set(true, forKey: screenshotSeededKey) }
+
+        let fileManager = FileManager.default
+        try? fileManager.createDirectory(at: toolsDirectory, withIntermediateDirectories: true)
+        let existing = (try? fileManager.contentsOfDirectory(
+            at: toolsDirectory,
+            includingPropertiesForKeys: nil
+        )) ?? []
+
+        let alreadyConfigured = existing.contains { url in
+            guard url.pathExtension.lowercased() == "json" else { return false }
+            if url.lastPathComponent == "screenshot.json" { return true }
+            guard let data = try? Data(contentsOf: url),
+                  let root = try? JSONSerialization.jsonObject(with: data),
+                  let object = root as? [String: Any],
+                  let type = object["type"] as? String else { return false }
+            return type == "screenshot"
+        }
+        guard !alreadyConfigured else { return }
+
+        let config: [String: Any] = [
+            "schemaVersion": 1,
+            "id": "screenshot",
+            "type": "screenshot",
+            "title": L("截图", "Screenshot", "Снимок экрана"),
+            "icon": "screenshot",
+            "order": 1,
+            "config": [
+                "saveDirectory": "~/Desktop",
+                "imageFormat": "png",
+                "includeKuroCat": false
+            ]
+        ]
+        guard let data = try? JSONSerialization.data(
+            withJSONObject: config,
+            options: [.prettyPrinted, .sortedKeys]
+        ) else { return }
+        try? data.write(to: toolsDirectory.appendingPathComponent("screenshot.json"))
+    }
+
     static func load(directory: URL) -> (configs: [ToolConfig], issues: [ToolLoadIssue]) {
         var configs: [ToolConfig] = []
         var issues: [ToolLoadIssue] = []
@@ -343,7 +395,7 @@ enum ToolIconKey {
     static let known = [
         "folder", "doc", "star", "clock", "link", "grid",
         "terminal", "image", "music", "code", "download", "home",
-        "supermenu"
+        "supermenu", "screenshot"
     ]
 
     private static let symbols: [String: String] = [
@@ -358,7 +410,8 @@ enum ToolIconKey {
         "music": "music.note",
         "code": "curlybraces",
         "download": "arrow.down.circle",
-        "home": "house"
+        "home": "house",
+        "screenshot": "scissors"
     ]
 
     static func sfSymbol(for key: String) -> String {
@@ -391,6 +444,11 @@ enum ToolAnchor {
     case screen(CGPoint)
 }
 
+struct ToolContextMenuItem {
+    let title: String
+    let action: () -> Void
+}
+
 protocol KuroTool: AnyObject {
     var id: String { get }
     var title: String { get }
@@ -398,6 +456,21 @@ protocol KuroTool: AnyObject {
     var order: Int { get }
     var isEnabled: Bool { get }
     func activate(from anchor: ToolAnchor)
+
+    /// Folder opened by the rail's context menu, if the tool has one.
+    var settingsFolderURL: URL? { get }
+    /// Context-menu title for `settingsFolderURL`.
+    var openFolderMenuTitle: String { get }
+    /// Extra tool-specific context menu entries shown above "Hide".
+    func contextMenuItems() -> [ToolContextMenuItem]
+}
+
+extension KuroTool {
+    var settingsFolderURL: URL? { nil }
+    var openFolderMenuTitle: String {
+        L("打开配置文件夹", "Open Config Folder", "Открыть папку настроек")
+    }
+    func contextMenuItems() -> [ToolContextMenuItem] { [] }
 }
 
 protocol KuroToolType {
@@ -415,6 +488,7 @@ final class ToolRegistry {
 
     private let directory: URL
     private var types: [String: any KuroToolType.Type] = [:]
+    private var ignoredTypes = Set<String>()
 
     init() {
         directory = ToolConfigLoader.toolsDirectory()
@@ -434,6 +508,12 @@ final class ToolRegistry {
         types[type.typeID] = type
     }
 
+    /// Silently skips configs of `typeID` on macOS versions where the tool is
+    /// not supported, without producing a `ToolLoadIssue`.
+    func ignoreUnsupportedType(_ typeID: String) {
+        ignoredTypes.insert(typeID)
+    }
+
     func reload() {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 
@@ -442,6 +522,7 @@ final class ToolRegistry {
         var allIssues = result.issues
 
         for config in result.configs {
+            if ignoredTypes.contains(config.type) { continue }
             guard let type = types[config.type] else {
                 allIssues.append(ToolLoadIssue(
                     filename: config.sourceURL.lastPathComponent,
@@ -502,6 +583,33 @@ final class ToolPreferences {
     private struct Overrides: Codable {
         var showHidden: [String: Bool] = [:]
         var sort: [String: String] = [:]
+        var screenshotSaveDirectory: [String: String] = [:]
+        var screenshotImageFormat: [String: String] = [:]
+        var screenshotIncludeKuroCat: [String: Bool] = [:]
+
+        enum CodingKeys: String, CodingKey {
+            case showHidden, sort
+            case screenshotSaveDirectory, screenshotImageFormat, screenshotIncludeKuroCat
+        }
+
+        init() {}
+
+        // Tolerant decoding: older installs predate the screenshot keys, and a
+        // malformed value must only drop that override, never the whole record.
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            showHidden = (try? container.decode([String: Bool].self, forKey: .showHidden)) ?? [:]
+            sort = (try? container.decode([String: String].self, forKey: .sort)) ?? [:]
+            screenshotSaveDirectory = (try? container.decode(
+                [String: String].self, forKey: .screenshotSaveDirectory
+            )) ?? [:]
+            screenshotImageFormat = (try? container.decode(
+                [String: String].self, forKey: .screenshotImageFormat
+            )) ?? [:]
+            screenshotIncludeKuroCat = (try? container.decode(
+                [String: Bool].self, forKey: .screenshotIncludeKuroCat
+            )) ?? [:]
+        }
     }
 
     init(defaults: UserDefaults = .standard) {
@@ -553,6 +661,50 @@ final class ToolPreferences {
     func setSort(_ value: ToolSortMode, for id: String) {
         var overrides = loadOverrides()
         overrides.sort[id] = value.rawValue
+        save(overrides)
+    }
+
+    func screenshotSaveDirectory(for id: String, fallback: URL) -> URL {
+        guard let stored = loadOverrides().screenshotSaveDirectory[id], !stored.isEmpty else {
+            return fallback
+        }
+        let expanded = (stored as NSString).expandingTildeInPath
+        var isDirectory: ObjCBool = false
+        guard expanded.hasPrefix("/"),
+              FileManager.default.fileExists(atPath: expanded, isDirectory: &isDirectory),
+              isDirectory.boolValue else {
+            return fallback
+        }
+        return URL(fileURLWithPath: expanded)
+    }
+
+    func setScreenshotSaveDirectory(_ url: URL, for id: String) {
+        var overrides = loadOverrides()
+        overrides.screenshotSaveDirectory[id] = url.path
+        save(overrides)
+    }
+
+    func screenshotImageFormat(
+        for id: String,
+        fallback: ScreenshotImageFormat
+    ) -> ScreenshotImageFormat {
+        loadOverrides().screenshotImageFormat[id]
+            .flatMap(ScreenshotImageFormat.init(rawValue:)) ?? fallback
+    }
+
+    func setScreenshotImageFormat(_ format: ScreenshotImageFormat, for id: String) {
+        var overrides = loadOverrides()
+        overrides.screenshotImageFormat[id] = format.rawValue
+        save(overrides)
+    }
+
+    func screenshotIncludeKuroCat(for id: String, fallback: Bool) -> Bool {
+        loadOverrides().screenshotIncludeKuroCat[id] ?? fallback
+    }
+
+    func setScreenshotIncludeKuroCat(_ value: Bool, for id: String) {
+        var overrides = loadOverrides()
+        overrides.screenshotIncludeKuroCat[id] = value
         save(overrides)
     }
 

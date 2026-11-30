@@ -105,6 +105,7 @@ SWIFT_SOURCES=(
     "$ROOT/Sources/Tools/HotKeyManager.swift"
     "$ROOT/Sources/Tools/ToolRailController.swift"
     "$ROOT/Sources/Tools/ShortcutRecorderView.swift"
+    "$ROOT/Sources/Tools/Screenshot/ScreenshotCore.swift"
     "$ROOT/Sources/OverlayWindow.swift"
     "$ROOT/Sources/AppDelegate.swift"
     "$ROOT/Sources/main.swift"

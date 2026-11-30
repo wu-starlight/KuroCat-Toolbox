@@ -30,6 +30,11 @@ enum KeyComboValidator {
         carbonModifiers: UInt32(controlKey | optionKey)
     )
 
+    static let defaultScreenshotCombo = KeyCombo(
+        keyCode: 0,
+        carbonModifiers: UInt32(controlKey | optionKey)
+    )
+
     private static let reserved: [(keyCode: UInt32, modifiers: UInt32)] = [
         (12, UInt32(cmdKey | shiftKey)),       // ⌘⇧Q
         (12, UInt32(controlKey | cmdKey)),     // ⌃⌘Q
@@ -102,6 +107,7 @@ final class HotKeyStore {
     private let defaults: UserDefaults
     private let bindingsKey = "KuroCat.ToolHotkeys"
     private let seededKey = "KuroCat.ToolHotkeysSeeded"
+    private let screenshotSeededKey = "KuroCat.ScreenshotHotkeySeeded"
     private let maximumBindings = 128
 
     init(defaults: UserDefaults = .standard) {
@@ -168,6 +174,27 @@ final class HotKeyStore {
             )
         }
         hasSeededDefault = true
+    }
+
+    var hasSeededScreenshotDefault: Bool {
+        get { defaults.bool(forKey: screenshotSeededKey) }
+        set { defaults.set(newValue, forKey: screenshotSeededKey) }
+    }
+
+    func seedDefaultScreenshotIfNeeded(firstScreenshotID: String?) {
+        guard !hasSeededScreenshotDefault, let id = firstScreenshotID else { return }
+        if binding(for: id) == nil {
+            let combo = KeyComboValidator.defaultScreenshotCombo
+            setBinding(
+                HotKeyBinding(
+                    keyCode: combo.keyCode,
+                    modifiers: combo.carbonModifiers,
+                    savedAt: Date().timeIntervalSince1970
+                ),
+                for: id
+            )
+        }
+        hasSeededScreenshotDefault = true
     }
 }
 

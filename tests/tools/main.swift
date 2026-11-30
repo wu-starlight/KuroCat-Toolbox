@@ -656,6 +656,94 @@ check(prefs.copyPathModifiers == UInt32(cmdKey | shiftKey), "copy path modifier 
 prefs.setTerminalModifiers(UInt32(optionKey | shiftKey))
 check(prefs.terminalModifiers == UInt32(optionKey | shiftKey), "terminal modifier persists")
 
+// MARK: - Screenshot tool (Task 1: gating, config, icon, hotkey, registry)
+
+// Screenshot macOS 14 gating.
+check(ScreenshotAvailability.isSupported(majorVersion: 14), "macOS 14 is supported")
+check(!ScreenshotAvailability.isSupported(majorVersion: 13), "macOS 13 is not supported")
+
+// ScreenshotOptions parsing & fallbacks.
+do {
+    let config = try parse("""
+    {"schemaVersion":1,"id":"screenshot","type":"screenshot","config":{
+      "saveDirectory":"~/Desktop","imageFormat":"jpeg","includeKuroCat":true}}
+    """, filename: "screenshot.json", base: base)
+    let options = try ScreenshotOptions.parse(config)
+    check(options.saveDirectory.path == ("~/Desktop" as NSString).expandingTildeInPath, "saveDirectory expands tilde")
+    check(options.imageFormat == .jpeg, "imageFormat parsed")
+    check(options.includeKuroCat, "includeKuroCat parsed")
+}
+do {
+    let config = try parse("""
+    {"schemaVersion":1,"id":"screenshot","type":"screenshot","config":{
+      "saveDirectory":"relative/path","imageFormat":"webp"}}
+    """, filename: "screenshot.json", base: base)
+    let options = try ScreenshotOptions.parse(config)
+    check(options.saveDirectory == ScreenshotOptions.defaultSaveDirectory, "relative saveDirectory falls back to Desktop")
+    check(options.imageFormat == .png, "invalid imageFormat falls back to png")
+    check(!options.includeKuroCat, "includeKuroCat defaults to false")
+}
+
+// One-time seeding, including next to an existing quick-access.json.
+do {
+    let tools = makeTempDir("screenshot-seed")
+    let defaults = UserDefaults(suiteName: "kurocat-screenshot-seed-\(UUID().uuidString)")!
+    try Data("{}".utf8).write(to: tools.appendingPathComponent("quick-access.json"))
+    ToolConfigLoader.ensureDefaultScreenshotConfigIfNeeded(toolsDirectory: tools, defaults: defaults, isSupported: true)
+    let seeded = tools.appendingPathComponent("screenshot.json")
+    check(FileManager.default.fileExists(atPath: seeded.path), "screenshot config is seeded next to quick-access")
+    let root = (try JSONSerialization.jsonObject(with: Data(contentsOf: seeded))) as? [String: Any]
+    check(root?["type"] as? String == "screenshot", "seeded type is screenshot")
+    check(root?["order"] as? Int == 1, "seeded order is 1")
+    try? FileManager.default.removeItem(at: seeded)
+    ToolConfigLoader.ensureDefaultScreenshotConfigIfNeeded(toolsDirectory: tools, defaults: defaults, isSupported: true)
+    check(!FileManager.default.fileExists(atPath: seeded.path), "deleted screenshot config is not re-seeded")
+
+    let legacy = makeTempDir("screenshot-seed-legacy")
+    let legacyDefaults = UserDefaults(suiteName: "kurocat-screenshot-legacy-\(UUID().uuidString)")!
+    ToolConfigLoader.ensureDefaultScreenshotConfigIfNeeded(toolsDirectory: legacy, defaults: legacyDefaults, isSupported: false)
+    check(!FileManager.default.fileExists(atPath: legacy.appendingPathComponent("screenshot.json").path),
+          "macOS 13 does not seed screenshot config")
+}
+
+check(ToolIconKey.known.contains("screenshot"), "screenshot icon key is known")
+check(ToolIconKey.sfSymbol(for: "screenshot") == "scissors", "screenshot maps to scissors")
+
+// Hotkey default + one-time seed.
+check(KeyComboValidator.defaultScreenshotCombo.display == "⌃⌥A", "screenshot default is ctrl-opt-A")
+do {
+    let defaults = UserDefaults(suiteName: "kurocat-screenshot-hotkey-\(UUID().uuidString)")!
+    let store = HotKeyStore(defaults: defaults)
+    store.seedDefaultScreenshotIfNeeded(firstScreenshotID: "screenshot")
+    check(store.binding(for: "screenshot")?.combo == KeyComboValidator.defaultScreenshotCombo, "screenshot hotkey seeded")
+    store.setBinding(nil, for: "screenshot")
+    store.seedDefaultScreenshotIfNeeded(firstScreenshotID: "screenshot")
+    check(store.binding(for: "screenshot") == nil, "cleared screenshot hotkey is not re-seeded")
+}
+
+// Screenshot preference overrides (isolated suite so UserDefaults.standard is never mutated).
+do {
+    let suite = UserDefaults(suiteName: "kurocat-screenshot-prefs-\(UUID().uuidString)")!
+    let prefs = ToolPreferences(defaults: suite)
+    prefs.setScreenshotImageFormat(.jpeg, for: "screenshot-test")
+    prefs.setScreenshotIncludeKuroCat(true, for: "screenshot-test")
+    check(prefs.screenshotImageFormat(for: "screenshot-test", fallback: .png) == .jpeg, "screenshot format override")
+    check(prefs.screenshotIncludeKuroCat(for: "screenshot-test", fallback: false), "includeKuroCat override")
+}
+
+// Unsupported type is silently ignored on macOS < 14 without producing a ToolLoadIssue.
+do {
+    let dir = makeTempDir("screenshot-ignore")
+    try Data("""
+    {"schemaVersion":1,"id":"screenshot","type":"screenshot","title":"截图","icon":"screenshot"}
+    """.utf8).write(to: dir.appendingPathComponent("screenshot.json"))
+    let registry = ToolRegistry(directory: dir)
+    registry.ignoreUnsupportedType("screenshot")
+    registry.reload()
+    check(registry.tools.isEmpty, "ignored screenshot type does not register")
+    check(registry.issues.isEmpty, "ignored screenshot type emits no ToolLoadIssue")
+}
+
 if failures > 0 {
     print("\(failures) failure(s)")
     exit(1)

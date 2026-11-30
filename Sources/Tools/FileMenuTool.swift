@@ -161,7 +161,7 @@ final class FileMenuTool: NSObject, KuroTool, KuroToolType, NSMenuDelegate {
         super.init()
     }
 
-    var settingsFolderURL: URL { options.root }
+    var settingsFolderURL: URL? { options.root }
 
     static func make(config: ToolConfig) throws -> any KuroTool {
         try FileMenuTool(config: config)
