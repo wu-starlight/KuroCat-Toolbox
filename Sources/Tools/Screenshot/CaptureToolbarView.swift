@@ -364,6 +364,8 @@ final class CaptureToolbarView: NSView {
         } else {
             secondaryBar.isHidden = true
         }
+        window?.invalidateCursorRects(for: self)
+        window?.invalidateCursorRects(for: secondaryBar)
     }
 
     func update(

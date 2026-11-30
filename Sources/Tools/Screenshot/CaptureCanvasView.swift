@@ -176,7 +176,8 @@ final class CaptureCanvasView: NSView {
     }
 
     private func drawSelectionHandles(for selection: CGRect, in context: CGContext) {
-        let handles = CaptureSessionModel.handles(for: selection, size: 8)
+        // Match `CaptureSessionModel.handle(at:)`, which hit-tests with size 10.
+        let handles = CaptureSessionModel.handles(for: selection, size: 10)
         for (_, rect) in handles {
             let local = localRect(rect)
             context.setFillColor(NSColor.white.cgColor)
@@ -296,7 +297,7 @@ final class CaptureCanvasView: NSView {
         context.setFillColor(NSColor.white.cgColor)
         context.setStrokeColor(NSColor.systemBlue.cgColor)
         for point in points {
-            let rect = CGRect(x: point.x - 4, y: point.y - 4, width: 8, height: 8)
+            let rect = CGRect(x: point.x - 5, y: point.y - 5, width: 10, height: 10)
             context.fill(rect)
             context.stroke(rect)
         }
@@ -472,12 +473,12 @@ final class CaptureCanvasView: NSView {
         addTrackingArea(area)
     }
 
-    override func resetCursorRects() {
-        addCursorRect(bounds, cursor: .crosshair)
-    }
-
-    override func cursorUpdate(with event: NSEvent) {
-        preferredCursor(atGlobal: globalPoint(event)).set()
+    /// The toolbar and the inline text editor own the cursor while the pointer
+    /// is over them; the canvas must not overwrite their arrow/hand/I-beam with
+    /// its own crosshair/resize cursor.
+    private func isPointerOverSubview(_ event: NSEvent) -> Bool {
+        let local = convert(event.locationInWindow, from: nil)
+        return subviews.contains { !$0.isHidden && $0.frame.contains(local) }
     }
 
     /// Picks the resize/move cursor for whatever control is under `point`.
@@ -555,23 +556,23 @@ final class CaptureCanvasView: NSView {
         switch object.kind {
         case .rectangle, .ellipse:
             let bounds = object.bounds
-            if let index = controlPoints(for: bounds).firstIndex(where: { distance($0, local) <= 8 }) {
+            if let index = controlPoints(for: bounds).firstIndex(where: { distance($0, local) <= 7 }) {
                 return Self.cursor(forControlIndex: index)
             }
             if bounds.insetBy(dx: -4, dy: -4).contains(local) { return .openHand }
         case .mosaic(_, let rect, _, _, _):
             if let rect {
                 let bounds = rect.standardized
-                if let index = controlPoints(for: bounds).firstIndex(where: { distance($0, local) <= 8 }) {
+                if let index = controlPoints(for: bounds).firstIndex(where: { distance($0, local) <= 7 }) {
                     return Self.cursor(forControlIndex: index)
                 }
             }
             if object.bounds.insetBy(dx: -4, dy: -4).contains(local) { return .openHand }
         case .arrow(let start, let end):
-            if distance(start, local) <= 8 || distance(end, local) <= 8 { return .openHand }
+            if distance(start, local) <= 7 || distance(end, local) <= 7 { return .openHand }
             if object.bounds.insetBy(dx: -4, dy: -4).contains(local) { return .openHand }
         case .polyline(let points):
-            if points.contains(where: { distance($0, local) <= 8 }) { return .openHand }
+            if points.contains(where: { distance($0, local) <= 7 }) { return .openHand }
             if object.bounds.insetBy(dx: -4, dy: -4).contains(local) { return .openHand }
         case .pen, .highlighter, .text:
             if object.bounds.insetBy(dx: -8, dy: -8).contains(local) { return .openHand }
@@ -584,6 +585,7 @@ final class CaptureCanvasView: NSView {
     }
 
     override func mouseMoved(with event: NSEvent) {
+        guard !isPointerOverSubview(event) else { return }
         let point = globalPoint(event)
         lastCursor = point
         preferredCursor(atGlobal: point).set()
@@ -1152,16 +1154,16 @@ final class CaptureCanvasView: NSView {
     private func handleIndexHit(object: AnnotationObject, point: CGPoint) -> Int? {
         switch object.kind {
         case .rectangle, .ellipse:
-            return controlPoints(for: object.bounds).firstIndex { distance($0, point) <= 8 }
+            return controlPoints(for: object.bounds).firstIndex { distance($0, point) <= 7 }
         case .mosaic(_, let rect, _, _, _):
             guard let rect else { return nil }
-            return controlPoints(for: rect.standardized).firstIndex { distance($0, point) <= 8 }
+            return controlPoints(for: rect.standardized).firstIndex { distance($0, point) <= 7 }
         case .arrow(let start, let end):
-            if distance(start, point) <= 8 { return 0 }
-            if distance(end, point) <= 8 { return 1 }
+            if distance(start, point) <= 7 { return 0 }
+            if distance(end, point) <= 7 { return 1 }
             return nil
         case .polyline(let points):
-            return points.firstIndex { distance($0, point) <= 8 }
+            return points.firstIndex { distance($0, point) <= 7 }
         case .pen, .highlighter, .text:
             return nil
         }

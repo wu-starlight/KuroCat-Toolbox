@@ -143,6 +143,7 @@ final class CaptureOverlayController: NSObject {
             panel.makeFirstResponder(canvas)
         }
         NSApp.activate(ignoringOtherApps: true)
+        NSCursor.crosshair.set()
 
         screenObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
