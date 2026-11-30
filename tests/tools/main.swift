@@ -2201,6 +2201,214 @@ if #available(macOS 14.0, *) {
     }
 }
 
+// MARK: - Clipboard final review fixes
+
+if #available(macOS 14.0, *) {
+    // C1: a store that was never loaded must not overwrite history or GC blobs.
+    do {
+        let dir = makeTempDir("clipboard-unloaded-flush")
+        let blobsDir = dir.appendingPathComponent("blobs")
+        try FileManager.default.createDirectory(at: blobsDir, withIntermediateDirectories: true)
+        let blob = Data([1, 2, 3, 4])
+        try blob.write(to: blobsDir.appendingPathComponent("abc.png"))
+        let history = """
+        {"version":1,"pinOrder":[],"items":[{"id":"old","title":"old","firstCopiedAt":1,"lastCopiedAt":2,"numberOfCopies":1,"contents":[{"type":"public.png","blob":"abc.png","byteCount":4}]}]}
+        """
+        let historyURL = dir.appendingPathComponent("history.json")
+        try Data(history.utf8).write(to: historyURL)
+        let before = try Data(contentsOf: historyURL)
+
+        let store = ClipboardStore.shared(for: dir)
+        store.flush()
+
+        check(try Data(contentsOf: historyURL) == before, "flush without load preserves history.json")
+        check(
+            FileManager.default.fileExists(atPath: blobsDir.appendingPathComponent("abc.png").path),
+            "flush without load preserves blobs"
+        )
+    } catch {
+        check(false, "unloaded flush setup failed: \(error)")
+    }
+
+    // I1: unhandled chords must fall through to the text field.
+    check(
+        ClipboardKeyInterception.consume(chord: .unknown, handled: true) == false,
+        "unknown chord is never swallowed"
+    )
+    check(
+        ClipboardKeyInterception.consume(chord: .quickSelect("v"), handled: false) == false,
+        "unhandled quick-select falls through to the text field"
+    )
+    check(
+        ClipboardKeyInterception.consume(chord: .quickSelect("b"), handled: true),
+        "handled quick-select is swallowed"
+    )
+
+    // I2: resuming after a reload must restart monitoring.
+    do {
+        let dir = makeTempDir("clipboard-resume-sync")
+        let config = try parse(
+            #"{"schemaVersion":1,"id":"clipboard","type":"clipboard","icon":"maccy","config":{"storageDir":"\#(dir.path)"}}"#,
+            filename: "clipboard-resume.json",
+            base: optionsBase
+        )
+        let tool = try ClipboardTool.make(config: config) as! ClipboardTool
+        let coordinator = ClipboardRuntimeCoordinator.shared
+        let monitor = ClipboardMonitor.shared(for: dir)
+        defer { coordinator.stopAllAndFlush() }
+
+        coordinator.sync(tools: [tool], toolsEnabled: true)
+        check(monitor.isRunning, "sync starts the monitor")
+
+        coordinator.setPaused(true, storageDir: dir)
+        check(monitor.isRunning == false, "pause stops the monitor")
+
+        coordinator.sync(tools: [tool], toolsEnabled: true)
+        check(monitor.isRunning == false, "a reload while paused keeps it stopped")
+
+        coordinator.setPaused(false, storageDir: dir)
+        check(monitor.isRunning, "resume restarts the monitor after a reload")
+        check(coordinator.isPaused(storageDir: dir) == false, "resume clears the paused state")
+    } catch {
+        check(false, "resume sync setup failed: \(error)")
+    }
+
+    // I3: the slideout expands the panel instead of shrinking the list.
+    do {
+        let reviewVisible = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let reviewInset = reviewVisible.insetBy(dx: 8, dy: 8)
+        let base = CGRect(x: 100, y: 100, width: 360, height: 440)
+        let right = ClipboardPanelLayout.slideoutFrame(
+            baseFrame: base,
+            previewWidth: 300,
+            placement: .right,
+            visibleFrame: reviewVisible
+        )
+        check(right.width == 660, "right slideout widens the panel")
+        check(right.minX == base.minX, "right slideout keeps the list in place")
+
+        let edge = CGRect(x: 1072, y: 100, width: 360, height: 440)
+        let left = ClipboardPanelLayout.slideoutFrame(
+            baseFrame: edge,
+            previewWidth: 300,
+            placement: .left,
+            visibleFrame: reviewVisible
+        )
+        check(left.width == 660, "left slideout widens the panel")
+        check(left.minX < edge.minX, "left slideout extends to the left")
+        check(reviewInset.contains(left), "left slideout stays inside the visible frame")
+    }
+
+    // Refreshes must reuse view models so decoded thumbnails survive.
+    do {
+        let dir = makeTempDir("clipboard-model-reuse")
+        let store = ClipboardStore.shared(for: dir)
+        store.loadIfNeeded()
+        let first = store.add(
+            captured: [ClipboardCapturedContent(type: "public.utf8-plain-text", data: Data("first".utf8))],
+            application: nil,
+            maxItems: 200
+        )!
+        _ = store.add(
+            captured: [ClipboardCapturedContent(type: "public.utf8-plain-text", data: Data("second".utf8))],
+            application: nil,
+            maxItems: 200
+        )
+        let config = try parse(
+            #"{"schemaVersion":1,"id":"clipboard","type":"clipboard","icon":"maccy","config":{}}"#,
+            filename: "clipboard-reuse.json",
+            base: optionsBase
+        )
+        let model = ClipboardPopupViewModel(store: store, options: try ClipboardOptions.parse(config))
+        model.refresh()
+        let original = (model.pinnedItems + model.unpinnedItems).first { $0.id == first.id }!
+
+        _ = store.add(
+            captured: [ClipboardCapturedContent(type: "public.utf8-plain-text", data: Data("third".utf8))],
+            application: nil,
+            maxItems: 200
+        )
+        model.refresh()
+        let reused = (model.pinnedItems + model.unpinnedItems).first { $0.id == first.id }
+        check(reused === original, "refresh reuses the existing view model for an item")
+    } catch {
+        check(false, "model reuse setup failed: \(error)")
+    }
+
+    // pinTo: bottom must place pinned items last for navigation and rendering.
+    do {
+        let dir = makeTempDir("clipboard-pin-bottom")
+        let store = ClipboardStore.shared(for: dir)
+        store.loadIfNeeded()
+        let unpinned = store.add(
+            captured: [ClipboardCapturedContent(type: "public.utf8-plain-text", data: Data("bottom-unpinned".utf8))],
+            application: nil,
+            maxItems: 200
+        )!
+        let pinned = store.add(
+            captured: [ClipboardCapturedContent(type: "public.utf8-plain-text", data: Data("bottom-pinned".utf8))],
+            application: nil,
+            maxItems: 200
+        )!
+        _ = store.togglePin(id: pinned.id)
+        let config = try parse(
+            #"{"schemaVersion":1,"id":"clipboard","type":"clipboard","icon":"maccy","config":{"pinTo":"bottom"}}"#,
+            filename: "clipboard-bottom.json",
+            base: optionsBase
+        )
+        let model = ClipboardPopupViewModel(store: store, options: try ClipboardOptions.parse(config))
+        model.refresh()
+        check(model.pinTo == .bottom, "pinTo bottom is parsed")
+        check(
+            model.orderedItemIDs == [unpinned.id, pinned.id],
+            "pinTo bottom orders unpinned items first"
+        )
+    } catch {
+        check(false, "pinTo bottom setup failed: \(error)")
+    }
+
+    // I4: spec-shaped records without byteCount still decode.
+    do {
+        let json = Data(#"{"type":"public.utf8-plain-text","text":"hello"}"#.utf8)
+        let record = try JSONDecoder().decode(ClipboardContentRecord.self, from: json)
+        check(record.text == "hello", "record without byteCount decodes text")
+        check(record.byteCount == 0, "missing byteCount defaults to zero")
+    } catch {
+        check(false, "record without byteCount should decode: \(error)")
+    }
+
+    // I5: duplicate detection compares blob names/text without disk reads.
+    do {
+        var loads = 0
+        let loader: (ClipboardContentRecord) -> Data? = { _ in
+            loads += 1
+            return nil
+        }
+        let a = ClipboardHistoryItem(contents: [
+            ClipboardContentRecord(type: "public.png", blob: "same.png", byteCount: 4)
+        ])
+        let b = ClipboardHistoryItem(contents: [
+            ClipboardContentRecord(type: "public.png", blob: "same.png", byteCount: 4)
+        ])
+        check(a.supersedes(b, dataLoader: loader), "same blob name supersedes without reading")
+        check(loads == 0, "blob supersede does not touch the disk")
+
+        let textA = ClipboardHistoryItem(contents: [
+            ClipboardContentRecord(type: "public.utf8-plain-text", text: "hello", byteCount: 5)
+        ])
+        let textB = ClipboardHistoryItem(contents: [
+            ClipboardContentRecord(type: "public.utf8-plain-text", text: "hello", byteCount: 5)
+        ])
+        check(textA.supersedes(textB, dataLoader: loader), "same inline text supersedes without reading")
+        check(loads == 0, "text supersede does not touch the loader")
+
+        let different = ClipboardHistoryItem(contents: [
+            ClipboardContentRecord(type: "public.png", blob: "other.png", byteCount: 4)
+        ])
+        check(a.supersedes(different, dataLoader: loader) == false, "different blobs do not supersede")
+    }
+}
+
 if failures > 0 {
     print("\(failures) failure(s)")
     exit(1)

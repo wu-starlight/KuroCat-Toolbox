@@ -163,6 +163,17 @@ struct ClipboardContentRecord: Codable, Equatable {
         self.blob = blob
         self.byteCount = byteCount
     }
+
+    /// `byteCount` is advisory metadata: v1 files written by another platform
+    /// (or by hand, as documented in the spec) may omit it. A missing value
+    /// must not reset the whole history.
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        type = try container.decode(String.self, forKey: .type)
+        text = try container.decodeIfPresent(String.self, forKey: .text)
+        blob = try container.decodeIfPresent(String.self, forKey: .blob)
+        byteCount = try container.decodeIfPresent(Int.self, forKey: .byteCount) ?? 0
+    }
 }
 
 @available(macOS 14.0, *)
@@ -234,11 +245,29 @@ final class ClipboardHistoryItem: Identifiable {
         other.contents
             .filter { !Self.transientTypes.contains($0.type) }
             .allSatisfy { content in
-                guard let otherData = dataLoader(content) else { return false }
-                return contents.contains { mine in
-                    mine.type == content.type && dataLoader(mine) == otherData
+                contents.contains { mine in
+                    Self.recordsMatch(mine, content, dataLoader: dataLoader)
                 }
             }
+    }
+
+    /// Blob names are SHA-256 digests and inline text is already in memory, so
+    /// duplicate detection never needs to re-read image blobs from disk.
+    private static func recordsMatch(
+        _ lhs: ClipboardContentRecord,
+        _ rhs: ClipboardContentRecord,
+        dataLoader: (ClipboardContentRecord) -> Data?
+    ) -> Bool {
+        guard lhs.type == rhs.type else { return false }
+        if let lhsBlob = lhs.blob, let rhsBlob = rhs.blob {
+            return lhsBlob == rhsBlob
+        }
+        if let lhsText = lhs.text, let rhsText = rhs.text {
+            return lhsText == rhsText
+        }
+        guard let rhsData = dataLoader(rhs),
+              let lhsData = dataLoader(lhs) else { return false }
+        return lhsData == rhsData
     }
 
     func data(for record: ClipboardContentRecord, dataLoader: (ClipboardContentRecord) -> Data?) -> Data? {
@@ -826,6 +855,10 @@ final class ClipboardStore: ObservableObject {
     }
 
     func flush() {
+        // A store that was never loaded this session has no authoritative
+        // in-memory state; writing it would erase the on-disk history and GC
+        // every blob. Quit / hide / disable paths can hit this.
+        guard hasLoaded else { return }
         saveWorkItem?.cancel()
         saveWorkItem = nil
         writeHistory()
@@ -842,6 +875,7 @@ final class ClipboardStore: ObservableObject {
     }
 
     private func writeHistory() {
+        guard hasLoaded else { return }
         let document = Document(
             version: 1,
             pinOrder: pinOrder,
@@ -864,6 +898,7 @@ final class ClipboardStore: ObservableObject {
     }
 
     private func collectOrphanBlobs() {
+        guard hasLoaded else { return }
         let referenced = Set(items.flatMap { $0.contents.compactMap(\.blob) })
         guard let files = try? FileManager.default.contentsOfDirectory(
             at: blobsDirectory,

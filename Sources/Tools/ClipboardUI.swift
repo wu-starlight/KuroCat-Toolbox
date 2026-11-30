@@ -44,6 +44,27 @@ enum ClipboardPanelLayout {
         origin.y = min(max(origin.y, bounds.minY), max(bounds.minY, bounds.maxY - size.height))
         return CGRect(origin: origin, size: size)
     }
+
+    /// Expands the whole panel by the preview width instead of squeezing the
+    /// history list. A left-side preview grows the window leftwards.
+    static func slideoutFrame(
+        baseFrame: CGRect,
+        previewWidth: CGFloat,
+        placement: ClipboardSlideoutPlacement,
+        visibleFrame: CGRect
+    ) -> CGRect {
+        var frame = baseFrame
+        frame.size.width += previewWidth
+        if placement == .left {
+            frame.origin.x -= previewWidth
+        }
+        let bounds = visibleFrame.insetBy(dx: 8, dy: 8)
+        frame.origin.x = min(
+            max(frame.origin.x, bounds.minX),
+            max(bounds.minX, bounds.maxX - frame.width)
+        )
+        return frame
+    }
 }
 
 @available(macOS 14.0, *)
@@ -183,18 +204,18 @@ struct ClipboardContentView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 1) {
-                    if !model.pinnedItems.isEmpty {
-                        ForEach(model.pinnedItems) { item in
-                            row(item)
+                    if model.pinTo == .top {
+                        pinnedSection
+                        if !model.pinnedItems.isEmpty, !model.unpinnedItems.isEmpty {
+                            sectionDivider
                         }
-                        if !model.unpinnedItems.isEmpty {
-                            Divider()
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
+                        unpinnedSection
+                    } else {
+                        unpinnedSection
+                        if !model.pinnedItems.isEmpty, !model.unpinnedItems.isEmpty {
+                            sectionDivider
                         }
-                    }
-                    ForEach(model.unpinnedItems) { item in
-                        row(item)
+                        pinnedSection
                     }
                 }
                 .padding(.horizontal, 6)
@@ -208,6 +229,26 @@ struct ClipboardContentView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    @ViewBuilder
+    private var pinnedSection: some View {
+        ForEach(model.pinnedItems) { item in
+            row(item)
+        }
+    }
+
+    @ViewBuilder
+    private var unpinnedSection: some View {
+        ForEach(model.unpinnedItems) { item in
+            row(item)
+        }
+    }
+
+    private var sectionDivider: some View {
+        Divider()
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
     }
 
     private func row(_ item: ClipboardItemViewModel) -> some View {

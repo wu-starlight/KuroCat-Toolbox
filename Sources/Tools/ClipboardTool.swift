@@ -63,6 +63,7 @@ final class ClipboardRuntimeCoordinator {
     private var policies: [URL: ClipboardMonitorPolicy] = [:]
     private var stores: [URL: ClipboardStore] = [:]
     private var knownDirectories: Set<URL> = []
+    private var lastRegistrations: [Registration] = []
 
     private init() {}
 
@@ -115,10 +116,14 @@ final class ClipboardRuntimeCoordinator {
             )
         }
 
-        let reconciled = Self.reconcile(
+        lastRegistrations = registrations
+        apply(Self.reconcile(
             registrations: registrations,
             pausedStorageDirs: pausedStorageDirs
-        )
+        ))
+    }
+
+    private func apply(_ reconciled: [URL: ClipboardMonitorPolicy?]) {
         for (directory, policyOptional) in reconciled {
             let monitor = ClipboardMonitor.shared(for: directory)
             stores[directory] = ClipboardStore.shared(for: directory)
@@ -148,15 +153,15 @@ final class ClipboardRuntimeCoordinator {
         let directory = storageDir.standardizedFileURL
         if paused {
             pausedStorageDirs.insert(directory)
-            ClipboardMonitor.shared(for: directory).stop()
         } else {
             pausedStorageDirs.remove(directory)
-            if let policy = policies[directory] {
-                let monitor = ClipboardMonitor.shared(for: directory)
-                monitor.policy = policy
-                monitor.start()
-            }
         }
+        // Recompute from the last registrations so resuming still works after
+        // a tools reload cleared the paused directory's policy.
+        apply(Self.reconcile(
+            registrations: lastRegistrations,
+            pausedStorageDirs: pausedStorageDirs
+        ))
     }
 
     func stopAllAndFlush() {
@@ -271,6 +276,7 @@ final class ClipboardTool: NSObject, KuroTool, KuroToolType {
         let model = ClipboardPopupViewModel(store: store, options: options)
         model.searchMode = effectiveSearchMode
         model.isPaused = isPaused
+        model.slideout.width = ToolPreferences.shared.clipboardPreviewWidth
         model.onSelect = { [weak self] item, flags in
             self?.performSelection(item, flags: flags)
         }
@@ -330,6 +336,13 @@ final class ClipboardTool: NSObject, KuroTool, KuroToolType {
             }
             .store(in: &cancellables)
 
+        model.slideout.$isOpen
+            .dropFirst()
+            .sink { [weak self] open in
+                self?.applySlideout(open: open)
+            }
+            .store(in: &cancellables)
+
         ToolOverlayCoordinator.shared.beginPresentation()
         panel.orderFrontRegardless()
         panel.makeKey()
@@ -341,6 +354,50 @@ final class ClipboardTool: NSObject, KuroTool, KuroToolType {
         let rows = CGFloat(min(max(store.items.count, 1), 10))
         let height = min(stored.height, max(220, 118 + rows * 26))
         return CGSize(width: stored.width, height: height)
+    }
+
+    /// Grows the whole panel by the preview width instead of shrinking the
+    /// list; a left-side preview also moves the window leftwards.
+    private func applySlideout(open: Bool) {
+        guard let panel, let model else { return }
+        let visibleFrame = panel.screen?.visibleFrame
+            ?? NSScreen.main?.visibleFrame
+            ?? panel.frame
+        let previewWidth = ToolPreferences.shared.clipboardPreviewWidth
+
+        let baseFrame: CGRect
+        if open {
+            baseFrame = panel.frame
+        } else {
+            var restored = panel.frame
+            restored.size.width = max(280, restored.width - model.slideout.width)
+            if model.slideout.placement == .left {
+                restored.origin.x += model.slideout.width
+            }
+            baseFrame = restored
+        }
+
+        model.slideout.width = previewWidth
+        let placement = ClipboardSlideoutController.computePlacement(
+            panelFrame: baseFrame,
+            slideoutWidth: previewWidth,
+            visibleFrame: visibleFrame
+        )
+        model.slideout.placement = placement
+
+        let target = open
+            ? ClipboardPanelLayout.slideoutFrame(
+                baseFrame: baseFrame,
+                previewWidth: previewWidth,
+                placement: placement,
+                visibleFrame: visibleFrame
+            )
+            : baseFrame
+
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.18
+            panel.animator().setFrame(target, display: true)
+        }
     }
 
     // MARK: Selection
@@ -431,9 +488,8 @@ final class ClipboardTool: NSObject, KuroTool, KuroToolType {
                 charactersIgnoringModifiers: event.charactersIgnoringModifiers,
                 modifiers: event.modifierFlags
             )
-            guard chord != .unknown else { return event }
-            _ = model.handleKeyChord(chord, modifiers: event.modifierFlags)
-            return nil
+            let handled = model.handleKeyChord(chord, modifiers: event.modifierFlags)
+            return ClipboardKeyInterception.consume(chord: chord, handled: handled) ? nil : event
         }
         if let keyDown { monitors.append(keyDown) }
 

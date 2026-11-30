@@ -106,6 +106,16 @@ enum ClipboardKeyChord: Equatable {
 }
 
 @available(macOS 14.0, *)
+enum ClipboardKeyInterception {
+    /// A chord is only swallowed when it is both recognized and handled. This
+    /// lets ⌘V / ⌘A / ⌘C / ⌘Z reach the search field when no pin matches.
+    static func consume(chord: ClipboardKeyChord, handled: Bool) -> Bool {
+        guard chord != .unknown else { return false }
+        return handled
+    }
+}
+
+@available(macOS 14.0, *)
 enum ClipboardMoveDirection {
     case next
     case previous
@@ -300,7 +310,10 @@ final class ClipboardPopupViewModel: ObservableObject {
     }
 
     var orderedItemIDs: [String] {
-        (pinnedItems + unpinnedItems).map(\.id)
+        let ordered = pinTo == .top
+            ? pinnedItems + unpinnedItems
+            : unpinnedItems + pinnedItems
+        return ordered.map(\.id)
     }
 
     var selectedViewModel: ClipboardItemViewModel? {
@@ -339,13 +352,17 @@ final class ClipboardPopupViewModel: ObservableObject {
         }
 
         let visible = matchedIDs.map { ids in ordered.filter { ids.contains($0.id) } } ?? ordered
+        let existingModels = Dictionary(uniqueKeysWithValues: allModels.map { ($0.id, $0) })
         var models: [ClipboardItemViewModel] = []
         var pinned: [ClipboardItemViewModel] = []
         var unpinned: [ClipboardItemViewModel] = []
         var shortcutIndex = 1
 
         for item in visible {
-            let model = ClipboardItemViewModel(item: item, dataLoader: store.data(for:))
+            // Reuse the view model so its decoded thumbnail and highlight state
+            // survive query changes and live history updates.
+            let model = existingModels[item.id]
+                ?? ClipboardItemViewModel(item: item, dataLoader: store.data(for:))
             if item.pin != nil {
                 model.shortcuts = [item.pin ?? ""]
                 pinned.append(model)
