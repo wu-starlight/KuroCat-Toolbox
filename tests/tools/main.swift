@@ -1741,6 +1741,63 @@ check(
     "preview clamps to zero when it cannot fit"
 )
 
+// MARK: - Sticky Notes v2 Task 5: Quick Capture routing logic
+
+if #available(macOS 15.0, *) {
+    do {
+        let dir = makeTempDir("quick-capture-logic")
+        let store = StickyNotesStore(storageDir: dir)
+        store.loadIfNeeded()
+
+        check(
+            StickyQuickCaptureLogic.apply(
+                text: "   ", intoTargetID: nil, store: store, defaultColorIndex: 2
+            ) == nil,
+            "blank quick capture creates nothing"
+        )
+        check(store.notes.isEmpty, "blank quick capture leaves the store empty")
+
+        let created = StickyQuickCaptureLogic.apply(
+            text: "Buy milk", intoTargetID: nil, store: store, defaultColorIndex: 2
+        )
+        check(created?.body == "Buy milk", "quick capture creates the note body")
+        check(created?.color == 2, "quick capture uses the default colour")
+        check(created?.archived == false, "quick capture creates an active note")
+
+        if let existing = created {
+            let appended = StickyQuickCaptureLogic.apply(
+                text: "Eggs", intoTargetID: existing.id, store: store, defaultColorIndex: 2
+            )
+            check(appended?.body == "Buy milk\nEggs", "quick capture appends on a new line")
+
+            store.setArchived(true, id: existing.id)
+            let rescued = StickyQuickCaptureLogic.apply(
+                text: "Into archived", intoTargetID: existing.id, store: store, defaultColorIndex: 3
+            )
+            check(rescued != nil, "quick capture on an archived note still saves")
+            check(rescued?.id != existing.id, "archived target gets a new note")
+            check(rescued?.body == "Into archived", "archived target is not appended to")
+            check(
+                store.activeNotes.contains(where: { $0.id == rescued?.id }),
+                "rescued capture is an active note"
+            )
+        } else {
+            check(false, "quick capture create failed")
+        }
+
+        let before = store.notes.count
+        let fallback = StickyQuickCaptureLogic.apply(
+            text: "Fallback", intoTargetID: "deleted-id", store: store, defaultColorIndex: 0
+        )
+        check(fallback != nil, "missing target still saves the text")
+        check(store.notes.count == before + 1, "missing target creates one new note")
+        check(
+            store.activeNotes.contains(where: { $0.id == fallback?.id }),
+            "fallback capture is active"
+        )
+    }
+}
+
 if failures > 0 {
     print("\(failures) failure(s)")
     exit(1)
