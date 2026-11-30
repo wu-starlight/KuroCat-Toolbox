@@ -1,0 +1,504 @@
+import AppKit
+import Combine
+
+// Portions adapted from Maccy (https://github.com/p0deje/Maccy),
+// Copyright (c) 2025 Alex Rodionov, MIT License. See THIRD_PARTY_NOTICES.md.
+//
+// Trimmed for KuroCat: `@Observable` replaced with `ObservableObject` +
+// `@Published`, Sauce/KeyboardShortcuts replaced with direct key-code matching,
+// and PasteStack / multi-selection / manual reordering removed.
+
+@available(macOS 14.0, *)
+enum ClipboardItemAction: Equatable {
+    case unknown
+    case copy
+    case paste
+    case copyWithoutFormatting
+    case pasteWithoutFormatting
+
+    /// Scheme 3 action matrix from the approved design (§5.6).
+    static func resolve(
+        modifiers: NSEvent.ModifierFlags,
+        pasteByDefault: Bool
+    ) -> ClipboardItemAction {
+        let flags = modifiers
+            .intersection(.deviceIndependentFlagsMask)
+            .subtracting([.capsLock, .numericPad, .function])
+
+        if pasteByDefault {
+            if flags.isEmpty || flags == .command { return .paste }
+            if flags == .option { return .copy }
+            if flags == [.command, .shift] { return .pasteWithoutFormatting }
+            if flags == [.option, .shift] { return .copyWithoutFormatting }
+            return .unknown
+        }
+
+        if flags.isEmpty || flags == .command { return .copy }
+        if flags == .option { return .paste }
+        if flags == [.option, .shift] { return .pasteWithoutFormatting }
+        return .unknown
+    }
+}
+
+@available(macOS 14.0, *)
+enum ClipboardKeyChord: Equatable {
+    case moveNext
+    case movePrevious
+    case moveFirst
+    case moveLast
+    case select
+    case pinOrUnpin
+    case deleteItem
+    case clearUnpinned
+    case clearAll
+    case togglePreview
+    case togglePause
+    case openSettings
+    case clearSearch
+    case close
+    case quickSelect(String)
+    case unknown
+
+    static func match(
+        keyCode: UInt16,
+        charactersIgnoringModifiers: String?,
+        modifiers: NSEvent.ModifierFlags
+    ) -> ClipboardKeyChord {
+        let flags = modifiers
+            .intersection(.deviceIndependentFlagsMask)
+            .subtracting([.capsLock, .numericPad, .function])
+        let character = charactersIgnoringModifiers?.lowercased()
+
+        if keyCode == 53 { return .close }
+        if keyCode == 36 || keyCode == 76 { return .select }
+
+        if keyCode == 51 {
+            if flags == [.option, .command, .shift] { return .clearAll }
+            if flags == [.option, .command] { return .clearUnpinned }
+            if flags == .option { return .deleteItem }
+        }
+
+        if keyCode == 32 && flags == .control { return .clearSearch }
+
+        if keyCode == 125 && flags.isEmpty { return .moveNext }
+        if flags == .control && (keyCode == 45 || keyCode == 38) { return .moveNext }
+        if keyCode == 126 && flags.isEmpty { return .movePrevious }
+        if flags == .control && (keyCode == 35 || keyCode == 40) { return .movePrevious }
+
+        if keyCode == 116 || keyCode == 115 { return .moveFirst }
+        if keyCode == 121 || keyCode == 119 { return .moveLast }
+        if keyCode == 126 && (flags.contains(.command) || flags.contains(.option)) { return .moveFirst }
+        if keyCode == 125 && (flags.contains(.command) || flags.contains(.option)) { return .moveLast }
+
+        // Check ⌥⌘P before ⌥P so pause wins over pin.
+        if keyCode == 35 && flags == [.option, .command] { return .togglePause }
+        if keyCode == 35 && flags == .option { return .pinOrUnpin }
+        if keyCode == 43 && flags == .command { return .openSettings }
+
+        if flags == .command, let character, character.count == 1,
+           let scalar = character.unicodeScalars.first,
+           CharacterSet.alphanumerics.contains(scalar) {
+            return .quickSelect(character)
+        }
+
+        return .unknown
+    }
+}
+
+@available(macOS 14.0, *)
+enum ClipboardMoveDirection {
+    case next
+    case previous
+    case first
+    case last
+}
+
+@available(macOS 14.0, *)
+enum ClipboardSlideoutPlacement: Equatable {
+    case left
+    case right
+}
+
+@available(macOS 14.0, *)
+final class ClipboardSlideoutController: ObservableObject {
+    @Published var isOpen = false
+    @Published var placement: ClipboardSlideoutPlacement = .right
+    @Published var width: CGFloat = 300
+
+    private var autoOpenWorkItem: DispatchWorkItem?
+
+    func toggle() {
+        isOpen ? close() : open()
+    }
+
+    func open() {
+        isOpen = true
+    }
+
+    func close() {
+        cancelAutoOpen()
+        isOpen = false
+    }
+
+    func scheduleAutoOpen(delay: TimeInterval) {
+        cancelAutoOpen()
+        let work = DispatchWorkItem { [weak self] in
+            self?.isOpen = true
+        }
+        autoOpenWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    func cancelAutoOpen() {
+        autoOpenWorkItem?.cancel()
+        autoOpenWorkItem = nil
+    }
+
+    static func computePlacement(
+        panelFrame: CGRect,
+        slideoutWidth: CGFloat,
+        visibleFrame: CGRect
+    ) -> ClipboardSlideoutPlacement {
+        panelFrame.maxX + slideoutWidth <= visibleFrame.maxX ? .right : .left
+    }
+}
+
+@available(macOS 14.0, *)
+final class ClipboardApplicationIconCache {
+    static let shared = ClipboardApplicationIconCache()
+
+    private var cache: [String: NSImage] = [:]
+
+    func icon(for bundleIdentifier: String?) -> NSImage? {
+        guard let bundleIdentifier else { return nil }
+        if let cached = cache[bundleIdentifier] { return cached }
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleIdentifier) else {
+            return nil
+        }
+        let icon = NSWorkspace.shared.icon(forFile: url.path)
+        cache[bundleIdentifier] = icon
+        return icon
+    }
+}
+
+@available(macOS 14.0, *)
+final class ClipboardItemViewModel: Identifiable, ObservableObject {
+    let item: ClipboardHistoryItem
+    private let dataLoader: (ClipboardContentRecord) -> Data?
+
+    @Published private(set) var thumbnail: NSImage?
+    var attributedTitle: AttributedString?
+    var shortcuts: [String] = []
+
+    init(item: ClipboardHistoryItem, dataLoader: @escaping (ClipboardContentRecord) -> Data?) {
+        self.item = item
+        self.dataLoader = dataLoader
+    }
+
+    var id: String { item.id }
+    var title: String { item.title }
+    var hasImage: Bool { item.hasImage }
+    var hasPlainText: Bool { item.hasPlainText }
+    var hasRichText: Bool { item.hasRichText }
+    var shortcutLabel: String? { shortcuts.first }
+    var isPinned: Bool { item.pin != nil }
+
+    var appIcon: NSImage? {
+        ClipboardApplicationIconCache.shared.icon(for: item.application)
+    }
+
+    var hexSwatch: NSImage? {
+        ClipboardColorImage.swatch(for: item.title)
+    }
+
+    var formattedByteSize: String? {
+        guard let data = item.imageData(dataLoader: dataLoader) else { return nil }
+        return ByteCountFormatter.string(fromByteCount: Int64(data.count), countStyle: .file)
+    }
+
+    var previewText: String {
+        item.previewableText(dataLoader: dataLoader)
+    }
+
+    var previewImage: NSImage? {
+        item.decodedImage(dataLoader: dataLoader)
+    }
+
+    var imagePixelSize: CGSize? {
+        guard let image = item.decodedImage(dataLoader: dataLoader) else { return nil }
+        if let rep = image.representations.first {
+            return CGSize(width: rep.pixelsWide, height: rep.pixelsHigh)
+        }
+        return image.size
+    }
+
+    func ensureThumbnail() {
+        guard thumbnail == nil, item.hasImage else { return }
+        guard let image = item.decodedImage(dataLoader: dataLoader) else { return }
+        thumbnail = image.kuroResized(to: NSSize(width: 340, height: 40))
+    }
+
+    func highlight(query: String, ranges: [Range<String.Index>]) {
+        guard !query.isEmpty, !title.isEmpty else {
+            attributedTitle = nil
+            return
+        }
+        var attributed = AttributedString(title)
+        for range in ranges {
+            guard let lower = AttributedString.Index(range.lowerBound, within: attributed),
+                  let upper = AttributedString.Index(range.upperBound, within: attributed) else {
+                continue
+            }
+            attributed[lower..<upper].backgroundColor = .findHighlightColor
+            attributed[lower..<upper].foregroundColor = .black
+        }
+        attributedTitle = attributed
+    }
+}
+
+@available(macOS 14.0, *)
+final class ClipboardPopupViewModel: ObservableObject {
+    @Published var searchQuery = "" {
+        didSet {
+            guard searchQuery != oldValue else { return }
+            refresh()
+        }
+    }
+    @Published var selectedID: String?
+    @Published private(set) var pinnedItems: [ClipboardItemViewModel] = []
+    @Published private(set) var unpinnedItems: [ClipboardItemViewModel] = []
+    @Published var modifierFlags: NSEvent.ModifierFlags = []
+    @Published var isPaused = false
+    @Published var pendingClearAll: Bool?
+
+    let slideout = ClipboardSlideoutController()
+    var searchMode: ClipboardSearchMode
+    var sortBy: ClipboardSortMode
+    var pinTo: ClipboardPinPosition
+
+    var onSelect: ((ClipboardItemViewModel, NSEvent.ModifierFlags) -> Void)?
+    var onRequestClose: (() -> Void)?
+    var onOpenSettings: (() -> Void)?
+    var onTogglePause: (() -> Void)?
+
+    private let store: ClipboardStore
+    private var allModels: [ClipboardItemViewModel] = []
+
+    init(store: ClipboardStore, options: ClipboardOptions) {
+        self.store = store
+        self.searchMode = options.searchMode
+        self.sortBy = options.sortBy
+        self.pinTo = options.pinTo
+        store.loadIfNeeded()
+        refresh()
+    }
+
+    var orderedItemIDs: [String] {
+        (pinnedItems + unpinnedItems).map(\.id)
+    }
+
+    var selectedViewModel: ClipboardItemViewModel? {
+        guard let selectedID else { return nil }
+        return allModels.first { $0.id == selectedID }
+    }
+
+    var clearConfirmationMessage: String? {
+        guard let pendingClearAll else { return nil }
+        return pendingClearAll
+            ? L("清空全部剪贴板历史？", "Clear all clipboard history?", "Очистить всю историю буфера?")
+            : L("清空未置顶的剪贴板历史？", "Clear unpinned clipboard history?", "Очистить незакреплённую историю?")
+    }
+
+    func refresh() {
+        store.loadIfNeeded()
+        let ordered = ClipboardSorter.sort(
+            store.items,
+            pinOrder: store.pinOrder,
+            by: sortBy,
+            pinTo: pinTo
+        )
+
+        var matchedIDs: Set<String>?
+        var rangesByID: [String: [Range<String.Index>]] = [:]
+        if !searchQuery.isEmpty {
+            let matches = ClipboardSearch.search(
+                query: searchQuery,
+                mode: searchMode,
+                items: ordered.map { (id: $0.id, title: $0.title) }
+            )
+            matchedIDs = Set(matches.map(\.itemID))
+            for match in matches {
+                rangesByID[match.itemID] = match.ranges
+            }
+        }
+
+        let visible = matchedIDs.map { ids in ordered.filter { ids.contains($0.id) } } ?? ordered
+        var models: [ClipboardItemViewModel] = []
+        var pinned: [ClipboardItemViewModel] = []
+        var unpinned: [ClipboardItemViewModel] = []
+        var shortcutIndex = 1
+
+        for item in visible {
+            let model = ClipboardItemViewModel(item: item, dataLoader: store.data(for:))
+            if item.pin != nil {
+                model.shortcuts = [item.pin ?? ""]
+                pinned.append(model)
+            } else {
+                model.shortcuts = shortcutIndex <= 9 ? [String(shortcutIndex)] : []
+                shortcutIndex += 1
+                unpinned.append(model)
+            }
+            model.highlight(query: searchQuery, ranges: rangesByID[item.id] ?? [])
+            models.append(model)
+        }
+
+        allModels = models
+        pinnedItems = pinned
+        unpinnedItems = unpinned
+
+        if let selectedID, visible.contains(where: { $0.id == selectedID }) {
+            // Keep the current selection.
+        } else {
+            selectedID = visible.first?.id
+        }
+    }
+
+    func moveSelection(_ direction: ClipboardMoveDirection) {
+        let ids = orderedItemIDs
+        guard !ids.isEmpty else {
+            selectedID = nil
+            return
+        }
+        guard let selectedID, let index = ids.firstIndex(of: selectedID) else {
+            self.selectedID = ids.first
+            return
+        }
+        switch direction {
+        case .next:
+            self.selectedID = ids[(index + 1) % ids.count]
+        case .previous:
+            self.selectedID = ids[(index - 1 + ids.count) % ids.count]
+        case .first:
+            self.selectedID = ids.first
+        case .last:
+            self.selectedID = ids.last
+        }
+    }
+
+    func item(forQuickKey key: String) -> ClipboardItemViewModel? {
+        let lowered = key.lowercased()
+        if let pinned = pinnedItems.first(where: { $0.item.pin?.lowercased() == lowered }) {
+            return pinned
+        }
+        guard let number = Int(lowered), (1...9).contains(number),
+              unpinnedItems.indices.contains(number - 1) else {
+            return nil
+        }
+        return unpinnedItems[number - 1]
+    }
+
+    @discardableResult
+    func handleKeyChord(
+        _ chord: ClipboardKeyChord,
+        modifiers: NSEvent.ModifierFlags
+    ) -> Bool {
+        switch chord {
+        case .moveNext:
+            moveSelection(.next)
+            return true
+        case .movePrevious:
+            moveSelection(.previous)
+            return true
+        case .moveFirst:
+            moveSelection(.first)
+            return true
+        case .moveLast:
+            moveSelection(.last)
+            return true
+        case .select:
+            guard let selected = selectedViewModel else { return false }
+            onSelect?(selected, modifiers)
+            return true
+        case .quickSelect(let key):
+            guard let item = item(forQuickKey: key) else { return false }
+            selectedID = item.id
+            onSelect?(item, modifiers)
+            return true
+        case .pinOrUnpin:
+            guard let selectedID else { return false }
+            _ = store.togglePin(id: selectedID)
+            refresh()
+            return true
+        case .deleteItem:
+            guard let selectedID else { return false }
+            store.delete(id: selectedID)
+            refresh()
+            return true
+        case .clearUnpinned:
+            pendingClearAll = false
+            return true
+        case .clearAll:
+            pendingClearAll = true
+            return true
+        case .togglePreview:
+            slideout.toggle()
+            return true
+        case .togglePause:
+            onTogglePause?()
+            return true
+        case .openSettings:
+            onOpenSettings?()
+            return true
+        case .clearSearch:
+            searchQuery = ""
+            return true
+        case .close:
+            // First Esc clears a non-empty query; a second Esc closes.
+            if !searchQuery.isEmpty {
+                searchQuery = ""
+                return true
+            }
+            onRequestClose?()
+            return true
+        case .unknown:
+            return false
+        }
+    }
+
+    func confirmPendingClear() {
+        guard let pendingClearAll else { return }
+        if pendingClearAll {
+            store.clearAll()
+        } else {
+            store.clearUnpinned()
+        }
+        self.pendingClearAll = nil
+        refresh()
+    }
+
+    func cancelPendingClear() {
+        pendingClearAll = nil
+    }
+}
+
+@available(macOS 14.0, *)
+private extension NSImage {
+    func kuroResized(to target: NSSize) -> NSImage {
+        let aspect = size.width / max(size.height, 1)
+        var newSize = target
+        if size.height > 0 {
+            newSize.height = min(target.height, max(1, target.width / max(aspect, 0.01)))
+            newSize.width = newSize.height * aspect
+        }
+        let image = NSImage(size: newSize)
+        image.lockFocus()
+        draw(
+            in: NSRect(origin: .zero, size: newSize),
+            from: NSRect(origin: .zero, size: size),
+            operation: .copy,
+            fraction: 1
+        )
+        image.unlockFocus()
+        return image
+    }
+}

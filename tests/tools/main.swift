@@ -1883,6 +1883,183 @@ if #available(macOS 14.0, *) {
     check(policy.maxItems == 200, "monitor policy keeps maxItems")
 }
 
+// MARK: - Clipboard Task 4: action matrix, key chords, slideout, popup state
+
+if #available(macOS 14.0, *) {
+    func clipboardStateConfig(_ configJSON: String = "{}") throws -> ToolConfig {
+        try parse(
+            #"{"schemaVersion":1,"id":"clipboard","type":"clipboard","icon":"maccy","config":\#(configJSON)}"#,
+            filename: "clipboard-state.json",
+            base: optionsBase
+        )
+    }
+
+    // Scheme 3 action matrix.
+    check(
+        ClipboardItemAction.resolve(modifiers: [], pasteByDefault: false) == .copy,
+        "default copy on plain select"
+    )
+    check(
+        ClipboardItemAction.resolve(modifiers: .command, pasteByDefault: false) == .copy,
+        "default copy on command select"
+    )
+    check(
+        ClipboardItemAction.resolve(modifiers: .option, pasteByDefault: false) == .paste,
+        "option pastes when auto-paste is off"
+    )
+    check(
+        ClipboardItemAction.resolve(modifiers: [.option, .shift], pasteByDefault: false) == .pasteWithoutFormatting,
+        "option-shift pastes plain text when auto-paste is off"
+    )
+    check(
+        ClipboardItemAction.resolve(modifiers: [], pasteByDefault: true) == .paste,
+        "plain select pastes when auto-paste is on"
+    )
+    check(
+        ClipboardItemAction.resolve(modifiers: .command, pasteByDefault: true) == .paste,
+        "command select pastes when auto-paste is on"
+    )
+    check(
+        ClipboardItemAction.resolve(modifiers: .option, pasteByDefault: true) == .copy,
+        "option copies when auto-paste is on"
+    )
+    check(
+        ClipboardItemAction.resolve(modifiers: [.command, .shift], pasteByDefault: true) == .pasteWithoutFormatting,
+        "command-shift pastes plain text when auto-paste is on"
+    )
+    check(
+        ClipboardItemAction.resolve(modifiers: .control, pasteByDefault: false) == .unknown,
+        "unsupported modifier matrix returns unknown"
+    )
+
+    // Key chords.
+    func chord(_ keyCode: UInt16, _ chars: String?, _ modifiers: NSEvent.ModifierFlags) -> ClipboardKeyChord {
+        ClipboardKeyChord.match(
+            keyCode: keyCode,
+            charactersIgnoringModifiers: chars,
+            modifiers: modifiers
+        )
+    }
+    check(chord(125, nil, []) == .moveNext, "down arrow moves next")
+    check(chord(45, "n", .control) == .moveNext, "control-n moves next")
+    check(chord(38, "j", .control) == .moveNext, "control-j moves next")
+    check(chord(126, nil, []) == .movePrevious, "up arrow moves previous")
+    check(chord(35, "p", .control) == .movePrevious, "control-p moves previous")
+    check(chord(40, "k", .control) == .movePrevious, "control-k moves previous")
+    check(chord(36, nil, []) == .select, "return selects")
+    check(chord(35, "p", .option) == .pinOrUnpin, "option-p pins")
+    check(chord(51, nil, .option) == .deleteItem, "option-delete removes item")
+    check(chord(51, nil, [.option, .command]) == .clearUnpinned, "option-command-delete clears unpinned")
+    check(chord(51, nil, [.option, .shift, .command]) == .clearAll, "option-shift-command-delete clears all")
+    check(chord(35, "p", [.option, .command]) == .togglePause, "option-command-p toggles pause")
+    check(chord(43, ",", .command) == .openSettings, "command-comma opens settings")
+    check(chord(53, nil, []) == .close, "escape closes")
+    check(chord(18, "1", .command) == .quickSelect("1"), "command-1 quick selects")
+    check(chord(25, "9", .command) == .quickSelect("9"), "command-9 quick selects")
+    check(chord(11, "b", .command) == .quickSelect("b"), "command-b quick selects a pin")
+    check(chord(116, nil, []) == .moveFirst, "page up moves first")
+    check(chord(121, nil, []) == .moveLast, "page down moves last")
+    check(chord(32, "u", .control) == .clearSearch, "control-u clears search")
+
+    // Slideout placement.
+    let slideVisible = CGRect(x: 0, y: 0, width: 1440, height: 900)
+    check(
+        ClipboardSlideoutController.computePlacement(
+            panelFrame: CGRect(x: 100, y: 100, width: 360, height: 440),
+            slideoutWidth: 300,
+            visibleFrame: slideVisible
+        ) == .right,
+        "slideout opens right when space exists"
+    )
+    check(
+        ClipboardSlideoutController.computePlacement(
+            panelFrame: CGRect(x: 1100, y: 100, width: 360, height: 440),
+            slideoutWidth: 300,
+            visibleFrame: slideVisible
+        ) == .left,
+        "slideout flips left at the right screen edge"
+    )
+
+    // Popup navigation and Esc behavior.
+    do {
+        let dir = makeTempDir("clipboard-popup-state")
+        let store = ClipboardStore.shared(for: dir)
+        store.loadIfNeeded()
+        let first = store.add(
+            captured: [ClipboardCapturedContent(type: "public.utf8-plain-text", data: Data("first".utf8))],
+            application: nil,
+            maxItems: 200
+        )!
+        let second = store.add(
+            captured: [ClipboardCapturedContent(type: "public.utf8-plain-text", data: Data("second".utf8))],
+            application: nil,
+            maxItems: 200
+        )!
+        let third = store.add(
+            captured: [ClipboardCapturedContent(type: "public.utf8-plain-text", data: Data("third".utf8))],
+            application: nil,
+            maxItems: 200
+        )!
+        _ = first
+
+        let options = try ClipboardOptions.parse(try clipboardStateConfig())
+        let model = ClipboardPopupViewModel(store: store, options: options)
+        model.refresh()
+        check(model.orderedItemIDs.count == 3, "popup sees all items")
+        check(model.selectedID == model.orderedItemIDs.first, "popup selects the first item")
+        check(model.orderedItemIDs.first == third.id, "newest item is first by default")
+
+        model.moveSelection(.next)
+        check(model.selectedID == second.id, "next moves down")
+        model.moveSelection(.next)
+        check(model.selectedID == first.id, "next moves to the last item")
+        model.moveSelection(.next)
+        check(model.selectedID == third.id, "next wraps to the first item")
+        model.moveSelection(.previous)
+        check(model.selectedID == first.id, "previous wraps to the last item")
+        model.moveSelection(.last)
+        check(model.selectedID == first.id, "last selects the final item")
+        model.moveSelection(.first)
+        check(model.selectedID == third.id, "first selects the first item")
+
+        var closeCount = 0
+        model.onRequestClose = { closeCount += 1 }
+        model.searchQuery = "abc"
+        check(model.handleKeyChord(.close, modifiers: []), "first Esc is handled")
+        check(model.searchQuery.isEmpty, "first Esc clears the search query")
+        check(closeCount == 0, "first Esc does not close the panel")
+        check(model.handleKeyChord(.close, modifiers: []), "second Esc is handled")
+        check(closeCount == 1, "second Esc requests close")
+    } catch {
+        check(false, "popup state setup failed: \(error)")
+    }
+
+    // Pinned items stay grouped ahead of unpinned ones.
+    do {
+        let dir = makeTempDir("clipboard-popup-pins")
+        let store = ClipboardStore.shared(for: dir)
+        store.loadIfNeeded()
+        let unpinned = store.add(
+            captured: [ClipboardCapturedContent(type: "public.utf8-plain-text", data: Data("unpinned".utf8))],
+            application: nil,
+            maxItems: 200
+        )!
+        let pinned = store.add(
+            captured: [ClipboardCapturedContent(type: "public.utf8-plain-text", data: Data("pinned".utf8))],
+            application: nil,
+            maxItems: 200
+        )!
+        _ = store.togglePin(id: pinned.id)
+        let model = ClipboardPopupViewModel(
+            store: store,
+            options: try ClipboardOptions.parse(try clipboardStateConfig())
+        )
+        model.refresh()
+        check(model.orderedItemIDs == [pinned.id, unpinned.id], "pinned item leads the popup order")
+        check(model.pinnedItems.first?.shortcutLabel != nil, "pinned item exposes its letter shortcut")
+    }
+}
+
 if failures > 0 {
     print("\(failures) failure(s)")
     exit(1)
