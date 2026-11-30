@@ -301,6 +301,9 @@ final class ImageProcessorWindowController: NSWindowController, NSWindowDelegate
     private func loadActiveImage() {
         originalLoadGeneration &+= 1
         let generation = originalLoadGeneration
+        // Discard any queued/in-flight preview for the previously selected item
+        // before the new original finishes decoding.
+        _ = coordinator.nextPreviewGeneration()
 
         guard let item = activeItem else {
             currentOriginalImage = nil
@@ -377,13 +380,22 @@ final class ImageProcessorWindowController: NSWindowController, NSWindowDelegate
     // MARK: Preview
 
     private func schedulePreview() {
-        guard activeItem != nil else { return }
+        guard let scheduledID = coordinator.selectedID, activeItem != nil else { return }
         canvas.setLoading(true)
         coordinator.schedulePreview { [weak self] result in
             DispatchQueue.main.async {
                 guard let self else { return }
+                // The user may have selected another queue item while this
+                // encode was running; never paint one item's preview over
+                // another item's original or metadata.
+                guard self.coordinator.selectedID == scheduledID else { return }
                 self.canvas.setLoading(false)
-                guard let result else { return }
+                guard let result else {
+                    self.currentProcessedImage = nil
+                    self.applyCanvasImages()
+                    self.canvas.setComparisonSummary(text: "", isSmaller: nil)
+                    return
+                }
                 self.currentProcessedImage = result.previewImage
                 self.applyCanvasImages()
                 self.updateComparisonSummary(result)
