@@ -14,6 +14,7 @@
 #include "InputEngine.hpp"
 #include "../../shared/Gamepad.hpp"
 #include "../../shared/SkinSpec.hpp"
+#include "../../shared/SkinSwap.hpp"
 #include "../../shared/UiLanguage.hpp"
 
 enum class CatCoatTheme : int {
@@ -46,6 +47,7 @@ struct CatSettings {
     bool footEasterEgg = true;
     bool tailEasterEgg = true;
     bool keyboardMarquee = true;
+    bool skinSwapAnimation = true;
     bool levelKeyboard = true;
     int obsCaptureMode = 0; // 0 = off, 1 = OBS transparent window capture, 2 = OBS green screen (#00FF00)
     bool obsHideDesktop = false;
@@ -114,6 +116,7 @@ struct CatSettings {
                 else if (k == "footEasterEgg") footEasterEgg = (std::stoi(v) != 0);
                 else if (k == "tailEasterEgg") tailEasterEgg = (std::stoi(v) != 0);
                 else if (k == "keyboardMarquee") keyboardMarquee = (std::stoi(v) != 0);
+                else if (k == "skinSwapAnimation") skinSwapAnimation = (std::stoi(v) != 0);
                 else if (k == "levelKeyboard") levelKeyboard = (std::stoi(v) != 0);
                 else if (k == "obsCaptureMode") obsCaptureMode = std::clamp(std::stoi(v), 0, 2);
                 else if (k == "obsHideDesktop") obsHideDesktop = (std::stoi(v) != 0);
@@ -172,6 +175,7 @@ struct CatSettings {
           << "footEasterEgg=" << (footEasterEgg ? 1 : 0) << "\n"
           << "tailEasterEgg=" << (tailEasterEgg ? 1 : 0) << "\n"
           << "keyboardMarquee=" << (keyboardMarquee ? 1 : 0) << "\n"
+          << "skinSwapAnimation=" << (skinSwapAnimation ? 1 : 0) << "\n"
           << "levelKeyboard=" << (levelKeyboard ? 1 : 0) << "\n"
           << "obsCaptureMode=" << obsCaptureMode << "\n"
           << "obsHideDesktop=" << (obsHideDesktop ? 1 : 0) << "\n"
@@ -313,6 +317,9 @@ public:
     float tailFlickCooldown = 0.0f;
     // Keyboard marquee: normalized position (0..1) of the light head, plus its speed boost.
     float marqueePhase = 0.0f;
+    // Skin-swap transition: new cat slides in, bumps heads, old cat slides out (shared/SkinSwap.hpp).
+    skinswap::Tracker skinSwap;
+    bool isSkinSwapping() const { return skinSwap.active(); }
     Spring1D marqueeBoost{0.0f};
 
     Spring1D bodyShiftX{0.0f};

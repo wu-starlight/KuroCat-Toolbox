@@ -346,17 +346,9 @@ public:
         }
         cairo_set_antialias(cr, CAIRO_ANTIALIAS_BEST);
 
-        float breath = std::sin(physics.time * 2.1f) * 1.6f;
         float scruff = std::clamp(physics.scruffDrag.value, 0.0f, 1.0f);
         float lie = std::clamp(physics.lieIntensity.value, 0.0f, 1.0f);
         float dizzy = std::clamp(physics.dizzyIntensity.value, 0.0f, 1.0f);
-        float lieS = lie * lie * (3.0f - 2.0f * lie);
-        float dizzyFallRaw = std::clamp((dizzy - 0.50f) / 0.50f, 0.0f, 1.0f);
-        float dizzyFall = dizzyFallRaw * dizzyFallRaw * (3.0f - 2.0f * dizzyFallRaw);
-        float preWobble = std::clamp((dizzy - 0.12f) / 0.38f, 0.0f, 1.0f) * (1.0f - dizzyFall);
-
-        float seatX = CatPhysics::SeatAnchor.x + physics.bodyShiftX.value;
-        float seatY = CatPhysics::SeatAnchor.y - scruff * 22.0f + lieS * 10.0f;
 
         if (skin.renderStyle == SkinRenderStyle::Beagle) {
             drawBeagleScene(cr, physics, skin, kbSkin, settings);
@@ -398,17 +390,6 @@ public:
             return;
         }
 
-        float fallAngle = -dizzyFall * 1.46f + std::sin(physics.time * 9.5f) * 0.16f * preWobble;
-        float fallShiftX = dizzyFall * 56.0f;
-        float fallShiftY = dizzyFall * 20.0f;
-        bool isClassic = isClassicBlack(skin) || (skin.builtIn && skin.id == "builtin:1") || isBuiltInPatterned(skin);
-        float sharedSleepHead = isClassic ? (standardBuild().headLift - buildOf(skin).headLift) * lieS : 0.0f;
-
-        Pt headCenter = {
-            seatX + physics.bodyTilt.value * 36.0f + physics.headYaw.value * kurorig::HeadShiftPerYaw - lieS * 4.0f,
-            126.0f + buildOf(skin).headLift + sharedSleepHead - scruff * 22.0f + physics.headOffsetY.value + physics.headPitch.value * 4.8f + breath * 1.1f + lieS * 60.0f
-        };
-
         const bool holdingGamepad = skin.supportsGamepad() && physics.holdsGamepad();
         if (!holdingGamepad) {
             if (physics.isTabletActive) {
@@ -421,6 +402,47 @@ public:
             }
             drawKeyboard(cr, physics, kbSkin, settings.eyeTheme, settings.showKeyLegends, settings.showsKeyboardMarquee(), settings.flipHorizontal);
         }
+
+        const skinswap::Tracker& swap = physics.skinSwap;
+        if (swap.active() && !physics.holdsGamepad()) {
+            drawSkinSwap(cr, physics, settings, *swap.fromSkin(), skin, skinswap::poseAt(swap.elapsed()));
+        } else {
+            drawStandardCatAndEffects(cr, physics, settings, skin, true);
+        }
+        cairo_restore(cr);
+
+        if (settings.isEditMode) {
+            drawEditOverlay(cr, settings.scale, settings.rotationDeg, settings.flipHorizontal);
+        }
+    }
+
+    // Seated cat body plus dizzy stars; `effects` also draws the shared badges/keycaps/sparkles,
+    // which the skin-swap transition paints once on top of both cats.
+    static void drawStandardCatAndEffects(cairo_t* cr, const CatPhysics& physics, const CatSettings& settings,
+                                          const SkinSpec& skin, bool effects) {
+        float breath = std::sin(physics.time * 2.1f) * 1.6f;
+        float scruff = std::clamp(physics.scruffDrag.value, 0.0f, 1.0f);
+        float lie = std::clamp(physics.lieIntensity.value, 0.0f, 1.0f);
+        float dizzy = std::clamp(physics.dizzyIntensity.value, 0.0f, 1.0f);
+        float lieS = lie * lie * (3.0f - 2.0f * lie);
+        float dizzyFallRaw = std::clamp((dizzy - 0.50f) / 0.50f, 0.0f, 1.0f);
+        float dizzyFall = dizzyFallRaw * dizzyFallRaw * (3.0f - 2.0f * dizzyFallRaw);
+        float preWobble = std::clamp((dizzy - 0.12f) / 0.38f, 0.0f, 1.0f) * (1.0f - dizzyFall);
+
+        float seatX = CatPhysics::SeatAnchor.x + physics.bodyShiftX.value;
+        float seatY = CatPhysics::SeatAnchor.y - scruff * 22.0f + lieS * 10.0f;
+        float fallAngle = -dizzyFall * 1.46f + std::sin(physics.time * 9.5f) * 0.16f * preWobble;
+        float fallShiftX = dizzyFall * 56.0f;
+        float fallShiftY = dizzyFall * 20.0f;
+        bool isClassic = isClassicBlack(skin) || (skin.builtIn && skin.id == "builtin:1") || isBuiltInPatterned(skin);
+        float sharedSleepHead = isClassic ? (standardBuild().headLift - buildOf(skin).headLift) * lieS : 0.0f;
+
+        Pt headCenter = {
+            seatX + physics.bodyTilt.value * 36.0f + physics.headYaw.value * kurorig::HeadShiftPerYaw - lieS * 4.0f,
+            126.0f + buildOf(skin).headLift + sharedSleepHead - scruff * 22.0f + physics.headOffsetY.value + physics.headPitch.value * 4.8f + breath * 1.1f + lieS * 60.0f
+        };
+
+        const bool holdingGamepad = skin.supportsGamepad() && physics.holdsGamepad();
         cairo_save(cr);
         if (dizzy > 0.01f) {
             cairo_translate(cr, seatX + fallShiftX, seatY + fallShiftY);
@@ -547,16 +569,42 @@ public:
             cairo_restore(cr);
         }
 
+        if (!effects) return;
         if (holdingGamepad && settings.showKeyBadges) drawGamepadBadges(cr, seatX, physics, settings.flipHorizontal);
         if (!holdingGamepad && !physics.floatingKeycaps.empty() && !seatedOnlyPass()) {
             drawFloatingKeycaps(cr, physics, settings.flipHorizontal);
         }
         drawSparkles(cr, physics, settings.eyeTheme, settings.flipHorizontal);
-        cairo_restore(cr);
+    }
 
-        if (settings.isEditMode) {
-            drawEditOverlay(cr, settings.scale, settings.rotationDeg, settings.flipHorizontal);
+    // Skin-swap transition: the new cat slides in from the left, the two cats bump heads,
+    // then the old cat slides out to the right (shared/SkinSwap.hpp drives the timing).
+    static void drawSkinSwap(cairo_t* cr, const CatPhysics& physics, const CatSettings& settings,
+                             const SkinSpec& oldSkin, const SkinSpec& newSkin, const skinswap::Pose& pose) {
+        drawSwapCat(cr, physics, settings, oldSkin, pose.oldX, pose.oldLiftY, pose.oldScale, pose.oldAlpha);
+        drawSwapCat(cr, physics, settings, newSkin, pose.newX, pose.newLiftY, pose.newScale, 1.0f);
+        if (!physics.floatingKeycaps.empty()) drawFloatingKeycaps(cr, physics, settings.flipHorizontal);
+        drawSparkles(cr, physics, settings.eyeTheme, settings.flipHorizontal);
+    }
+
+    static void drawSwapCat(cairo_t* cr, const CatPhysics& physics, const CatSettings& settings, const SkinSpec& skin,
+                            float offsetX, float liftY, float scale, float alpha) {
+        if (alpha <= 0.02f) return;
+        cairo_save(cr);
+        cairo_translate(cr, offsetX, liftY);
+        if (std::fabs(scale - 1.0f) > 0.001f) {
+            cairo_translate(cr, CatPhysics::SeatAnchor.x, CatPhysics::SeatAnchor.y);
+            cairo_scale(cr, scale, scale);
+            cairo_translate(cr, -CatPhysics::SeatAnchor.x, -CatPhysics::SeatAnchor.y);
         }
+        const bool fade = alpha < 0.999f;
+        if (fade) cairo_push_group(cr);
+        drawStandardCatAndEffects(cr, physics, settings, skin, false);
+        if (fade) {
+            cairo_pop_group_to_source(cr);
+            cairo_paint_with_alpha(cr, alpha);
+        }
+        cairo_restore(cr);
     }
 
     static void drawGamepad(cairo_t* cr, float seatX, const CatPhysics& physics, bool outline) {

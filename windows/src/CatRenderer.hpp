@@ -358,15 +358,9 @@ public:
             g.ScaleTransform(-1.0f, 1.0f);
         }
 
-        float breath = std::sin(physics.time * 2.1f) * 1.6f;
-        float seatX = CatPhysics::SeatAnchor.x + physics.bodyShiftX.value;
         float scruff = std::clamp(physics.scruffDrag.value, 0.0f, 1.0f);
         float lie = std::clamp(physics.lieIntensity.value, 0.0f, 1.0f);
         float dizzy = std::clamp(physics.dizzyIntensity.value, 0.0f, 1.0f);
-        float lieS = lie * lie * (3.0f - 2.0f * lie);
-        float dizzyFallRaw = std::clamp((dizzy - 0.50f) / 0.50f, 0.0f, 1.0f);
-        float dizzyFall = dizzyFallRaw * dizzyFallRaw * (3.0f - 2.0f * dizzyFallRaw);
-        float preWobble = std::clamp((dizzy - 0.12f) / 0.38f, 0.0f, 1.0f) * (1.0f - dizzyFall);
 
         if (skin.renderStyle == SkinRenderStyle::Beagle) {
             drawBeagleScene(g, physics, skin, kbSkin, settings);
@@ -408,18 +402,6 @@ public:
             return;
         }
 
-        float seatY = CatPhysics::SeatAnchor.y - scruff * 22.0f + lieS * 10.0f;
-        float fallAngle = -dizzyFall * 1.46f + std::sin(physics.time * 9.5f) * 0.16f * preWobble;
-        float fallShiftX = dizzyFall * 56.0f;
-        float fallShiftY = dizzyFall * 20.0f;
-        bool isClassic = isClassicBlack(skin) || isSiamese(skin) || isShorthair(skin) || isOrangeWhite(skin);
-        float sharedSleepHead = isClassic ? (standardBuild().headLift - buildOf(skin).headLift) * lieS : 0.0f;
-
-        Pt headCenter = {
-            seatX + physics.bodyTilt.value * 36.0f + physics.headYaw.value * kurorig::HeadShiftPerYaw - lieS * 4.0f,
-            126.0f + buildOf(skin).headLift + sharedSleepHead + physics.headOffsetY.value + physics.headPitch.value * 4.8f + breath * 1.1f - scruff * 22.0f + lieS * 60.0f
-        };
-
         // 1. Mini White Mouse OR Graphics Tablet (when drawing tablet/stylus is connected!)
         const bool holdingGamepad = skin.supportsGamepad() && physics.holdsGamepad();
         if (!holdingGamepad) {
@@ -433,6 +415,47 @@ public:
             }
             drawKeyboard(g, physics, kbSkin, settings.eyeTheme, settings.showKeyLegends, settings.showsKeyboardMarquee(), settings.flipHorizontal);
         }
+
+        const skinswap::Tracker& swap = physics.skinSwap;
+        if (swap.active() && !physics.holdsGamepad()) {
+            drawSkinSwap(g, physics, settings, *swap.fromSkin(), skin, skinswap::poseAt(swap.elapsed()));
+        } else {
+            drawStandardCatAndEffects(g, physics, settings, skin, true);
+        }
+
+        g.Restore(flipState);
+
+        if (settings.isEditMode) {
+            drawEditOverlay(g, settings.scale, settings.rotationDeg, settings.flipHorizontal);
+        }
+    }
+
+    // Seated cat body plus dizzy stars; `effects` also draws the shared badges/keycaps/sparkles,
+    // which the skin-swap transition paints once on top of both cats.
+    static void drawStandardCatAndEffects(Gdiplus::Graphics& g, const CatPhysics& physics, const CatSettings& settings,
+                                          const SkinSpec& skin, bool effects) {
+        using namespace Gdiplus;
+        float breath = std::sin(physics.time * 2.1f) * 1.6f;
+        float seatX = CatPhysics::SeatAnchor.x + physics.bodyShiftX.value;
+        float scruff = std::clamp(physics.scruffDrag.value, 0.0f, 1.0f);
+        float lie = std::clamp(physics.lieIntensity.value, 0.0f, 1.0f);
+        float dizzy = std::clamp(physics.dizzyIntensity.value, 0.0f, 1.0f);
+        float lieS = lie * lie * (3.0f - 2.0f * lie);
+        float dizzyFallRaw = std::clamp((dizzy - 0.50f) / 0.50f, 0.0f, 1.0f);
+        float dizzyFall = dizzyFallRaw * dizzyFallRaw * (3.0f - 2.0f * dizzyFallRaw);
+        float preWobble = std::clamp((dizzy - 0.12f) / 0.38f, 0.0f, 1.0f) * (1.0f - dizzyFall);
+        float seatY = CatPhysics::SeatAnchor.y - scruff * 22.0f + lieS * 10.0f;
+        float fallAngle = -dizzyFall * 1.46f + std::sin(physics.time * 9.5f) * 0.16f * preWobble;
+        float fallShiftX = dizzyFall * 56.0f;
+        float fallShiftY = dizzyFall * 20.0f;
+        bool isClassic = isClassicBlack(skin) || isSiamese(skin) || isShorthair(skin) || isOrangeWhite(skin);
+        float sharedSleepHead = isClassic ? (standardBuild().headLift - buildOf(skin).headLift) * lieS : 0.0f;
+
+        Pt headCenter = {
+            seatX + physics.bodyTilt.value * 36.0f + physics.headYaw.value * kurorig::HeadShiftPerYaw - lieS * 4.0f,
+            126.0f + buildOf(skin).headLift + sharedSleepHead + physics.headOffsetY.value + physics.headPitch.value * 4.8f + breath * 1.1f - scruff * 22.0f + lieS * 60.0f
+        };
+        const bool holdingGamepad = skin.supportsGamepad() && physics.holdsGamepad();
 
         GraphicsState fallState = g.Save();
         if (dizzy > 0.01f) {
@@ -565,6 +588,7 @@ public:
             g.Restore(ss);
         }
 
+        if (!effects) return;
         // 9. Floating Keycap Badges (keyboard + mouse clicks)
         if (holdingGamepad && settings.showKeyBadges) drawGamepadBadges(g, seatX, physics, settings.flipHorizontal);
         if (!holdingGamepad && !physics.floatingKeycaps.empty() && !seatedOnlyPass()) {
@@ -573,12 +597,74 @@ public:
 
         // 10. Subtle Petting Sparkles & Sleep Z
         drawSparkles(g, physics, settings.eyeTheme, settings.flipHorizontal);
+    }
 
-        g.Restore(flipState);
+    // Skin-swap transition: the new cat slides in from the left, the two cats bump heads,
+    // then the old cat slides out to the right (shared/SkinSwap.hpp drives the timing).
+    static void drawSkinSwap(Gdiplus::Graphics& g, const CatPhysics& physics, const CatSettings& settings,
+                             const SkinSpec& oldSkin, const SkinSpec& newSkin, const skinswap::Pose& pose) {
+        drawSwapCat(g, physics, settings, oldSkin, pose.oldX, pose.oldLiftY, pose.oldScale, pose.oldAlpha);
+        drawSwapCat(g, physics, settings, newSkin, pose.newX, pose.newLiftY, pose.newScale, 1.0f);
+        if (!physics.floatingKeycaps.empty()) drawFloatingKeycaps(g, physics, settings.flipHorizontal);
+        drawSparkles(g, physics, settings.eyeTheme, settings.flipHorizontal);
+    }
 
-        if (settings.isEditMode) {
-            drawEditOverlay(g, settings.scale, settings.rotationDeg, settings.flipHorizontal);
+    static void drawSwapCat(Gdiplus::Graphics& g, const CatPhysics& physics, const CatSettings& settings, const SkinSpec& skin,
+                            float offsetX, float liftY, float scale, float alpha) {
+        using namespace Gdiplus;
+        if (alpha <= 0.02f) return;
+        GraphicsState st = g.Save();
+        g.TranslateTransform(offsetX, liftY);
+        if (std::fabs(scale - 1.0f) > 0.001f) {
+            g.TranslateTransform(CatPhysics::SeatAnchor.x, CatPhysics::SeatAnchor.y);
+            g.ScaleTransform(scale, scale);
+            g.TranslateTransform(-CatPhysics::SeatAnchor.x, -CatPhysics::SeatAnchor.y);
         }
+        if (alpha >= 0.999f) {
+            drawStandardCatAndEffects(g, physics, settings, skin, false);
+            g.Restore(st);
+            return;
+        }
+        // Fade through a private layer: cachedScratchBitmap() may be reused by the cat drawing itself.
+        constexpr float pad = 60.0f;
+        const float x = -pad, y = -pad, w = CatPhysics::CanvasWidth + pad * 2.0f, h = CatPhysics::CanvasHeight + pad * 2.0f;
+        Matrix mat;
+        g.GetTransform(&mat);
+        REAL m[6] = {};
+        mat.GetElements(m);
+        float ss = std::clamp(std::max(std::hypot(m[0], m[1]), std::hypot(m[2], m[3])), 0.35f, 3.0f);
+        int bw = std::max(1, (int)std::ceil(w * ss));
+        int bh = std::max(1, (int)std::ceil(h * ss));
+        Bitmap layer(bw, bh, PixelFormat32bppPARGB);
+        if (layer.GetLastStatus() != Ok) {
+            drawStandardCatAndEffects(g, physics, settings, skin, false);
+            g.Restore(st);
+            return;
+        }
+        {
+            Graphics lg(&layer);
+            lg.Clear(Color(0, 0, 0, 0));
+            lg.SetSmoothingMode(SmoothingModeHighQuality);
+            lg.SetPixelOffsetMode(PixelOffsetModeHighQuality);
+            lg.SetCompositingQuality(CompositingQualityHighQuality);
+            lg.SetInterpolationMode(g.GetInterpolationMode());
+            lg.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+            lg.ScaleTransform((float)bw / w, (float)bh / h);
+            lg.TranslateTransform(-x, -y);
+            drawStandardCatAndEffects(lg, physics, settings, skin, false);
+        }
+        ColorMatrix cm = { {
+            { 1.0f, 0.0f, 0.0f, 0.0f,  0.0f },
+            { 0.0f, 1.0f, 0.0f, 0.0f,  0.0f },
+            { 0.0f, 0.0f, 1.0f, 0.0f,  0.0f },
+            { 0.0f, 0.0f, 0.0f, alpha, 0.0f },
+            { 0.0f, 0.0f, 0.0f, 0.0f,  1.0f }
+        } };
+        ImageAttributes ia;
+        ia.SetColorMatrix(&cm, ColorMatrixFlagsDefault, ColorAdjustTypeBitmap);
+        PointF dest[3] = { PointF(x, y), PointF(x + w, y), PointF(x, y + h) };
+        g.DrawImage(&layer, dest, 3, 0.0f, 0.0f, (REAL)bw, (REAL)bh, UnitPixel, &ia);
+        g.Restore(st);
     }
 
     static void drawGamepad(Gdiplus::Graphics& g, float seatX, const CatPhysics& physics, bool outline) {

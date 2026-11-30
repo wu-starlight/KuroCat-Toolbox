@@ -219,6 +219,7 @@ struct RenderedPoseSnapshot {
     int tail10 = 0, purr100 = 0, happy100 = 0;
     int sparkleCount = 0, zzzCount = 0, noteCount = 0;
     int music100 = 0, musicPhase20 = 0, marquee20 = 0;
+    int skinSwapMs = -1;
 
     bool operator==(const RenderedPoseSnapshot& o) const {
         return w == o.w && h == o.h &&
@@ -237,7 +238,8 @@ struct RenderedPoseSnapshot {
                breath100 == o.breath100 && blink100 == o.blink100 && sleep100 == o.sleep100 &&
                tail10 == o.tail10 && purr100 == o.purr100 && happy100 == o.happy100 &&
                sparkleCount == o.sparkleCount && zzzCount == o.zzzCount && noteCount == o.noteCount &&
-               music100 == o.music100 && musicPhase20 == o.musicPhase20 && marquee20 == o.marquee20;
+               music100 == o.music100 && musicPhase20 == o.musicPhase20 && marquee20 == o.marquee20 &&
+               skinSwapMs == o.skinSwapMs;
     }
 };
 
@@ -2360,6 +2362,7 @@ enum CtrlId : int {
     ID_CHK_LEGENDS,
     ID_CHK_MARQUEE,
     ID_CHK_LEVEL_KEYBOARD,
+    ID_CHK_SKIN_SWAP,
     ID_TYPING_LIMB_COMBO,
     ID_TABLET_COMBO,
     ID_CHK_TOPMOST,
@@ -2537,6 +2540,7 @@ void rebuildCombosAndSync(AppState& app) {
     setChk(ID_CHK_LEGENDS, app.settings.showKeyLegends);
     setChk(ID_CHK_MARQUEE, app.settings.keyboardMarquee);
     setChk(ID_CHK_LEVEL_KEYBOARD, app.settings.levelKeyboard);
+    setChk(ID_CHK_SKIN_SWAP, app.settings.skinSwapAnimation);
     setChk(ID_CHK_TOPMOST, app.settings.alwaysOnTop);
     setChk(ID_CHK_AUTOHIDE_FS, app.settings.autoHideFullscreen);
     setChk(ID_CHK_AUTO_HEADPHONES, app.settings.autoHeadphonesOnMusic);
@@ -3073,6 +3077,10 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                         KeyboardLayout::levelKeyboard() = app->settings.levelKeyboard;
                         app->settings.saveToRegistry();
                         break;
+                    case ID_CHK_SKIN_SWAP:
+                        app->settings.skinSwapAnimation = isChk(id);
+                        app->settings.saveToRegistry();
+                        break;
                     case ID_CHK_TOPMOST:
                         app->settings.alwaysOnTop = isChk(id);
                         applyWindowScaleAndPosition(*app, false, true);
@@ -3335,6 +3343,8 @@ void showSettingsWindow(AppState& app) {
         y += dy;
         addTabCtrl(1, L"BUTTON", tr(L"始终保持狩猎姿态", L"Always Stay in Hunting Pose", L"Всегда в охотничьей позе"),
                    BS_AUTOCHECKBOX | WS_TABSTOP, xL, y, 220, 22, ID_CHK_ALWAYS_HUNT);
+        addTabCtrl(1, L"BUTTON", tr(L"换肤动画（新猫滑入并顶头换位）", L"Skin Swap Animation", L"Анимация смены скина"),
+                   BS_AUTOCHECKBOX | WS_TABSTOP, xR, y, 216, 22, ID_CHK_SKIN_SWAP);
         y += dy + 6;
         addTabCtrl(1,L"STATIC",tr(L"手柄模式",L"Gamepad Layout",L"Геймпад"),SS_LEFT,xL,y+3,96,20,0);
         const auto padCb = addTabCtrl(1,L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_TABSTOP,140,y,344,160,ID_GAMEPAD_COMBO);
@@ -4450,6 +4460,7 @@ void tickAndRender(AppState& app) {
         app.physics = CatPhysics();
         app.physics.totalPetSessions = pets;
     }
+    app.physics.skinSwap.update(curSkin, dt, app.settings.skinSwapAnimation);
 
     // Smart Click-Through + Petting Detection
     if (!app.isDragging && app.activeResizeCorner < 0 && !app.isRotating) {
@@ -4563,6 +4574,7 @@ void tickAndRender(AppState& app) {
     curPose.music100 = (int)std::lround(app.physics.musicIntensity * 100.0f);
     curPose.musicPhase20 = (app.physics.musicIntensity > 0.01f) ? (int)std::lround(app.physics.musicPhase * 20.0f) : 0;
     curPose.marquee20 = app.settings.showsKeyboardMarquee() ? (int)std::lround(app.physics.marqueePhase * 20.0f) : 0;
+    curPose.skinSwapMs = app.physics.isSkinSwapping() ? (int)std::lround(app.physics.skinSwap.elapsed() * 1000.0f) : -1;
 
     if (!app.forceRedraw && curPose == app.lastRenderedPose) {
         return;
@@ -4621,7 +4633,8 @@ double desiredFrameInterval(const AppState& app, double now) {
                   (now - app.input.lastMouseMoveTime < 1.5) ||
                   (now - app.input.lastMouseClickTime < 1.5) ||
                   app.physics.petHeadIntensity > 0.05f ||
-                  app.physics.petBodyIntensity > 0.05f;
+                  app.physics.petBodyIntensity > 0.05f ||
+                  app.physics.isSkinSwapping();
     if (active) return FRAME_INTERVAL; // 60 Hz when active
     // Keep the headphone animation at 30 Hz after keyboard and mouse input stops (#52).
     if (app.physics.musicIntensity > 0.01f || app.physics.isMusicPlaying) return 1.0 / 30.0;
