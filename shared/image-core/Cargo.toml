@@ -9,6 +9,23 @@ crate-type = ["staticlib", "rlib"]
 
 [dependencies]
 fast_image_resize = "=6.2.0"
+# `default-features = false` disables `nasm_simd`: mozjpeg-sys is compiled from
+# plain C, so no `nasm` assembler is required on any build machine.
+mozjpeg = { version = "0.10", default-features = false }
+# Library-only optic: no CLI / zopfli defaults; `parallel` keeps rayon enabled
+# for multi-threaded deflate while presets 1 / 2 / 4 map to Fast / Standard / Max.
+oxipng = { version = "9", default-features = false, features = ["parallel"] }
+# MIT, alpha-aware palette quantization. Never `imagequant` / `libimagequant` (GPL).
+exoquant = "0.2"
+# Used to write indexed-color PLTE + tRNS PNGs before handing them to oxipng.
+png = "0.17"
+image = { version = "0.25", default-features = false, features = [
+    "png",
+    "jpeg",
+    "gif",
+    "tiff",
+    "bmp",
+] }
 
 [profile.release]
 opt-level = "s"
