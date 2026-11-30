@@ -1888,6 +1888,79 @@ check(
     "pinned panels can be raised above a floating library"
 )
 
+// MARK: - Sticky Notes v2 minors: insertion padding, caret parking, Esc policy
+
+do {
+    let token = "![image](noty-img://ABC)"
+    let text = "hello world" as NSString
+    let mid = NSRange(location: 5, length: 0)
+    check(
+        StickyImageEditing.paddedInsertion(tokens: token, in: text, replacing: mid)
+            == "\n" + token + "\n",
+        "mid-line image insertion is padded on both sides"
+    )
+    check(
+        StickyImageEditing.paddedInsertion(
+            tokens: token, in: text, replacing: NSRange(location: 0, length: 0)
+        ) == token + "\n",
+        "line-start image insertion only pads after"
+    )
+    check(
+        StickyImageEditing.paddedInsertion(
+            tokens: token, in: text, replacing: NSRange(location: text.length, length: 0)
+        ) == "\n" + token,
+        "EOF image insertion only pads before"
+    )
+    check(
+        StickyImageEditing.paddedInsertion(
+            tokens: token, in: "" as NSString, replacing: NSRange(location: 0, length: 0)
+        ) == token,
+        "empty note image insertion has no padding"
+    )
+    check(
+        StickyImageEditing.paddedInsertion(
+            tokens: token, in: text, replacing: NSRange(location: 0, length: text.length)
+        ) == token,
+        "replacing the whole line needs no padding"
+    )
+}
+
+do {
+    let token = "![image](noty-img://ABC)"
+    let tokenRange = NSRange(location: 0, length: (token as NSString).length)
+    let withNewline = (token + "\n") as NSString
+    check(
+        StickyImageEditing.isParked(
+            caret: NSMaxRange(tokenRange) + 1,
+            tokenRange: tokenRange,
+            text: withNewline
+        ),
+        "caret after a trailing newline belongs to the image"
+    )
+    let eof = token as NSString
+    check(
+        StickyImageEditing.isParked(
+            caret: NSMaxRange(tokenRange), tokenRange: tokenRange, text: eof
+        ),
+        "caret at EOF belongs to the image"
+    )
+    check(
+        StickyImageEditing.isParked(
+            caret: NSMaxRange(tokenRange) + 1, tokenRange: tokenRange, text: eof
+        ) == false,
+        "caret past EOF does not belong to the image"
+    )
+}
+
+check(
+    PinnedEscapePolicy.action(isFinding: true) == .closeFind,
+    "pinned Esc closes the find bar first"
+)
+check(
+    PinnedEscapePolicy.action(isFinding: false) == .dismiss,
+    "pinned Esc dismisses when no find bar is open"
+)
+
 if failures > 0 {
     print("\(failures) failure(s)")
     exit(1)

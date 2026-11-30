@@ -68,6 +68,43 @@ enum StickyImageTokenParser {
     }
 }
 
+// MARK: - Insertion and caret helpers
+
+enum StickyImageEditing {
+    /// Image tokens are line tokens. Add a newline only where the caret is
+    /// mid-line, so the picture never overlaps text that was already there.
+    static func paddedInsertion(
+        tokens: String,
+        in text: NSString,
+        replacing range: NSRange
+    ) -> String {
+        let prefix: String
+        if range.location > 0, text.character(at: range.location - 1) != 10 {
+            prefix = "\n"
+        } else {
+            prefix = ""
+        }
+        let suffix: String
+        let end = NSMaxRange(range)
+        if end < text.length, text.character(at: end) != 10 {
+            suffix = "\n"
+        } else {
+            suffix = ""
+        }
+        return prefix + tokens + suffix
+    }
+
+    /// A caret parked after an image token belongs to it whether or not the
+    /// token was followed by a newline (newline is not inserted at EOF).
+    static func isParked(caret: Int, tokenRange: NSRange, text: NSString) -> Bool {
+        let end = NSMaxRange(tokenRange)
+        if end < text.length, text.character(at: end) == 10 {
+            return caret == end + 1
+        }
+        return caret == end
+    }
+}
+
 // MARK: - Per-storage image store
 
 /// Images live as plain files under `<storageDir>/images/`, one `<UUID>.<ext>`
@@ -699,8 +736,10 @@ final class NoteImageOverlayManager: NSObject {
     }
 
     var selectedImageID: String? {
-        guard let key = parkedKey() else { return nil }
-        return slots[key]?.id
+        guard let tv = textView, let storage = tv.textStorage else { return nil }
+        let text = storage.string as NSString
+        guard let range = parkedTokenRange(in: text) else { return nil }
+        return slots.first { $0.value.tokenRange == range }?.value.id
     }
 
     func attach(to textView: TaskTextView, scrollView: NSScrollView) {
@@ -900,7 +939,7 @@ final class NoteImageOverlayManager: NSObject {
         guard let tv = textView, let storage = tv.textStorage else { return false }
         let tokens = StickyImageTokenParser.tokens(in: storage.string)
         guard !tokens.isEmpty else { return false }
-        let currentRange = slots[parkedKey() ?? ""]?.tokenRange
+        let currentRange = parkedTokenRange(in: storage.string as NSString)
         let ordered = tokens.sorted { $0.range.location < $1.range.location }
 
         let target: StickyImageToken?
@@ -1084,11 +1123,15 @@ final class NoteImageOverlayManager: NSObject {
         tv.window?.makeFirstResponder(tv)
     }
 
-    private func parkedKey() -> String? {
+    private func parkedTokenRange(in text: NSString) -> NSRange? {
         guard let parked = parkedCaret else { return nil }
         return slots.first {
-            NSMaxRange($0.value.tokenRange) + (($0.value.tokenRange.length > 0) ? 1 : 0) == parked
-        }?.key
+            StickyImageEditing.isParked(
+                caret: parked,
+                tokenRange: $0.value.tokenRange,
+                text: text
+            )
+        }?.value.tokenRange
     }
 
     private func removeAll() {

@@ -666,10 +666,6 @@ final class StickyNotesStore: ObservableObject {
         notes.first { $0.id == id }
     }
 
-    var sortedNotes: [StickyNote] {
-        ordered(notes)
-    }
-
     /// Notes shown in the deck, in order. Archived notes never appear here.
     var activeNotes: [StickyNote] {
         ordered(notes.filter { !$0.archived })
@@ -678,13 +674,6 @@ final class StickyNotesStore: ObservableObject {
     /// Notes shown in the library's archive tab, newest edit first.
     var archivedNotes: [StickyNote] {
         notes.filter(\.archived).sorted { $0.modified > $1.modified }
-    }
-
-    var activeNote: StickyNote? {
-        if let id = selectedNoteID, let note = note(id: id), !note.archived {
-            return note
-        }
-        return activeNotes.first
     }
 
     private func ordered(_ list: [StickyNote]) -> [StickyNote] {
@@ -769,17 +758,6 @@ final class StickyNotesStore: ObservableObject {
               notes[index].textDirection != direction else { return }
         notes[index].textDirection = direction
         notes[index].modified = Date().timeIntervalSince1970
-        scheduleSave()
-    }
-
-    func delete(id: String) {
-        pendingUndo = nil
-        undoWork?.cancel()
-        undoWork = nil
-        guard let index = notes.firstIndex(where: { $0.id == id }) else { return }
-        notes.remove(at: index)
-        pinnedIDs.remove(id)
-        if selectedNoteID == id { selectedNoteID = activeNotes.first?.id }
         scheduleSave()
     }
 

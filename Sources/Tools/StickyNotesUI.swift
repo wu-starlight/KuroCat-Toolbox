@@ -7,6 +7,24 @@ import Combine
 // DeckViews.swift / FloatingNote.swift were re-arranged for KuroCat's
 // on-demand deck: no edge pill, no idle tucking, and session-only pinning.
 
+// MARK: - Pinned Esc policy
+
+enum PinnedEscapeAction: Equatable {
+    case closeFind
+    case dismiss
+}
+
+enum PinnedEscapePolicy {
+    static func action(isFinding: Bool) -> PinnedEscapeAction {
+        isFinding ? .closeFind : .dismiss
+    }
+}
+
+@available(macOS 15.0, *)
+final class PinnedNoteModel: ObservableObject {
+    @Published var isFinding = false
+}
+
 // MARK: - Search
 
 enum StickyNoteSearch {
@@ -624,6 +642,7 @@ final class PinnedNotePanel: NSPanel {
 struct PinnedNoteView: View {
     let noteID: String
     @ObservedObject var store: StickyNotesStore
+    @ObservedObject var model: PinnedNoteModel
     let onUnpin: () -> Void
     let onNewNote: () -> Void
     let onDelete: () -> Void
@@ -631,8 +650,6 @@ struct PinnedNoteView: View {
     var onArchive: () -> Void = {}
     var onOpenLibrary: () -> Void = {}
     var onModalPanelVisibilityChanged: (Bool) -> Void = { _ in }
-
-    @State private var isFinding = false
 
     private var note: StickyNote? {
         if let live = store.note(id: noteID) { return live }
@@ -648,7 +665,7 @@ struct PinnedNoteView: View {
             StickyNoteCardView(
                 noteID: noteID,
                 store: store,
-                isFinding: $isFinding,
+                isFinding: $model.isFinding,
                 autofocus: true,
                 showsSpine: false,
                 showsHeader: true,
@@ -704,12 +721,11 @@ final class PinnedNoteManager: NSObject, NSWindowDelegate {
     }
 
     private var panels: [String: PinnedNotePanel] = [:]
+    private var models: [String: PinnedNoteModel] = [:]
     private var store: StickyNotesStore?
     private var observation: AnyCancellable?
     private(set) var isHidden = false
     var defaultColorIndex = 0
-    /// Injected by the tool so a pinned card can open the library window.
-    var onOpenLibrary: ((URL) -> Void)?
 
     var pinnedCount: Int { panels.count }
 
@@ -743,14 +759,25 @@ final class PinnedNoteManager: NSObject, NSWindowDelegate {
         guard panels.count < Self.maximumPanels else { return }
 
         let frame = CGRect(origin: origin, size: size)
+        let model = PinnedNoteModel()
+        models[noteID] = model
         let panel = PinnedNotePanel(contentRect: frame)
         panel.noteID = noteID
         panel.level = level
         panel.delegate = self
-        panel.onEscape = { [weak self] in self?.dismiss(noteID) }
+        panel.onEscape = { [weak self, weak model] in
+            guard let self, let model else { return }
+            switch PinnedEscapePolicy.action(isFinding: model.isFinding) {
+            case .closeFind:
+                model.isFinding = false
+            case .dismiss:
+                self.dismiss(noteID)
+            }
+        }
         panel.contentView = NSHostingView(rootView: PinnedNoteView(
             noteID: noteID,
             store: store,
+            model: model,
             onUnpin: { [weak self] in self?.dismiss(noteID) },
             onNewNote: { [weak self] in self?.createPinnedNote(store: store) },
             onDelete: { [weak self] in
@@ -763,7 +790,13 @@ final class PinnedNoteManager: NSObject, NSWindowDelegate {
                 self?.dismiss(noteID)
             },
             onOpenLibrary: { [weak self] in
-                self?.onOpenLibrary?(store.storageDir)
+                // Open directly from the manager so the button keeps working
+                // across ToolRegistry.reload() without a tool-owned closure.
+                StickyNotesLibraryWindow.shared(for: store.storageDir).show(
+                    mode: .all,
+                    store: store,
+                    defaultColorIndex: self?.defaultColorIndex ?? 0
+                )
             },
             onModalPanelVisibilityChanged: { [weak panel] visible in
                 panel?.level = visible ? .normal : level
@@ -832,6 +865,7 @@ final class PinnedNoteManager: NSObject, NSWindowDelegate {
     }
 
     func dismiss(_ noteID: String) {
+        models.removeValue(forKey: noteID)
         guard let panel = panels.removeValue(forKey: noteID) else { return }
         store?.setPinned(false, id: noteID)
         panel.delegate = nil

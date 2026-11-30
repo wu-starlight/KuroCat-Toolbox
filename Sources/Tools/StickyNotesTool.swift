@@ -361,7 +361,6 @@ final class StickyNotesTool: NSObject, KuroTool, KuroToolType {
         let toast = StickyUndoToastController.shared(for: options.storageDir)
         toast.attach(to: created)
         undoToast = toast
-        pinnedManager.onOpenLibrary = { [weak self] _ in self?.openLibrary(mode: .all) }
         store = created
         return created
     }

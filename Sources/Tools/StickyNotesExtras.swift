@@ -630,8 +630,11 @@ private struct StickyLibraryView: View {
             Divider()
             HStack(spacing: 12) {
                 Button {
-                    _ = store.create(defaultColorIndex: defaultColorIndex)
+                    let created = store.create(defaultColorIndex: defaultColorIndex)
+                    guard store.note(id: created.id) != nil else { return }
                     mode = .all
+                    query = ""
+                    selection = created.id
                 } label: {
                     Label(L("新建便签", "New Note", "Новая заметка"), systemImage: "plus")
                         .font(.system(size: 11.5))

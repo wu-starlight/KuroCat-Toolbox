@@ -422,8 +422,13 @@ final class TaskTextView: NSTextView {
         let tokens = ids.map { StickyImageTokenParser.token(id: $0, width: nil) }
             .joined(separator: "\n")
         let range = selectedRange()
-        guard shouldChangeText(in: range, replacementString: tokens) else { return }
-        insertText(tokens, replacementRange: range)
+        let insertion = StickyImageEditing.paddedInsertion(
+            tokens: tokens,
+            in: string as NSString,
+            replacing: range
+        )
+        guard shouldChangeText(in: range, replacementString: insertion) else { return }
+        insertText(insertion, replacementRange: range)
     }
 
     override func deleteBackward(_ sender: Any?) {
