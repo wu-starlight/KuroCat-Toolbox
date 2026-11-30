@@ -942,6 +942,17 @@ check(AnnotationRenderer.intensityRange(for: .blur) == 4...24, "blur intensity r
 
 // MARK: - Final review regressions
 
+// Only normal application windows (layer 0) are snappable; Dock (layer 20) and
+// Window Server menu bar (layer 24) must not become the selection.
+check(CaptureWindowFilter.isSnappable(layer: 0, alpha: 1, width: 400, height: 300),
+      "layer-0 app window is snappable")
+check(!CaptureWindowFilter.isSnappable(layer: 20, alpha: 1, width: 2560, height: 1440),
+      "Dock layer is not snappable")
+check(!CaptureWindowFilter.isSnappable(layer: 24, alpha: 1, width: 2560, height: 30),
+      "menu bar layer is not snappable")
+check(!CaptureWindowFilter.isSnappable(layer: 0, alpha: 0, width: 400, height: 300),
+      "transparent window is not snappable")
+
 // Switching the active screen lets a new drag clamp to that screen (not the start screen).
 do {
     let screenB = CaptureScreenGeometry(

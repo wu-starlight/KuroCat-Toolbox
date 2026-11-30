@@ -12,14 +12,26 @@ enum CaptureToolbarAction {
 private final class ToolbarButton: NSButton {
     var onPress: (() -> Void)?
     var swatchColor: RGBAColor?
+    /// Color swatches paint their own background; skip the state chrome.
+    var managesBackground = true
+    var isActive = false {
+        didSet { refreshAppearance() }
+    }
+
+    private var isHovered = false
+    private var hoverArea: NSTrackingArea?
 
     init(symbol: String?, title: String?, tooltip: String) {
         super.init(frame: .zero)
         self.title = title ?? ""
         if let symbol {
-            image = NSImage(systemSymbolName: symbol, accessibilityDescription: tooltip)
+            let configuration = NSImage.SymbolConfiguration(pointSize: 15, weight: .regular)
+            image = NSImage(
+                systemSymbolName: symbol,
+                accessibilityDescription: tooltip
+            )?.withSymbolConfiguration(configuration)
             imagePosition = .imageOnly
-            imageScaling = .scaleProportionallyDown
+            imageScaling = .scaleProportionallyUpOrDown
         }
         isBordered = false
         bezelStyle = .regularSquare
@@ -38,8 +50,62 @@ private final class ToolbarButton: NSButton {
         fatalError("init(coder:) has not been implemented")
     }
 
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverArea { removeTrackingArea(hoverArea) }
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        hoverArea = area
+    }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .pointingHand)
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        refreshAppearance()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        refreshAppearance()
+    }
+
+    override func highlight(_ flag: Bool) {
+        super.highlight(flag)
+        refreshAppearance()
+    }
+
+    func refreshAppearance() {
+        guard managesBackground else { return }
+        let background: NSColor
+        if isActive {
+            background = NSColor.systemBlue.withAlphaComponent(0.88)
+        } else if isHighlighted {
+            background = NSColor.controlAccentColor.withAlphaComponent(0.30)
+        } else if isHovered {
+            background = NSColor.controlAccentColor.withAlphaComponent(0.14)
+        } else {
+            background = .clear
+        }
+        layer?.backgroundColor = background.cgColor
+        contentTintColor = isActive ? .white : .labelColor
+    }
+
     @objc private func press() {
         onPress?()
+    }
+}
+
+private final class ToolbarSecondaryBar: NSView {
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .arrow)
     }
 }
 
@@ -48,7 +114,7 @@ final class CaptureToolbarView: NSView {
     var onStyleChanged: ((AnnotationStyle) -> Void)?
 
     private let mainStack = NSStackView()
-    private let secondaryBar = NSView()
+    private let secondaryBar = ToolbarSecondaryBar()
     private let secondaryStack = NSStackView()
 
     private var toolButtons: [AnnotationTool: ToolbarButton] = [:]
@@ -73,10 +139,10 @@ final class CaptureToolbarView: NSView {
         (.ellipse, "circle"),
         (.polyline, "line.diagonal"),
         (.arrow, "arrow.up.right"),
-        (.pen, "pencil"),
+        (.pen, "pencil.tip"),
         (.highlighter, "highlighter"),
-        (.mosaic, "square.grid.3x3.fill"),
-        (.text, "textformat"),
+        (.mosaic, "checkerboard.rectangle"),
+        (.text, "character"),
         (.eraser, "eraser")
     ]
 
@@ -242,11 +308,7 @@ final class CaptureToolbarView: NSView {
         currentStyle = style
         currentTool = activeTool
         for (tool, button) in toolButtons {
-            let active = tool == activeTool
-            button.layer?.backgroundColor = active
-                ? NSColor.systemBlue.withAlphaComponent(0.85).cgColor
-                : NSColor.clear.cgColor
-            button.contentTintColor = active ? .white : .labelColor
+            button.isActive = tool == activeTool
         }
         undoButton?.isEnabled = canUndo
         redoButton?.isEnabled = canRedo
@@ -265,12 +327,18 @@ final class CaptureToolbarView: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? {
         guard !isHidden, alphaValue > 0 else { return nil }
         if !secondaryBar.isHidden, let superview {
-            let local = secondaryBar.convert(point, from: superview)
-            if let hit = secondaryBar.hitTest(local) {
+            // `point` is in this view's superview coordinates; secondaryBar's
+            // superview is this view, so convert exactly one level into self.
+            let inToolbar = convert(point, from: superview)
+            if let hit = secondaryBar.hitTest(inToolbar) {
                 return hit
             }
         }
         return super.hitTest(point)
+    }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .arrow)
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -358,6 +426,7 @@ final class CaptureToolbarView: NSView {
 
         for color in Self.palette {
             let button = ToolbarButton(symbol: nil, title: nil, tooltip: "")
+            button.managesBackground = false
             button.wantsLayer = true
             button.layer?.cornerRadius = 9
             button.layer?.backgroundColor = NSColor(

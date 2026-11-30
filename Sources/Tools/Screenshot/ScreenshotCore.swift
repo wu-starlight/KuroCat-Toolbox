@@ -92,6 +92,17 @@ enum CaptureCoordinates {
     }
 }
 
+// MARK: - Window snapping filter
+
+enum CaptureWindowFilter {
+    /// Window snapping only targets normal application windows. System chrome
+    /// such as the Dock (layer 20) and the menu bar (layer 24) can be
+    /// full-screen or full-width and would otherwise swallow every hit.
+    static func isSnappable(layer: Int, alpha: Double, width: CGFloat, height: CGFloat) -> Bool {
+        layer == 0 && alpha > 0 && width >= 16 && height >= 16
+    }
+}
+
 // MARK: - Magnifier
 
 enum MagnifierMath {

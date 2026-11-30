@@ -61,13 +61,15 @@ enum ScreenCaptureEngine {
         for info in rawList {
             guard let number = info[kCGWindowNumber as String] as? Int,
                   let layer = info[kCGWindowLayer as String] as? Int,
-                  layer >= 0,
                   let alpha = info[kCGWindowAlpha as String] as? Double,
-                  alpha > 0,
                   let boundsDict = info[kCGWindowBounds as String] as? [String: Any],
                   let quartzRect = CGRect(dictionaryRepresentation: boundsDict as CFDictionary),
-                  quartzRect.width >= 16,
-                  quartzRect.height >= 16 else {
+                  CaptureWindowFilter.isSnappable(
+                    layer: layer,
+                    alpha: alpha,
+                    width: quartzRect.width,
+                    height: quartzRect.height
+                  ) else {
                 continue
             }
 

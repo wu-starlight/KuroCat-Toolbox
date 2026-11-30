@@ -59,6 +59,7 @@ final class CaptureCanvasView: NSView {
     private var draftObject: AnnotationObject?
     private var eraserPoints: [CGPoint] = []
     private var polylinePreview: CGPoint?
+    private var shiftWasDown = false
 
     private var textEditor: NSTextView?
     private var textEditingObjectID: UUID?
@@ -211,6 +212,25 @@ final class CaptureCanvasView: NSView {
         var objects = session.document.objects
         if let draft = draftObject {
             objects.append(draft)
+        }
+        if dragMode == .eraser, eraserPoints.count >= 2 {
+            let preview = EraseStroke(
+                points: eraserPoints.map { localSelectionPoint($0) },
+                width: session.style.lineWidth
+            )
+            objects = objects.map { object in
+                let touches = preview.points.contains {
+                    AnnotationHitTesting.objectContains(
+                        object,
+                        point: $0,
+                        tolerance: preview.width / 2 + 4
+                    )
+                }
+                guard touches else { return object }
+                var copy = object
+                copy.eraseStrokes.append(preview)
+                return copy
+            }
         }
         AnnotationRenderer.draw(
             objects: objects,
@@ -782,12 +802,14 @@ final class CaptureCanvasView: NSView {
     }
 
     override func flagsChanged(with event: NSEvent) {
-        if event.modifierFlags.contains(.shift) {
-            session.magnifierUsesRGB = true
-        } else {
-            session.magnifierUsesRGB = false
+        // Shift is a toggle (press to switch HEX/RGB), not a momentary hold:
+        // releasing Shift must not flip the readout back.
+        let shiftDown = event.modifierFlags.contains(.shift)
+        if shiftDown && !shiftWasDown {
+            session.magnifierUsesRGB.toggle()
+            if isEditingText == false { refresh() }
         }
-        if isEditingText == false { refresh() }
+        shiftWasDown = shiftDown
         super.flagsChanged(with: event)
     }
 
