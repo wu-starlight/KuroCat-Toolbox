@@ -632,6 +632,9 @@ final class ToolPreferences {
     private let iconSizeKey = "KuroCat.ToolIconSize"
     private let copyPathKey = "KuroCat.ToolCopyPathModifiers"
     private let terminalKey = "KuroCat.ToolTerminalModifiers"
+    private let noteFontNameKey = "KuroCat.NoteFontName"
+    private let noteFontSizeKey = "KuroCat.NoteFontSize"
+    private let noteMarkdownEnabledKey = "KuroCat.NoteMarkdownEnabled"
 
     private struct Overrides: Codable {
         var showHidden: [String: Bool] = [:]
@@ -735,6 +738,30 @@ final class ToolPreferences {
 
     func setTerminalModifiers(_ value: UInt32) {
         defaults.set(Int(value), forKey: terminalKey)
+    }
+
+    // MARK: Note display preferences
+
+    /// PostScript name of the note body face; `""` means the system font.
+    var noteFontName: String {
+        get { defaults.string(forKey: noteFontNameKey) ?? "" }
+        set { defaults.set(newValue, forKey: noteFontNameKey) }
+    }
+
+    /// Body point size, clamped to the range the editor was designed around.
+    var noteFontSize: CGFloat {
+        get {
+            let stored = (defaults.object(forKey: noteFontSizeKey) as? NSNumber)?.doubleValue ?? 13.5
+            return CGFloat(min(24, max(10, stored)))
+        }
+        set {
+            defaults.set(Double(min(24, max(10, newValue))), forKey: noteFontSizeKey)
+        }
+    }
+
+    var noteMarkdownEnabled: Bool {
+        get { defaults.object(forKey: noteMarkdownEnabledKey) as? Bool ?? true }
+        set { defaults.set(newValue, forKey: noteMarkdownEnabledKey) }
     }
 }
 

@@ -1324,6 +1324,177 @@ do {
     check(cascaded == CGPoint(x: preferred.x + 24, y: preferred.y - 24), "pinned panels cascade by 24 pt")
 }
 
+// MARK: - Sticky Notes v2 Task 1: archive, reorder, undo delete, display prefs, quick capture
+
+// v1 notes.json (no "archived" field) decodes cleanly without a corrupt backup.
+do {
+    let dir = makeTempDir("sticky-v1-compat")
+    let payload = """
+    {"version":1,"selectedNoteId":"legacy-1","notes":[{"id":"legacy-1","title":"","body":"old body","color":2,"order":0,"textDirection":"automatic","created":1,"modified":2}]}
+    """
+    try Data(payload.utf8).write(to: dir.appendingPathComponent("notes.json"), options: .atomic)
+    if #available(macOS 15.0, *) {
+        let store = StickyNotesStore(storageDir: dir)
+        store.loadIfNeeded()
+        check(store.notes.count == 1, "v1 notes.json decodes one note")
+        check(store.notes.first?.archived == false, "missing archived field defaults to false")
+        let files = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
+        check(
+            !files.contains(where: { $0.hasPrefix("notes.corrupt-") }),
+            "v1 notes.json is not treated as corrupt"
+        )
+    }
+} catch {
+    check(false, "v1 compat setup failed: \(error)")
+}
+
+if #available(macOS 15.0, *) {
+    // Archive removes from activeNotes, clears pin, and keeps the sole active blank note.
+    do {
+        let dir = makeTempDir("sticky-archive")
+        let store = StickyNotesStore(storageDir: dir)
+        store.loadIfNeeded()
+        let first = store.create()
+        store.updateBody(id: first.id, body: "first body")
+        let second = store.create()
+        store.updateBody(id: second.id, body: "second body")
+        store.setPinned(true, id: first.id)
+        store.setArchived(true, id: first.id)
+        check(store.activeNotes.contains(where: { $0.id == first.id }) == false, "archived note leaves activeNotes")
+        check(store.archivedNotes.contains(where: { $0.id == first.id }), "archived note enters archivedNotes")
+        check(store.pinnedIDs.contains(first.id) == false, "archived note is unpinned")
+
+        let blank = store.create()
+        store.setArchived(true, id: second.id)
+        check(store.activeNotes.map(\.id) == [blank.id], "only blank note stays active")
+        store.cleanupUnusedBlankNote(id: blank.id)
+        check(
+            store.notes.contains(where: { $0.id == blank.id }),
+            "sole active blank note survives while archived notes exist"
+        )
+    }
+
+    // Drag reorder rewrites order and survives a flush + reload.
+    do {
+        let dir = makeTempDir("sticky-reorder")
+        let store = StickyNotesStore(storageDir: dir)
+        store.loadIfNeeded()
+        let a = store.create()
+        let b = store.create()
+        let c = store.create()
+        store.reorderActive(fromID: a.id, toID: c.id)
+        check(store.activeNotes.map(\.id) == [a.id, c.id, b.id], "reorder moves grabbed tile to target slot")
+        store.flushAll()
+        let reloaded = StickyNotesStore(storageDir: dir)
+        reloaded.loadIfNeeded()
+        check(reloaded.activeNotes.map(\.id) == [a.id, c.id, b.id], "reorder survives reload")
+    }
+
+    // Soft delete protects image references and undo removes the auto blank placeholder.
+    do {
+        let dir = makeTempDir("sticky-undo")
+        let store = StickyNotesStore(storageDir: dir)
+        store.loadIfNeeded()
+        let note = store.create()
+        store.updateBody(id: note.id, body: "![image](noty-img://ABC-123) hello")
+        check(store.referencedImageIDs().contains("ABC-123"), "referenced ids include image token")
+
+        store.softDelete(id: note.id, undoWindow: 10, ensureNonEmptyDeck: true)
+        check(store.pendingUndo != nil, "soft delete sets pendingUndo")
+        check(store.referencedImageIDs().contains("ABC-123"), "pending delete protects its image ids")
+        check(store.notes.count == 1, "soft delete of last note creates a placeholder")
+        let restored = store.undoDelete()
+        check(restored?.id == note.id, "undo restores the deleted note")
+        check(store.notes.count == 1, "undo removes the blank placeholder")
+        check(store.notes.first?.id == note.id, "restored note is the only note")
+        check(store.pendingUndo == nil, "undo clears pendingUndo")
+
+        store.softDelete(id: note.id, undoWindow: 10, ensureNonEmptyDeck: true)
+        store.commitPendingDelete()
+        check(store.pendingUndo == nil, "commit clears pendingUndo")
+        check(
+            store.referencedImageIDs().contains("ABC-123") == false,
+            "committed delete releases its image ids"
+        )
+    }
+
+    // Image tokens never leak into the derived title or preview.
+    check(
+        StickyNote.derivedTitle(from: "![image](noty-img://ABC-123)\nHello") == "Hello",
+        "derived title skips image tokens"
+    )
+    var imageOnly = StickyNote()
+    imageOnly.body = "![image|300](noty-img://ABC-123)"
+    check(imageOnly.preview.isEmpty, "preview strips sized image tokens")
+}
+
+// Quick Capture hotkey + display preferences.
+check(
+    KeyComboValidator.defaultQuickCaptureCombo.display == "⇧⌘Space",
+    "quick capture combo is shift-command-space"
+)
+check(
+    StickyNotesHotKeys.quickCaptureBindingID(for: "sticky-notes") == "sticky-notes#quickCapture",
+    "quick capture binding id is namespaced"
+)
+check(
+    StickyNotesHotKeys.toolID(fromQuickCaptureBindingID: "sticky-notes#quickCapture") == "sticky-notes",
+    "quick capture binding id round-trips"
+)
+
+do {
+    let (hkDefaults, hkSuite) = freshDefaults("quick-capture-seed")
+    defer { hkDefaults.removePersistentDomain(forName: hkSuite) }
+    let hk = HotKeyStore(defaults: hkDefaults)
+    let id = StickyNotesHotKeys.quickCaptureBindingID(for: "sticky-notes")
+    hk.seedDefaultQuickCaptureIfNeeded(firstStickyNotesID: "sticky-notes")
+    check(hk.binding(for: id)?.keyCode == 49, "quick capture seeded keyCode")
+    check(hk.binding(for: id)?.modifiers == UInt32(cmdKey | shiftKey), "quick capture seeded modifiers")
+    hk.seedDefaultQuickCaptureIfNeeded(firstStickyNotesID: "sticky-notes")
+    check(hk.binding(for: id)?.keyCode == 49, "quick capture is seeded only once")
+
+    let (existingDefaults, existingSuite) = freshDefaults("quick-capture-existing")
+    defer { existingDefaults.removePersistentDomain(forName: existingSuite) }
+    let existingStore = HotKeyStore(defaults: existingDefaults)
+    existingStore.setBinding(
+        HotKeyBinding(keyCode: 1, modifiers: UInt32(optionKey | cmdKey), savedAt: 1),
+        for: id
+    )
+    existingStore.seedDefaultQuickCaptureIfNeeded(firstStickyNotesID: "sticky-notes")
+    check(
+        existingStore.binding(for: id)?.keyCode == 1,
+        "quick capture seeding does not clobber an existing binding"
+    )
+}
+
+do {
+    let (prefDefaults, prefSuite) = freshDefaults("note-display-prefs")
+    defer { prefDefaults.removePersistentDomain(forName: prefSuite) }
+    let prefs = ToolPreferences(defaults: prefDefaults)
+    check(prefs.noteFontSize == 13.5, "note font size defaults to 13.5")
+    check(prefs.noteFontName == "", "note font name defaults to system")
+    check(prefs.noteMarkdownEnabled, "note Markdown defaults on")
+
+    prefs.noteFontSize = 5
+    check(prefs.noteFontSize == 10, "note font size clamps up to 10")
+    prefs.noteFontSize = 30
+    check(prefs.noteFontSize == 24, "note font size clamps down to 24")
+    prefs.noteFontName = "Menlo-Regular"
+    prefs.noteMarkdownEnabled = false
+
+    let reloaded = ToolPreferences(defaults: prefDefaults)
+    check(reloaded.noteFontName == "Menlo-Regular", "note font name persists")
+    check(reloaded.noteMarkdownEnabled == false, "note Markdown toggle persists")
+    check(reloaded.noteFontSize == 24, "note font size persists")
+}
+
+check(StickyNotesInk.faces.count >= 1, "at least the system face is available")
+check(StickyNotesInk.faces.first?.bodyName == "", "system face is first")
+check(
+    StickyNotesInk.body(13, fontName: "").pointSize == 13,
+    "system font honours point size"
+)
+
 if failures > 0 {
     print("\(failures) failure(s)")
     exit(1)

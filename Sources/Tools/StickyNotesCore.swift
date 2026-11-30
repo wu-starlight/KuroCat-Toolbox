@@ -239,15 +239,140 @@ enum StickyTasks {
 
 // MARK: - Ink
 
-/// The editor uses the system face so KuroCat needs no bundled fonts; keeping
-/// the resolver in one place means the editor and card headers agree.
+/// One face offered for note bodies. `bodyName` is a PostScript name; `""`
+/// means the system font.
+struct StickyNoteFace: Equatable, Identifiable {
+    let name: String
+    let bodyName: String
+    let tabName: String
+    let bump: CGFloat
+
+    var id: String { bodyName }
+
+    var localizedName: String {
+        bodyName.isEmpty ? L("系统", "System", "Системный") : name
+    }
+}
+
+/// Noty's nine curated note faces, filtered to those actually installed so the
+/// menu never offers something that would silently fall back.
 enum StickyNotesInk {
-    static func body(_ size: CGFloat) -> NSFont {
-        .systemFont(ofSize: size)
+    static let allFaces: [StickyNoteFace] = [
+        StickyNoteFace(name: "System", bodyName: "", tabName: "", bump: 0),
+        StickyNoteFace(name: "Noteworthy", bodyName: "Noteworthy-Light",
+                       tabName: "Noteworthy-Bold", bump: 1.5),
+        StickyNoteFace(name: "Bradley Hand", bodyName: "BradleyHandITCTT-Bold",
+                       tabName: "BradleyHandITCTT-Bold", bump: 1.5),
+        StickyNoteFace(name: "Marker Felt", bodyName: "MarkerFelt-Thin",
+                       tabName: "MarkerFelt-Wide", bump: 1),
+        StickyNoteFace(name: "Chalkboard", bodyName: "ChalkboardSE-Light",
+                       tabName: "ChalkboardSE-Bold", bump: 0),
+        StickyNoteFace(name: "Avenir Next", bodyName: "AvenirNext-Regular",
+                       tabName: "AvenirNext-DemiBold", bump: 0),
+        StickyNoteFace(name: "New York", bodyName: "NewYork-Regular",
+                       tabName: "NewYork-Semibold", bump: 0),
+        StickyNoteFace(name: "Georgia", bodyName: "Georgia",
+                       tabName: "Georgia-Bold", bump: 0),
+        StickyNoteFace(name: "Menlo", bodyName: "Menlo-Regular",
+                       tabName: "Menlo-Bold", bump: -1)
+    ]
+
+    static let faces: [StickyNoteFace] =
+        allFaces.filter { $0.bodyName.isEmpty || NSFont(name: $0.bodyName, size: 12) != nil }
+
+    static func face(for fontName: String) -> StickyNoteFace {
+        guard !fontName.isEmpty else { return faces[0] }
+        return faces.first { $0.bodyName == fontName } ?? faces[0]
     }
 
-    static func bodyFont(_ size: CGFloat) -> Font {
-        .system(size: size)
+    static func body(_ size: CGFloat, fontName: String = "") -> NSFont {
+        let face = face(for: fontName)
+        let adjusted = max(1, size + face.bump)
+        guard !face.bodyName.isEmpty else { return .systemFont(ofSize: adjusted) }
+        return NSFont(name: face.bodyName, size: adjusted) ?? .systemFont(ofSize: adjusted)
+    }
+
+    static func bodyFont(_ size: CGFloat, fontName: String = "") -> Font {
+        let face = face(for: fontName)
+        let adjusted = max(1, size + face.bump)
+        guard !face.bodyName.isEmpty else { return .system(size: adjusted) }
+        return .custom(face.bodyName, size: adjusted)
+    }
+}
+
+// MARK: - Display preferences
+
+/// Shared, observable note display settings. The editor observes this object,
+/// so changing a face or size updates open decks immediately without reloading
+/// the whole tool registry.
+@available(macOS 15.0, *)
+final class StickyNotesDisplayPrefs: ObservableObject {
+    static let shared = StickyNotesDisplayPrefs()
+
+    private let defaults: UserDefaults
+
+    @Published var fontName: String {
+        didSet { defaults.set(fontName, forKey: Self.fontNameKey) }
+    }
+
+    @Published var fontSize: CGFloat {
+        didSet {
+            let clamped = min(Self.maximumFontSize, max(Self.minimumFontSize, fontSize))
+            if clamped != fontSize {
+                fontSize = clamped
+                return
+            }
+            defaults.set(Double(clamped), forKey: Self.fontSizeKey)
+        }
+    }
+
+    @Published var markdownEnabled: Bool {
+        didSet { defaults.set(markdownEnabled, forKey: Self.markdownEnabledKey) }
+    }
+
+    static let minimumFontSize: CGFloat = 10
+    static let maximumFontSize: CGFloat = 24
+    static let fontStep: CGFloat = 1.5
+    static let fontNameKey = "KuroCat.NoteFontName"
+    static let fontSizeKey = "KuroCat.NoteFontSize"
+    static let markdownEnabledKey = "KuroCat.NoteMarkdownEnabled"
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        fontName = defaults.string(forKey: Self.fontNameKey) ?? ""
+        let stored = (defaults.object(forKey: Self.fontSizeKey) as? NSNumber)?.doubleValue ?? 13.5
+        fontSize = CGFloat(min(Self.maximumFontSize, max(Self.minimumFontSize, stored)))
+        markdownEnabled = defaults.object(forKey: Self.markdownEnabledKey) as? Bool ?? true
+    }
+
+    func stepFontSize(by delta: CGFloat) {
+        fontSize = min(Self.maximumFontSize,
+                       max(Self.minimumFontSize, fontSize + delta))
+    }
+}
+
+// MARK: - Image tokens (plain-text view)
+
+/// Minimal token reader used by the model layer. `StickyNotesImages.swift`
+/// owns the full parser and store; this keeps title/preview/cleanup helpers
+/// independent of the AppKit image engine.
+enum StickyNoteImageTokens {
+    static let scheme = "noty-img"
+
+    private static let regex = try! NSRegularExpression(
+        pattern: "!\\[image(?:\\|[0-9]+(?:\\.[0-9]+)?)?\\]\\(noty-img://([A-Za-z0-9-]+)\\)"
+    )
+
+    static func ids(in text: String) -> [String] {
+        let ns = text as NSString
+        let full = NSRange(location: 0, length: ns.length)
+        return regex.matches(in: text, range: full).map { ns.substring(with: $0.range(at: 1)) }
+    }
+
+    static func stripping(from text: String) -> String {
+        let ns = text as NSString
+        let full = NSRange(location: 0, length: ns.length)
+        return regex.stringByReplacingMatches(in: text, range: full, withTemplate: "")
     }
 }
 
@@ -260,6 +385,8 @@ struct StickyNote: Identifiable, Hashable, Codable {
     var color: Int = 0
     var order: Double = 0
     var textDirection: StickyNoteTextDirection = .automatic
+    /// Archived notes are kept on disk but never appear in the deck.
+    var archived: Bool = false
     /// Last dragged floating-panel frame, remembered only as a hint for the
     /// next session's pin. Never an active pinned state.
     var pinnedX: Double?
@@ -269,14 +396,50 @@ struct StickyNote: Identifiable, Hashable, Codable {
     var created: TimeInterval = Date().timeIntervalSince1970
     var modified: TimeInterval = Date().timeIntervalSince1970
 
+    init() {}
+
+    private enum CodingKeys: String, CodingKey {
+        case id, title, body, color, order, textDirection, archived
+        case pinnedX, pinnedY, pinnedWidth, pinnedHeight
+        case created, modified
+    }
+
+    /// Hand-written decode so v1 `notes.json` files (which predate `archived`)
+    /// keep working without being treated as corrupt.
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        title = try container.decode(String.self, forKey: .title)
+        body = try container.decode(String.self, forKey: .body)
+        color = try container.decode(Int.self, forKey: .color)
+        order = try container.decode(Double.self, forKey: .order)
+        textDirection = try container.decodeIfPresent(
+            StickyNoteTextDirection.self,
+            forKey: .textDirection
+        ) ?? .automatic
+        archived = try container.decodeIfPresent(Bool.self, forKey: .archived) ?? false
+        pinnedX = try container.decodeIfPresent(Double.self, forKey: .pinnedX)
+        pinnedY = try container.decodeIfPresent(Double.self, forKey: .pinnedY)
+        pinnedWidth = try container.decodeIfPresent(Double.self, forKey: .pinnedWidth)
+        pinnedHeight = try container.decodeIfPresent(Double.self, forKey: .pinnedHeight)
+        created = try container.decodeIfPresent(TimeInterval.self, forKey: .created)
+            ?? Date().timeIntervalSince1970
+        modified = try container.decodeIfPresent(TimeInterval.self, forKey: .modified)
+            ?? created
+    }
+
     var palette: StickyNoteColor { StickyNoteColor.at(color) }
 
     var hasCustomTitle: Bool {
         !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    static func strippingImageTokens(_ text: String) -> String {
+        StickyNoteImageTokens.stripping(from: text)
+    }
+
     static func derivedTitle(from body: String) -> String {
-        for raw in body.split(whereSeparator: \.isNewline) {
+        for raw in strippingImageTokens(body).split(whereSeparator: \.isNewline) {
             var clean = String(raw).trimmingCharacters(in: .whitespaces)
                 .replacingOccurrences(of: "^#{1,6}\\s*", with: "", options: .regularExpression)
             clean = StickyTasks.stripped(clean)
@@ -311,7 +474,8 @@ struct StickyNote: Identifiable, Hashable, Codable {
     }
 
     var preview: String {
-        let lines = body.split(whereSeparator: \.isNewline).map(String.init)
+        let lines = Self.strippingImageTokens(body)
+            .split(whereSeparator: \.isNewline).map(String.init)
             .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
         let rest = (hasCustomTitle ? lines : Array(lines.dropFirst()))
             .joined(separator: " ")
@@ -415,17 +579,35 @@ final class StickyNotesStore: ObservableObject {
         return store
     }
 
+    struct PendingDelete: Equatable {
+        let note: StickyNote
+        /// Blank note created to keep an emptied deck alive; removed on undo.
+        let placeholderID: String?
+        let deadline: Date
+    }
+
     let storageDir: URL
     private(set) var hasLoaded = false
+    /// True when `notes.json` decoded cleanly (or did not exist yet). Orphan
+    /// image cleanup must never run after a corrupt-file fallback.
+    private(set) var didLoadCleanly = false
 
     @Published private(set) var notes: [StickyNote] = []
     @Published var selectedNoteID: String?
     /// Session-only pin state. Never decoded from notes.json.
     @Published private(set) var pinnedIDs: Set<String> = []
+    /// A deletion inside its undo window. The note is not in `notes` yet.
+    @Published private(set) var pendingUndo: PendingDelete?
+    /// Drives the deck header's "Saving… / Saved" indicator.
+    @Published private(set) var isSaving = false
 
     var onToast: ((String) -> Void)?
+    /// Installed by the image engine once it exists; kept as a closure so the
+    /// model layer compiles and tests without AppKit image plumbing.
+    var onCommitOrphanSweep: (() -> Void)?
 
     private var saveWork: DispatchWorkItem?
+    private var undoWork: DispatchWorkItem?
 
     var fileURL: URL {
         storageDir.appendingPathComponent("notes.json")
@@ -441,15 +623,21 @@ final class StickyNotesStore: ObservableObject {
         guard !hasLoaded else { return }
         hasLoaded = true
         try? FileManager.default.createDirectory(at: storageDir, withIntermediateDirectories: true)
-        guard FileManager.default.fileExists(atPath: fileURL.path) else { return }
+        guard FileManager.default.fileExists(atPath: fileURL.path) else {
+            didLoadCleanly = true
+            return
+        }
         do {
             let data = try Data(contentsOf: fileURL)
             let payload = try JSONDecoder().decode(Payload.self, from: data)
             notes = payload.notes
             selectedNoteID = payload.selectedNoteId.flatMap { id in
                 notes.contains(where: { $0.id == id }) ? id : nil
-            } ?? notes.first?.id
+            } ?? activeNotes.first?.id
+            didLoadCleanly = true
+            sweepOrphansIfSafe()
         } catch {
+            didLoadCleanly = false
             backUpCorruptFile()
             notes = []
             selectedNoteID = nil
@@ -479,14 +667,43 @@ final class StickyNotesStore: ObservableObject {
     }
 
     var sortedNotes: [StickyNote] {
-        notes.sorted {
+        ordered(notes)
+    }
+
+    /// Notes shown in the deck, in order. Archived notes never appear here.
+    var activeNotes: [StickyNote] {
+        ordered(notes.filter { !$0.archived })
+    }
+
+    /// Notes shown in the library's archive tab, newest edit first.
+    var archivedNotes: [StickyNote] {
+        notes.filter(\.archived).sorted { $0.modified > $1.modified }
+    }
+
+    var activeNote: StickyNote? {
+        if let id = selectedNoteID, let note = note(id: id), !note.archived {
+            return note
+        }
+        return activeNotes.first
+    }
+
+    private func ordered(_ list: [StickyNote]) -> [StickyNote] {
+        list.sorted {
             if $0.order != $1.order { return $0.order < $1.order }
             return $0.modified > $1.modified
         }
     }
 
-    var activeNote: StickyNote? {
-        selectedNoteID.flatMap(note(id:)) ?? sortedNotes.first
+    /// Every image id referenced by live notes, including a pending undo.
+    func referencedImageIDs() -> Set<String> {
+        var ids = Set<String>()
+        for note in notes {
+            ids.formUnion(StickyNoteImageTokens.ids(in: note.body))
+        }
+        if let pendingUndo {
+            ids.formUnion(StickyNoteImageTokens.ids(in: pendingUndo.note.body))
+        }
+        return ids
     }
 
     // MARK: Mutations
@@ -497,7 +714,7 @@ final class StickyNotesStore: ObservableObject {
         var fresh = StickyNote()
         fresh.color = ((defaultColorIndex % StickyNoteColor.all.count) + StickyNoteColor.all.count)
             % StickyNoteColor.all.count
-        fresh.order = (notes.map(\.order).min() ?? 0) - 1
+        fresh.order = (activeNotes.map(\.order).min() ?? 0) - 1
         guard notes.count < Self.maximumNotes else { return fresh }
         notes.append(fresh)
         selectedNoteID = fresh.id
@@ -556,26 +773,171 @@ final class StickyNotesStore: ObservableObject {
     }
 
     func delete(id: String) {
+        pendingUndo = nil
+        undoWork?.cancel()
+        undoWork = nil
         guard let index = notes.firstIndex(where: { $0.id == id }) else { return }
         notes.remove(at: index)
         pinnedIDs.remove(id)
-        if selectedNoteID == id { selectedNoteID = sortedNotes.first?.id }
+        if selectedNoteID == id { selectedNoteID = activeNotes.first?.id }
         scheduleSave()
     }
 
     /// Drop a still-blank note created just for the empty deck, but only when
-    /// the library would not become empty.
+    /// another active note would remain. Archived notes do not count.
     func cleanupUnusedBlankNote(id: String) {
-        guard notes.count > 1,
-              let index = notes.firstIndex(where: { $0.id == id }) else { return }
+        guard activeNotes.count > 1,
+              let index = notes.firstIndex(where: { $0.id == id }),
+              !notes[index].archived else { return }
         let note = notes[index]
         let blank = note.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && note.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         guard blank else { return }
         notes.remove(at: index)
         pinnedIDs.remove(id)
-        if selectedNoteID == id { selectedNoteID = sortedNotes.first?.id }
+        if selectedNoteID == id { selectedNoteID = activeNotes.first?.id }
         scheduleSave()
+    }
+
+    // MARK: Archive / reorder
+
+    func setArchived(_ archived: Bool, id: String) {
+        loadIfNeeded()
+        guard let index = notes.firstIndex(where: { $0.id == id }),
+              notes[index].archived != archived else { return }
+        notes[index].archived = archived
+        notes[index].modified = Date().timeIntervalSince1970
+        if archived {
+            pinnedIDs.remove(id)
+            if selectedNoteID == id { selectedNoteID = activeNotes.first?.id }
+        } else if selectedNoteID == nil {
+            selectedNoteID = id
+        }
+        scheduleSave()
+    }
+
+    /// Move an active note to another active note's slot, then rewrite the
+    /// whole active order to strict `0..<n`.
+    func reorderActive(fromID: String, toID: String) {
+        loadIfNeeded()
+        var list = activeNotes
+        guard let from = list.firstIndex(where: { $0.id == fromID }),
+              let to = list.firstIndex(where: { $0.id == toID }),
+              from != to else { return }
+        let item = list.remove(at: from)
+        list.insert(item, at: min(to, list.count))
+        for (order, note) in list.enumerated() {
+            guard let index = notes.firstIndex(where: { $0.id == note.id }) else { continue }
+            notes[index].order = Double(order)
+        }
+        scheduleSave()
+    }
+
+    // MARK: Soft delete with undo
+
+    /// Remove a note and start its undo window. When the deck would become
+    /// empty, a blank placeholder keeps it alive; `undoDelete()` deletes it.
+    func softDelete(
+        id: String,
+        undoWindow: TimeInterval = 10,
+        ensureNonEmptyDeck: Bool = false,
+        defaultColorIndex: Int = 0
+    ) {
+        loadIfNeeded()
+        commitPendingDelete()
+        guard let index = notes.firstIndex(where: { $0.id == id }) else { return }
+        let removed = notes.remove(at: index)
+        pinnedIDs.remove(id)
+        if selectedNoteID == id { selectedNoteID = activeNotes.first?.id }
+
+        var placeholderID: String?
+        if ensureNonEmptyDeck, activeNotes.isEmpty {
+            let placeholder = makeBlankNote(defaultColorIndex: defaultColorIndex)
+            placeholderID = placeholder.id
+        }
+
+        pendingUndo = PendingDelete(
+            note: removed,
+            placeholderID: placeholderID,
+            deadline: Date().addingTimeInterval(max(0, undoWindow))
+        )
+        scheduleUndoCommit(after: undoWindow)
+        scheduleSave()
+    }
+
+    @discardableResult
+    func undoDelete() -> StickyNote? {
+        guard let pending = pendingUndo else { return nil }
+        undoWork?.cancel()
+        undoWork = nil
+        pendingUndo = nil
+
+        if let placeholderID = pending.placeholderID,
+           let index = notes.firstIndex(where: { $0.id == placeholderID }) {
+            let placeholder = notes[index]
+            let blank = placeholder.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && placeholder.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            if blank {
+                notes.remove(at: index)
+                pinnedIDs.remove(placeholderID)
+            }
+        }
+        if !notes.contains(where: { $0.id == pending.note.id }) {
+            notes.append(pending.note)
+        }
+        selectedNoteID = pending.note.id
+        scheduleSave()
+        return note(id: pending.note.id)
+    }
+
+    /// Permanently finalize a soft delete (timer expired or another delete).
+    func commitPendingDelete() {
+        guard pendingUndo != nil else { return }
+        undoWork?.cancel()
+        undoWork = nil
+        pendingUndo = nil
+        sweepOrphansIfSafe()
+        scheduleSave()
+    }
+
+    /// Permanent deletion from the archive view — no undo toast.
+    func deletePermanently(id: String) {
+        loadIfNeeded()
+        if pendingUndo?.note.id == id { commitPendingDelete() }
+        guard let index = notes.firstIndex(where: { $0.id == id }) else { return }
+        notes.remove(at: index)
+        pinnedIDs.remove(id)
+        if selectedNoteID == id {
+            selectedNoteID = activeNotes.first?.id ?? archivedNotes.first?.id
+        }
+        sweepOrphansIfSafe()
+        scheduleSave()
+    }
+
+    private func makeBlankNote(defaultColorIndex: Int) -> StickyNote {
+        var fresh = StickyNote()
+        let count = StickyNoteColor.all.count
+        fresh.color = ((defaultColorIndex % count) + count) % count
+        fresh.order = (activeNotes.map(\.order).min() ?? 0) - 1
+        guard notes.count < Self.maximumNotes else { return fresh }
+        notes.append(fresh)
+        selectedNoteID = fresh.id
+        return fresh
+    }
+
+    private func scheduleUndoCommit(after window: TimeInterval) {
+        undoWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.pendingUndo != nil else { return }
+            self.commitPendingDelete()
+        }
+        undoWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0.01, window), execute: work)
+    }
+
+    private func sweepOrphansIfSafe() {
+        guard didLoadCleanly else { return }
+        onCommitOrphanSweep?()
     }
 
     func setPinned(_ pinned: Bool, id: String, frame: CGRect? = nil) {
@@ -610,6 +972,9 @@ final class StickyNotesStore: ObservableObject {
 
     private func scheduleSave() {
         saveWork?.cancel()
+        if !isSaving {
+            DispatchQueue.main.async { [weak self] in self?.isSaving = true }
+        }
         let work = DispatchWorkItem { [weak self] in self?.flushAll() }
         saveWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
@@ -627,5 +992,6 @@ final class StickyNotesStore: ObservableObject {
         guard let data = try? JSONEncoder().encode(payload) else { return }
         try? FileManager.default.createDirectory(at: storageDir, withIntermediateDirectories: true)
         try? data.write(to: fileURL, options: .atomic)
+        DispatchQueue.main.async { [weak self] in self?.isSaving = false }
     }
 }

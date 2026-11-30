@@ -35,6 +35,13 @@ enum KeyComboValidator {
         carbonModifiers: UInt32(controlKey | optionKey)
     )
 
+    /// Quick Capture is a separate global binding so both the deck and the
+    /// capture box can be summoned independently.
+    static let defaultQuickCaptureCombo = KeyCombo(
+        keyCode: 49,
+        carbonModifiers: UInt32(cmdKey | shiftKey)
+    )
+
     private static let reserved: [(keyCode: UInt32, modifiers: UInt32)] = [
         (12, UInt32(cmdKey | shiftKey)),       // ⌘⇧Q
         (12, UInt32(controlKey | cmdKey)),     // ⌃⌘Q
@@ -91,6 +98,21 @@ enum KeyComboValidator {
     ]
 }
 
+/// Namespaced hot-key ids for the two independent sticky-notes actions.
+enum StickyNotesHotKeys {
+    private static let quickCaptureSuffix = "#quickCapture"
+
+    static func quickCaptureBindingID(for toolID: String) -> String {
+        toolID + quickCaptureSuffix
+    }
+
+    static func toolID(fromQuickCaptureBindingID id: String) -> String? {
+        guard id.hasSuffix(quickCaptureSuffix) else { return nil }
+        let toolID = String(id.dropLast(quickCaptureSuffix.count))
+        return toolID.isEmpty ? nil : toolID
+    }
+}
+
 struct HotKeyBinding: Codable, Equatable {
     let keyCode: UInt32
     let modifiers: UInt32
@@ -108,6 +130,7 @@ final class HotKeyStore {
     private let bindingsKey = "KuroCat.ToolHotkeys"
     private let seededKey = "KuroCat.ToolHotkeysSeeded"
     private let stickyNotesSeededKey = "KuroCat.ToolHotkeysStickyNotesSeeded"
+    private let quickCaptureSeededKey = "KuroCat.ToolHotkeysQuickCaptureSeeded"
     private let maximumBindings = 128
 
     init(defaults: UserDefaults = .standard) {
@@ -194,6 +217,34 @@ final class HotKeyStore {
         guard binding(for: id) == nil else { return }
 
         let combo = KeyComboValidator.defaultStickyNotesCombo
+        let allIDs = Set(allBindings().keys)
+        guard owningID(of: combo, among: allIDs) == nil else { return }
+
+        write(
+            HotKeyBinding(
+                keyCode: combo.keyCode,
+                modifiers: combo.carbonModifiers,
+                savedAt: Date().timeIntervalSince1970
+            ),
+            for: id
+        )
+    }
+
+    var hasSeededQuickCaptureDefault: Bool {
+        get { defaults.bool(forKey: quickCaptureSeededKey) }
+        set { defaults.set(newValue, forKey: quickCaptureSeededKey) }
+    }
+
+    /// Seeds `⇧⌘Space` for the first Sticky Notes tool once. An existing
+    /// binding, or a combo already owned by another tool, is left untouched;
+    /// clearing the shortcut later never re-seeds it.
+    func seedDefaultQuickCaptureIfNeeded(firstStickyNotesID: String?) {
+        guard !hasSeededQuickCaptureDefault, let toolID = firstStickyNotesID else { return }
+        hasSeededQuickCaptureDefault = true
+        let id = StickyNotesHotKeys.quickCaptureBindingID(for: toolID)
+        guard binding(for: id) == nil else { return }
+
+        let combo = KeyComboValidator.defaultQuickCaptureCombo
         let allIDs = Set(allBindings().keys)
         guard owningID(of: combo, among: allIDs) == nil else { return }
 
