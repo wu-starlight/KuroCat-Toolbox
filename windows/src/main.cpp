@@ -67,7 +67,7 @@ using std::max;
 
 namespace {
 
-constexpr const wchar_t* APP_VERSION = L"1.6.2";
+constexpr const wchar_t* APP_VERSION = L"1.6.3";
 constexpr const wchar_t* VERSION_PROP = L"KuroCatVersion"; // set on the tray owner window so newer builds can take over older ones
 constexpr const wchar_t* TRAY_OWNER_CLASS = L"KuroCatTrayOwnerClass";
 constexpr const wchar_t* OVERLAY_CLASS = L"KuroCatOverlayWindowClass";
@@ -3734,18 +3734,18 @@ void showChangelogWindow(AppState& app) {
         ? (L"Добро пожаловать в KuroCat v" + std::wstring(APP_VERSION))
         : (L"\u6B22\u8FCE\u4F7F\u7528 KuroCat v" + std::wstring(APP_VERSION) + L"\uFF01\u672C\u6B21\u6838\u5FC3\u5347\u7EA7\uFF1A");
     std::wstring body = pickLang(lang,
-        L"• 手柄模式：经典小黑猫用长尾绕三圈悬住面朝自己的手柄，单键抬同侧爪，双键抬双爪，按键实时显示气泡。首次连接可选 Xbox、PlayStation 或 Nintendo Switch，之后可在设置切换。\n\n"
-        L"• 常驻狩猎：可保持捕猎大圆眼，暂停自动睡眠和快速晃鼠触发的眩晕。\n\n"
-        L"• 三语和键帽：支持简体中文、English、Русский。键盘气泡按当前系统键盘布局显示。\n\n"
-        L"• 安全与兼容：更新安装前对照 GitHub Release 校验 SHA-256，macOS 另验签名。修复多屏全屏检测、Windows/Linux 听歌时约 30 FPS 的动画调度及 Linux Wayland 光标跟随。",
-        L"• Gamepad mode: Classic Black Cat holds a controller facing it with three tail coils. One button lifts the matching paw, two lift both, and badges show presses live. Choose Xbox, PlayStation, or Nintendo Switch on first connection or in Settings.\n\n"
-        L"• Always Hunt keeps the wide hunting eyes and pauses automatic sleep and dizziness from rapid mouse movement.\n\n"
-        L"• Chinese, English, and Russian interfaces. Keyboard badges follow the current system keyboard layout.\n\n"
-        L"• Safer updates verify GitHub Release SHA-256 before installation, plus the app signature on macOS. This release also fixes multi-monitor fullscreen detection, ~30 FPS music animation on Windows/Linux, and Wayland pointer tracking on Linux.",
-        L"• Геймпад: чёрный кот удерживает повёрнутый к нему контроллер тремя витками хвоста. Одна кнопка поднимает соответствующую лапку, две — обе. Нажатия видны в подсказках. Раскладку Xbox, PlayStation или Nintendo Switch можно выбрать при подключении и изменить в настройках.\n\n"
-        L"• Постоянная охота: кот сохраняет большие охотничьи глаза. Автоматический сон и головокружение от резких движений мыши приостанавливаются.\n\n"
-        L"• Интерфейс на китайском, английском и русском. Подсказки клавиш следуют текущей системной раскладке.\n\n"
-        L"• Перед установкой обновления сверяется SHA-256 из GitHub Release, а на macOS также проверяется подпись приложения. Исправлены полноэкранный режим на нескольких мониторах, анимация под музыку (~30 FPS на Windows и Linux) и отслеживание указателя в Wayland на Linux."
+        L"• 全皮肤手柄模式：除小豆泥、大比格两款特殊造型外，所有内置猫及导入皮肤现均支持手柄模式。缠绕手柄的尾巴复用皮肤自身的底色、渐变、条纹环纹与 v2 贴图，并修正右侧绕至正面的衔接。\n\n"
+        L"• Windows 手柄体验修复：首次连接键位选择窗置顶显示不再被后台窗口遮挡；多手柄/虚拟手柄在线时自动锁定当前实际操作的设备，并补充旧版 XInput 与 HID 报告兼容。\n\n"
+        L"• 抬手渐变爪套平滑过渡：修复渐变手臂皮肤在抬手或抓鼠标时出现水平分割线的问题，与坐姿及拎起态保持一致。\n\n"
+        L"• 比格瞳多姿态细节修正：还原源画左右耳与眼眶方向、拉宽眼距并放大常态头部、补齐睡姿后脚与拎起双后脚，拎起时头部保持稳定且四肢与尾巴围绕根部定点摆动。",
+        L"• Gamepad mode for all standard skins: All built-in cats and imported skins (excluding Douni and Beagle) now support gamepad mode. The coiled tail reuses each skin's coat color, gradient, stripes/rings, and v2 tail texture, with a continuous front bridge across the right cheek and bumper.\n\n"
+        L"• Windows gamepad fixes: The first-time layout prompt stays topmost so it won't hide behind games or browsers; active input automatically switches between XInput slots and Raw Input HID devices, with legacy XInput and padded HID report compatibility.\n\n"
+        L"• Smooth paw-cuff gradients: Fixed the hard horizontal seam when reaching or holding the mouse on gradient-arm skins.\n\n"
+        L"• Beagle pose polish: Fixed swapped ears/eyes, widened eye spacing and enlarged sitting head, restored the sleeping hind paw and both lifted hind paws, kept the lifted head steady with root-pivoted limb/tail swings, and added alternating sweat drops when angry.",
+        L"• Геймпад для всех обычных скинов: режим геймпада теперь работает на всех встроенных котах и импортированных скинах (кроме особых стилей Douni и Beagle). Обёрнутый вокруг контроллера хвост повторяет окрас, градиент, полосы и v2-текстуру скина, а дуга спереди плавно соединяется с первым витком.\n\n"
+        L"• Исправления геймпада на Windows: окно выбора раскладки при первом подключении теперь отображается поверх окон; ввод автоматически переключается на активный XInput-слот или HID-контроллер.\n\n"
+        L"• Плавный переход градиента лап: устранена резкая горизонтальная граница при поднятии лапки к мыши на скинах с градиентом.\n\n"
+        L"• Доработка поз Бигля: исправлены перепутанные уши и глаза, расширена посадка глаз и увеличена голова, возвращена задняя лапка во сне и обе задние лапки при поднятии с плавным покачиванием от корня."
     );
     showUpdateResultWindow(
         app, UpdateDialogKind::UpToDate, title, heading, body, false, false,
@@ -4340,9 +4340,10 @@ static void showGamepadPrompt(AppState& app,int recommendation) {
     if (screen) ReleaseDC(nullptr,screen);
     auto px = [&](int n) { return MulDiv(n,dpi,96); };
     RECT size{0,0,px(450),px(132)};
-    AdjustWindowRectEx(&size,style,FALSE,WS_EX_TOOLWINDOW|WS_EX_CONTROLPARENT);
+    const DWORD extendedStyle = WS_EX_TOOLWINDOW|WS_EX_CONTROLPARENT|WS_EX_TOPMOST;
+    AdjustWindowRectEx(&size,style,FALSE,extendedStyle);
     const int width = size.right-size.left, height = size.bottom-size.top;
-    auto hwnd = CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_CONTROLPARENT,cls,
+    auto hwnd = CreateWindowExW(extendedStyle,cls,
         tr(L"首次连接手柄 · 请选择键位分布",L"Gamepad Connected · Choose Button Layout",L"Геймпад подключён · Выберите раскладку"),
         style,(work.left+work.right-width)/2,(work.top+work.bottom-height)/2,width,height,
         app.settingsWnd,nullptr,instance,&app);
@@ -4371,7 +4372,7 @@ static void showGamepadPrompt(AppState& app,int recommendation) {
     ShowWindow(hwnd,SW_SHOWNOACTIVATE);
 }
 
-static void updateGamepad(AppState& app,double now,float dt,bool classic) {
+static void updateGamepad(AppState& app,double now,float dt,bool supportsGamepad) {
     const auto device = app.gamepadInput.poll(now,app.settings.gamepad.mode != 4);
     if (app.gamepadID != device.id) {
         dismissGamepadPrompt(app);
@@ -4380,9 +4381,9 @@ static void updateGamepad(AppState& app,double now,float dt,bool classic) {
         app.physics.gamepad = {};
     }
     const int layout = device.id.empty() ? 0 : app.settings.gamepad.choice(device);
-    if (device.id.empty() || layout) dismissGamepadPrompt(app);
+    if (!supportsGamepad || device.id.empty() || layout) dismissGamepadPrompt(app);
     else if (!app.gamepadDeferred) showGamepadPrompt(app,device.recommendation);
-    app.physics.gamepad.update(device.input,classic ? layout : 0,std::clamp(dt,0.0f,0.15f));
+    app.physics.gamepad.update(device.input,supportsGamepad ? layout : 0,std::clamp(dt,0.0f,0.15f));
 }
 
 bool physicsLooksSane(const CatPhysics& p) {
@@ -4436,7 +4437,7 @@ void tickAndRender(AppState& app) {
 
     const SkinSpec& curSkin = activeSkin(app);
     bool isClassicBuiltIn = (curSkin.id == "builtin:0" || curSkin.id == "builtin:1" || curSkin.id == "builtin:2" || curSkin.id == "builtin:3");
-    updateGamepad(app,now,dt,curSkin.builtIn && curSkin.id == "builtin:0");
+    updateGamepad(app,now,dt,curSkin.supportsGamepad());
     app.physics.step(dt, wr, app.input, app.settings,
                      curSkin.typingStyle == SkinTypingStyle::Douni,
                      curSkin.renderStyle == SkinRenderStyle::Douni,

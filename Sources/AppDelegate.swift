@@ -80,7 +80,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var lastAnnouncedHour: Int = -1
 
     private var currentAppVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.6.2"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.6.3"
     }
 
     /// `.accessory` apps draw no menu bar, but standard editing key equivalents
@@ -525,7 +525,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let physics = view.physics
         let skin = CatSettings.shared.activeSkin
         let wasHoldingGamepad = physics.holdsGamepad
-        updateGamepad(physics: physics, dt: dt, classic: skin.builtIn && skin.id == "builtin:0")
+        updateGamepad(physics: physics, dt: dt, supportsGamepad: skin.supportsGamepad)
         let input = InputEngine.shared
         let windowFrame = overlayWindow.frame
         let physicsFrame = overlayWindow.physicsFrameInScreen
@@ -991,7 +991,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return input
     }
 
-    private func updateGamepad(physics: CatPhysics, dt: CGFloat, classic: Bool) {
+    private func updateGamepad(physics: CatPhysics, dt: CGFloat, supportsGamepad: Bool) {
         let settings = CatSettings.shared
         let controllers = settings.gamepadMode == 4 ? [] : GCController.controllers().filter {
             $0.extendedGamepad != nil || $0.microGamepad != nil
@@ -1010,20 +1010,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let layout = settings.gamepadMode == 0
             ? settings.gamepadLayouts[id] ?? (id == "|" ? settings.gamepadDefault : 0)
             : settings.gamepadMode
-        if layout == 0 && !postponedGamepads.contains(id) {
+        if !supportsGamepad || layout != 0 {
+            dismissGamepadPrompt()
+        } else if !postponedGamepads.contains(id) {
             let sony = ["sony","playstation","dualshock","dualsense"].contains { id.contains($0) }
             let nintendo = ["nintendo","switch","joy-con"].contains { id.contains($0) }
             showGamepadPrompt(id: id, recommendation: sony ? 2 : nintendo ? 3 : 1)
-        } else if layout != 0 {
-            dismissGamepadPrompt()
         }
-        physics.gamepad.update(gamepadInput(pad), layout: classic ? layout : 0, dt: dt)
+        physics.gamepad.update(gamepadInput(pad), layout: supportsGamepad ? layout : 0, dt: dt)
     }
 
     private func showGamepadPrompt(id: String, recommendation: Int) {
         guard gamepadPrompt == nil else { return }
         let window = NSPanel(contentRect: NSRect(x: 0,y: 0,width: 450,height: 132),
-                             styleMask: [.titled,.closable],backing: .buffered,defer: false)
+                             styleMask: [.titled,.closable,.nonactivatingPanel],backing: .buffered,defer: false)
         window.title = L("首次连接手柄 · 请选择键位分布", "Gamepad Connected · Choose Button Layout", "Геймпад подключён · Выберите раскладку")
         window.appearance = NSAppearance(named: .aqua)
         window.backgroundColor = .white
@@ -1059,8 +1059,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.gamepadPicker = nil
             self.gamepadPromptID = nil
         }
+        window.level = .floating
+        window.hidesOnDeactivate = false
         window.center()
-        window.makeKeyAndOrderFront(nil)
+        window.orderFrontRegardless()
     }
 
     private func dismissGamepadPrompt() {
@@ -2357,9 +2359,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         CatSettings.shared.lastSeenChangelogVersion = currentAppVersion
         let title = L("KuroCat-Toolbox v\(currentAppVersion) 更新日志", "What's New in KuroCat-Toolbox v\(currentAppVersion)", "Что нового в KuroCat-Toolbox v\(currentAppVersion)")
         let message = L(
-            "• 手柄模式：经典小黑猫用长尾绕三圈悬住面朝自己的手柄，单键抬同侧爪，双键抬双爪，按键实时显示气泡。首次连接可选 Xbox、PlayStation 或 Nintendo Switch，之后可在设置切换。\n\n• 常驻狩猎：可保持捕猎大圆眼，暂停自动睡眠和快速晃鼠触发的眩晕。\n\n• 三语和键帽：支持简体中文、English、Русский。键盘气泡按当前系统键盘布局显示。\n\n• 安全与兼容：更新安装前对照 GitHub Release 校验 SHA-256，macOS 另验签名。修复多屏全屏检测、Windows/Linux 听歌时约 30 FPS 的动画调度及 Linux Wayland 光标跟随。",
-            "• Gamepad mode: Classic Black Cat holds a controller facing it with three tail coils. One button lifts the matching paw, two lift both, and badges show presses live. Choose Xbox, PlayStation, or Nintendo Switch on first connection or in Settings.\n\n• Always Hunt keeps the wide hunting eyes and pauses automatic sleep and dizziness from rapid mouse movement.\n\n• Chinese, English, and Russian interfaces. Keyboard badges follow the current system keyboard layout.\n\n• Safer updates verify GitHub Release SHA-256 before installation, plus the app signature on macOS. This release also fixes multi-monitor fullscreen detection, ~30 FPS music animation on Windows/Linux, and Wayland pointer tracking on Linux.",
-            "• Геймпад: чёрный кот удерживает повёрнутый к нему контроллер тремя витками хвоста. Одна кнопка поднимает соответствующую лапку, две — обе. Нажатия видны в подсказках. Раскладку Xbox, PlayStation или Nintendo Switch можно выбрать при подключении и изменить в настройках.\n\n• Постоянная охота: кот сохраняет большие охотничьи глаза. Автоматический сон и головокружение от резких движений мыши приостанавливаются.\n\n• Интерфейс на китайском, английском и русском. Подсказки клавиш следуют текущей системной раскладке.\n\n• Перед установкой обновления сверяется SHA-256 из GitHub Release, а на macOS также проверяется подпись приложения. Исправлены полноэкранный режим на нескольких мониторах, анимация под музыку (~30 FPS на Windows и Linux) и отслеживание указателя в Wayland на Linux."
+            "• 全皮肤手柄模式：除小豆泥、大比格两款特殊造型外，所有内置猫及导入皮肤现均支持手柄模式。缠绕手柄的尾巴复用皮肤自身的底色、渐变、条纹环纹与 v2 贴图，并修正右侧绕至正面的衔接。\n\n• Windows 手柄体验修复：首次连接键位选择窗置顶显示不再被后台窗口遮挡；多手柄/虚拟手柄在线时自动锁定当前实际操作的设备，并补充旧版 XInput 与 HID 报告兼容。\n\n• 抬手渐变爪套平滑过渡：修复渐变手臂皮肤在抬手或抓鼠标时出现水平分割线的问题，与坐姿及拎起态保持一致。\n\n• 比格瞳多姿态细节修正：还原源画左右耳与眼眶方向、拉宽眼距并放大常态头部、补齐睡姿后脚与拎起双后脚，拎起时头部保持稳定且四肢与尾巴围绕根部定点摆动。",
+            "• Gamepad mode for all standard skins: All built-in cats and imported skins (excluding Douni and Beagle) now support gamepad mode. The coiled tail reuses each skin's coat color, gradient, stripes/rings, and v2 tail texture, with a continuous front bridge across the right cheek and bumper.\n\n• Windows gamepad fixes: The first-time layout prompt stays topmost so it won't hide behind games or browsers; active input automatically switches between XInput slots and Raw Input HID devices, with legacy XInput and padded HID report compatibility.\n\n• Smooth paw-cuff gradients: Fixed the hard horizontal seam when reaching or holding the mouse on gradient-arm skins.\n\n• Beagle pose polish: Fixed swapped ears/eyes, widened eye spacing and enlarged sitting head, restored the sleeping hind paw and both lifted hind paws, kept the lifted head steady with root-pivoted limb/tail swings, and added alternating sweat drops when angry.",
+            "• Геймпад для всех обычных скинов: режим геймпада теперь работает на всех встроенных котах и импортированных скинах (кроме особых стилей Douni и Beagle). Обёрнутый вокруг контроллера хвост повторяет окрас, градиент, полосы и v2-текстуру скина, а дуга спереди плавно соединяется с первым витком.\n\n• Исправления геймпада на Windows: окно выбора раскладки при первом подключении теперь отображается поверх окон; ввод автоматически переключается на активный XInput-слот или HID-контроллер.\n\n• Плавный переход градиента лап: устранена резкая горизонтальная граница при поднятии лапки к мыши на скинах с градиентом.\n\n• Доработка поз Бигля: исправлены перепутанные уши и глаза, расширена посадка глаз и увеличена голова, возвращена задняя лапка во сне и обе задние лапки при поднятии с плавным покачиванием от корня."
         )
         presentNonModalUpdatePrompt(
             title: title,

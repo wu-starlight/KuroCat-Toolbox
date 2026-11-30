@@ -9,7 +9,32 @@
 #include <vector>
 
 class WindowsGamepadInput {
+    struct Activity {
+        kuropad::Input reference;
+        std::uint32_t keys = 0;
+        std::uint64_t order = 0;
+
+        void record(const kuropad::Input& input, std::uint64_t& clock) {
+            const bool pressed = (input.keys & ~keys) != 0;
+            keys = input.keys;
+            // Ignore centered stick drift and small trigger noise. Compare with the
+            // last meaningful position so gradual motion is still detected.
+            const float x = kuropad::stick(input.x), y = kuropad::stick(input.y);
+            const bool moved = (x != 0 || y != 0) && std::hypot(x-reference.x,y-reference.y) > 0.09f;
+            const bool triggered = (input.lt >= 0.20f && std::abs(input.lt-reference.lt) > 0.10f) ||
+                                   (input.rt >= 0.20f && std::abs(input.rt-reference.rt) > 0.10f);
+            if (pressed || moved || triggered) {
+                order = ++clock;
+                reference = {0,x,y,input.lt,input.rt};
+            }
+            if (x == 0 && y == 0) reference.x = reference.y = 0;
+            if (input.lt < 0.12f) reference.lt = 0;
+            if (input.rt < 0.12f) reference.rt = 0;
+        }
+    };
+
     struct HidDevice {
+        Activity activity;
         kuropad::Device device;
         unsigned vendor = 0;
         std::vector<BYTE> preparsed;
@@ -30,13 +55,15 @@ class WindowsGamepadInput {
     std::unordered_map<HANDLE,HidDevice> hid;
     HANDLE activeHid = nullptr;
     DWORD activeSlot = XUSER_MAX_COUNT;
+    std::array<Activity,XUSER_MAX_COUNT> slotActivity{};
+    std::uint64_t activityClock = 0;
     double nextScan = 0;
     std::vector<kuropad::Device> xinputHints;
 
     static DWORD (WINAPI* xinput())(DWORD,XINPUT_STATE*) {
         using GetState = DWORD (WINAPI*)(DWORD,XINPUT_STATE*);
         static const auto get = []() -> GetState {
-            for (const auto* name : {L"xinput1_4.dll",L"xinput9_1_0.dll"}) {
+            for (const auto* name : {L"xinput1_4.dll",L"xinput9_1_0.dll",L"xinput1_3.dll"}) {
                 HMODULE module = LoadLibraryExW(name,nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
                 if (!module) {
                     wchar_t system[MAX_PATH]{};
@@ -110,7 +137,10 @@ class WindowsGamepadInput {
 
     static void report(HidDevice& hid, char* data, ULONG length) {
         using namespace kuropad;
-        if (!length || length != hid.reportBytes) return;
+        // HidP requires the descriptor length, including its Report ID byte.
+        // Accept trailing padding while rejecting truncated reports.
+        if (!hid.reportBytes || length < hid.reportBytes) return;
+        length = hid.reportBytes;
         const auto reportID = hid.reportIDs ? static_cast<unsigned char>(data[0]) : 0;
         std::uint32_t keys = 0;
         for (const auto& cap : hid.buttons) {
@@ -184,6 +214,21 @@ class WindowsGamepadInput {
         }
     }
 
+    static kuropad::Input xinputControls(const XINPUT_GAMEPAD& p) {
+        using namespace kuropad;
+        constexpr WORD buttons[] = {XINPUT_GAMEPAD_A,XINPUT_GAMEPAD_B,XINPUT_GAMEPAD_X,XINPUT_GAMEPAD_Y,
+            XINPUT_GAMEPAD_LEFT_SHOULDER,XINPUT_GAMEPAD_RIGHT_SHOULDER,0,0,XINPUT_GAMEPAD_LEFT_THUMB,
+            XINPUT_GAMEPAD_RIGHT_THUMB,XINPUT_GAMEPAD_BACK,XINPUT_GAMEPAD_START,XINPUT_GAMEPAD_DPAD_UP,
+            XINPUT_GAMEPAD_DPAD_DOWN,XINPUT_GAMEPAD_DPAD_LEFT,XINPUT_GAMEPAD_DPAD_RIGHT};
+        Input input;
+        for (int i=0;i<Count;++i) if (p.wButtons & buttons[i]) input.keys |= 1u<<i;
+        input.x = p.sThumbLX/32768.0f; input.y = -p.sThumbLY/32768.0f;
+        const auto rx=p.sThumbRX/32768.0f,ry=-p.sThumbRY/32768.0f;
+        if (rx*rx+ry*ry > input.x*input.x+input.y*input.y) { input.x=rx; input.y=ry; }
+        input.lt=p.bLeftTrigger/255.0f; input.rt=p.bRightTrigger/255.0f;
+        return input;
+    }
+
 public:
     void start(HWND window) {
         RAWINPUTDEVICE devices[] = {{1,4,RIDEV_INPUTSINK|RIDEV_DEVNOTIFY,window},
@@ -211,7 +256,9 @@ public:
         if (!raw.dwSizeHid || offset > bytes || raw.dwCount > (bytes-offset)/raw.dwSizeHid) return;
         for (DWORD i=0;i<raw.dwCount;++i) {
             auto* data = reinterpret_cast<char*>(buffer.data()+offset+i*raw.dwSizeHid);
-            report(hid.at(header.hDevice),data,raw.dwSizeHid);
+            auto& device = hid.at(header.hDevice);
+            report(device,data,raw.dwSizeHid);
+            device.activity.record(device.device.input,activityClock);
         }
     }
 
@@ -219,44 +266,56 @@ public:
         using namespace kuropad;
         if (!enabled) return {};
         if (now >= nextScan) { nextScan=now+0.6; enumerate(); }
+
+        std::array<Input,XUSER_MAX_COUNT> inputs{};
+        std::array<bool,XUSER_MAX_COUNT> online{};
+        int onlineSlots = 0;
         if (const auto state = xinput()) {
-            XINPUT_STATE raw{};
-            DWORD slot = activeSlot;
-            if (slot >= XUSER_MAX_COUNT || state(slot,&raw) != ERROR_SUCCESS) {
-                for (slot=0;slot<XUSER_MAX_COUNT && state(slot,&raw)!=ERROR_SUCCESS;++slot) {}
-            }
-            activeSlot = slot;
-            if (slot < XUSER_MAX_COUNT) {
-                const auto& p = raw.Gamepad;
-                constexpr WORD buttons[] = {XINPUT_GAMEPAD_A,XINPUT_GAMEPAD_B,XINPUT_GAMEPAD_X,XINPUT_GAMEPAD_Y,
-                    XINPUT_GAMEPAD_LEFT_SHOULDER,XINPUT_GAMEPAD_RIGHT_SHOULDER,0,0,XINPUT_GAMEPAD_LEFT_THUMB,
-                    XINPUT_GAMEPAD_RIGHT_THUMB,XINPUT_GAMEPAD_BACK,XINPUT_GAMEPAD_START,XINPUT_GAMEPAD_DPAD_UP,
-                    XINPUT_GAMEPAD_DPAD_DOWN,XINPUT_GAMEPAD_DPAD_LEFT,XINPUT_GAMEPAD_DPAD_RIGHT};
-                Input input;
-                for (int i=0;i<Count;++i) if (p.wButtons & buttons[i]) input.keys |= 1u<<i;
-                input.x = p.sThumbLX/32768.0f; input.y = -p.sThumbLY/32768.0f;
-                const auto rx=p.sThumbRX/32768.0f,ry=-p.sThumbRY/32768.0f;
-                if (rx*rx+ry*ry > input.x*input.x+input.y*input.y) { input.x=rx; input.y=ry; }
-                input.lt=p.bLeftTrigger/255.0f; input.rt=p.bRightTrigger/255.0f;
-                if (xinputHints.size() == 1) {
-                    bool certain = true;
-                    for (DWORD other=0;other<XUSER_MAX_COUNT;++other) {
-                        XINPUT_STATE otherState{};
-                        if (other != slot && state(other,&otherState) == ERROR_SUCCESS) { certain = false; break; }
-                    }
-                    if (certain) {
-                        auto device = xinputHints.front();
-                        device.input = input;
-                        return device;
-                    }
+            for (DWORD slot=0;slot<XUSER_MAX_COUNT;++slot) {
+                XINPUT_STATE raw{};
+                if (state(slot,&raw) != ERROR_SUCCESS) {
+                    slotActivity[slot] = {};
+                    continue;
                 }
-                return {"xinput-"+std::to_string(slot),1,input};
+                online[slot] = true;
+                ++onlineSlots;
+                inputs[slot] = xinputControls(raw.Gamepad);
+                slotActivity[slot].record(inputs[slot],activityClock);
             }
         }
-        auto it = hid.find(activeHid);
-        if (it == hid.end() && !hid.empty()) it = hid.begin();
-        if (it == hid.end()) return {};
-        activeHid = it->first;
-        return it->second.device;
+
+        // Keep the selection through idle reports. Only newer intentional input
+        // (or losing the selected device) can move it to a different controller.
+        DWORD slot = activeSlot < XUSER_MAX_COUNT && online[activeSlot] ? activeSlot : XUSER_MAX_COUNT;
+        auto selectedHid = hid.find(activeHid);
+        auto latest = slot < XUSER_MAX_COUNT ? slotActivity[slot].order :
+                      selectedHid != hid.end() ? selectedHid->second.activity.order : 0;
+        for (DWORD candidate=0;candidate<XUSER_MAX_COUNT;++candidate) {
+            if (!online[candidate]) continue;
+            const auto order = slotActivity[candidate].order;
+            if (order > latest || (slot == XUSER_MAX_COUNT && selectedHid == hid.end())) {
+                latest = order;
+                slot = candidate;
+                selectedHid = hid.end();
+            }
+        }
+        for (auto it=hid.begin();it!=hid.end();++it) {
+            const auto order = it->second.activity.order;
+            if (order > latest || (slot == XUSER_MAX_COUNT && selectedHid == hid.end())) {
+                latest = order;
+                slot = XUSER_MAX_COUNT;
+                selectedHid = it;
+            }
+        }
+        activeSlot = slot;
+        activeHid = selectedHid != hid.end() ? selectedHid->first : nullptr;
+        if (selectedHid != hid.end()) return selectedHid->second.device;
+        if (slot == XUSER_MAX_COUNT) return {};
+        if (onlineSlots == 1 && xinputHints.size() == 1) {
+            auto device = xinputHints.front();
+            device.input = inputs[slot];
+            return device;
+        }
+        return {"xinput-"+std::to_string(slot),1,inputs[slot]};
     }
 };

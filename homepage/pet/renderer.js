@@ -4734,7 +4734,9 @@
     return { headCenter: toCanvas(582, 272), decoAnchors };
   }
 
-  // --- Beagle Duodong (比格多栋 · 彩蛋限定) Layered Sprite Rig ---
+  // --- Beagle Duodong (比格瞳 · 彩蛋限定) Layered Sprite Rig ---
+  // Note: atlas keys earR/sleepEarR/eyeFrameR/pupilR/angryFrameR are screen-left parts;
+  // earL/sleepEarL/eyeFrameL/pupilL/angryFrameL are screen-right parts (matching 比格11.psd).
   const BEAGLE_RECTS = {
     earR: [2, 2, 78, 171], earL: [82, 2, 75, 170], head: [159, 2, 178, 161],
     liftBody: [339, 2, 194, 156], sleepEarL: [535, 2, 114, 142], sleepEarR: [651, 2, 94, 138],
@@ -4746,7 +4748,7 @@
     pupilR: [890, 175, 45, 36], pupilL: [937, 175, 46, 34],
     sleepHindPaw: [2, 287, 46, 33], liftEyeHi: [50, 287, 24, 30], bubble: [76, 287, 46, 30],
     eyeClosed: [124, 287, 46, 26], sweat: [172, 287, 16, 23], eyeHi: [190, 287, 24, 17],
-    blush: [216, 287, 34, 16], nose: [252, 287, 14, 10]
+    blush: [216, 287, 34, 16], nose: [252, 287, 14, 10], sweat1: [270, 287, 14, 12]
   };
   let _beagleAtlasImg = null;
   function getBeagleAtlas() {
@@ -4758,16 +4760,20 @@
     return img;
   }
 
-  function drawBeagleSprite(ctx, img, key, cx, cy, sc, rot, flipX) {
+  function drawBeagleSpritePivot(ctx, img, key, px, py, ax, ay, sc, rot, flipX) {
     const r = BEAGLE_RECTS[key];
     if (!r) return;
     const dw = r[2] * sc, dh = r[3] * sc;
     ctx.save();
-    ctx.translate(cx, cy);
+    ctx.translate(px, py);
     if (rot) ctx.rotate(rot);
     if (flipX) ctx.scale(-1, 1);
-    ctx.drawImage(img, r[0], r[1], r[2], r[3], -dw * 0.5, -dh * 0.5, dw, dh);
+    ctx.drawImage(img, r[0], r[1], r[2], r[3], -dw * ax, -dh * ay, dw, dh);
     ctx.restore();
+  }
+
+  function drawBeagleSprite(ctx, img, key, cx, cy, sc, rot, flipX) {
+    drawBeagleSpritePivot(ctx, img, key, cx, cy, 0.5, 0.5, sc, rot, flipX);
   }
 
   function drawBeagleScene(ctx, skin, state, kbThemeName, eyeThemeName) {
@@ -4802,94 +4808,109 @@
       return { seatX, seatY, headCenter: { x: seatX, y: 138 }, decoAnchors: null };
     }
 
-    const S = 0.56; // 178px head -> ~100px logical on 360x320 canvas
-    const gazeX = clamp((state.eyeGaze && state.eyeGaze.x) || (state.headYaw || 0) * 0.7, -1, 1) * 4.5 * S;
-    const gazeY = clamp((state.eyeGaze && state.eyeGaze.y) || (state.headPitch || 0) * 0.6, -1, 1) * 3.5 * S;
+    const S = 0.58; // Lift / sleep scale on 360x320 canvas
+    const sitS = 0.66; // Enlarged sitting head proportional to paws/keyboard
+    const gazeBaseX = clamp((state.eyeGaze && state.eyeGaze.x) || (state.headYaw || 0) * 0.7, -1, 1) * 4.5;
+    const gazeBaseY = clamp((state.eyeGaze && state.eyeGaze.y) || (state.headPitch || 0) * 0.6, -1, 1) * 3.5;
     const blinking = (state.blinkProgress || 0) > 0.55;
     const headTilt = (state.headTilt || 0) * 0.75;
 
-    const drawFace = (hx, hy, mode) => {
+    const drawFace = (hx, hy, sc, mode) => {
+      const gx = gazeBaseX * sc;
+      const gy = gazeBaseY * sc;
       if (mode === 'sleep') {
-        drawBeagleSprite(ctx, img, 'eyeClosed', hx - 42 * S, hy + 24 * S, S, 0, false);
-        drawBeagleSprite(ctx, img, 'eyeClosed', hx + 26 * S, hy + 28 * S, S, 0, true);
-        drawBeagleSprite(ctx, img, 'nose', hx - 12 * S, hy + 46 * S, S, 0, false);
-        const bubSc = S * (0.88 + 0.18 * Math.sin(t * 2.2));
-        drawBeagleSprite(ctx, img, 'bubble', hx + 5 * S, hy + 54 * S, bubSc, 0, false);
+        drawBeagleSprite(ctx, img, 'eyeClosed', hx - 54 * sc, hy + 18 * sc, sc, 0, false);
+        drawBeagleSprite(ctx, img, 'eyeClosed', hx + 24 * sc, hy + 28 * sc, sc, 0, true);
+        drawBeagleSprite(ctx, img, 'nose', hx - 28 * sc, hy + 50 * sc, sc, 0, false);
+        const bubSc = sc * (0.88 + 0.18 * Math.sin(t * 2.2));
+        drawBeagleSprite(ctx, img, 'bubble', hx - 1 * sc, hy + 51 * sc, bubSc, 0, false);
         return;
       }
       if (blinking && mode !== 'angry' && mode !== 'lift') {
-        drawBeagleSprite(ctx, img, 'eyeClosed', hx - 40 * S, hy + 22 * S, S, 0, false);
-        drawBeagleSprite(ctx, img, 'eyeClosed', hx + 26 * S, hy + 26 * S, S, 0, true);
-        drawBeagleSprite(ctx, img, 'nose', hx - 10 * S, hy + 44 * S, S, 0, false);
+        drawBeagleSprite(ctx, img, 'eyeClosed', hx - 54 * sc, hy + 16 * sc, sc, 0, false);
+        drawBeagleSprite(ctx, img, 'eyeClosed', hx + 26 * sc, hy + 26 * sc, sc, 0, true);
+        drawBeagleSprite(ctx, img, 'nose', hx - 28 * sc, hy + 50 * sc, sc, 0, false);
         return;
       }
       if (mode === 'angry') {
-        // Swapped angryFrameR (left) / angryFrameL (right) so brows slope inward fiercely
-        drawBeagleSprite(ctx, img, 'angryFrameR', hx - 38 * S, hy + 18 * S, S, 0, false);
-        drawBeagleSprite(ctx, img, 'angryFrameL', hx + 28 * S, hy + 24 * S, S, 0, false);
-        drawBeagleSprite(ctx, img, 'pupilL', hx - 38 * S + gazeX * 0.6, hy + 22 * S + gazeY * 0.6, S, 0, false);
-        drawBeagleSprite(ctx, img, 'pupilR', hx + 28 * S + gazeX * 0.6, hy + 28 * S + gazeY * 0.6, S, 0, false);
-        drawBeagleSprite(ctx, img, 'nose', hx - 10 * S, hy + 46 * S, S, 0, false);
+        drawBeagleSprite(ctx, img, 'angryFrameR', hx - 55 * sc, hy + 17 * sc, sc, 0, false);
+        drawBeagleSprite(ctx, img, 'angryFrameL', hx + 29 * sc, hy + 29 * sc, sc, 0, false);
+        drawBeagleSprite(ctx, img, 'pupilR', hx - 54 * sc + gx * 0.6, hy + 16 * sc + gy * 0.6, sc, 0, false);
+        drawBeagleSprite(ctx, img, 'pupilL', hx + 29 * sc + gx * 0.6, hy + 27 * sc + gy * 0.6, sc, 0, false);
+        drawBeagleSprite(ctx, img, 'nose', hx - 28 * sc, hy + 50 * sc, sc, 0, false);
         const pulse = 1.0 + Math.sin(t * 14.0) * 0.10;
-        drawBeagleSprite(ctx, img, 'angerMark', hx + 36 * S, hy - 44 * S, S * pulse, 0, false);
-        drawBeagleSprite(ctx, img, 'sweat', hx - 44 * S, hy - 36 * S, S, 0, false);
+        drawBeagleSprite(ctx, img, 'angerMark', hx + 40 * sc, hy - 41 * sc, sc * pulse, 0, false);
+        // Alternate 1-drop / 2-drop sweat per 比格11.psd note ("先一点汗，再二点汗 交替显示")
+        if ((Math.floor(t * 2.6) & 1) === 0) {
+          drawBeagleSprite(ctx, img, 'sweat1', hx - 40 * sc, hy - 51 * sc, sc, 0, false);
+        } else {
+          drawBeagleSprite(ctx, img, 'sweat', hx - 53 * sc, hy - 43 * sc, sc, 0, false);
+        }
         return;
       }
-      drawBeagleSprite(ctx, img, 'eyeFrameL', hx - 38 * S, hy + 16 * S, S, 0, false);
-      drawBeagleSprite(ctx, img, 'eyeFrameR', hx + 28 * S, hy + 22 * S, S, 0, false);
-      drawBeagleSprite(ctx, img, 'pupilL', hx - 38 * S + gazeX, hy + 18 * S + gazeY, S, 0, false);
-      drawBeagleSprite(ctx, img, 'pupilR', hx + 28 * S + gazeX, hy + 24 * S + gazeY, S, 0, false);
+      drawBeagleSprite(ctx, img, 'eyeFrameR', hx - 55 * sc, hy + 16 * sc, sc, 0, false);
+      drawBeagleSprite(ctx, img, 'eyeFrameL', hx + 29 * sc, hy + 28 * sc, sc, 0, false);
+      drawBeagleSprite(ctx, img, 'pupilR', hx - 54 * sc + gx, hy + 15 * sc + gy, sc, 0, false);
+      drawBeagleSprite(ctx, img, 'pupilL', hx + 29 * sc + gx, hy + 26 * sc + gy, sc, 0, false);
       if (mode === 'happy') {
-        drawBeagleSprite(ctx, img, 'eyeHi', hx - 36 * S + gazeX * 0.5, hy + 12 * S + gazeY * 0.5, S, 0, false);
-        drawBeagleSprite(ctx, img, 'eyeHi', hx + 30 * S + gazeX * 0.5, hy + 18 * S + gazeY * 0.5, S, 0, false);
-        drawBeagleSprite(ctx, img, 'blush', hx - 60 * S, hy + 44 * S, S, 0, false);
-        drawBeagleSprite(ctx, img, 'blush', hx + 42 * S, hy + 48 * S, S, 0, false);
+        drawBeagleSprite(ctx, img, 'eyeHi', hx - 52 * sc + gx * 0.5, hy + 8 * sc + gy * 0.5, sc, 0, false);
+        drawBeagleSprite(ctx, img, 'eyeHi', hx + 30 * sc + gx * 0.5, hy + 18 * sc + gy * 0.5, sc, 0, false);
+        drawBeagleSprite(ctx, img, 'blush', hx - 80 * sc, hy + 39 * sc, sc, 0, false);
+        drawBeagleSprite(ctx, img, 'blush', hx + 43 * sc, hy + 54 * sc, sc, 0, false);
       } else if (mode === 'lift') {
-        drawBeagleSprite(ctx, img, 'liftEyeHi', hx - 36 * S + gazeX * 0.4, hy + 16 * S + gazeY * 0.4, S, 0, false);
-        drawBeagleSprite(ctx, img, 'liftEyeHi', hx + 30 * S + gazeX * 0.4, hy + 22 * S + gazeY * 0.4, S, 0, false);
-        drawBeagleSprite(ctx, img, 'sweat', hx - 44 * S, hy - 36 * S, S, 0, false);
+        drawBeagleSprite(ctx, img, 'liftEyeHi', hx - 53 * sc + gx * 0.4, hy + 15 * sc + gy * 0.4, sc, 0, false);
+        drawBeagleSprite(ctx, img, 'liftEyeHi', hx + 29 * sc + gx * 0.4, hy + 26 * sc + gy * 0.4, sc, 0, false);
       }
-      drawBeagleSprite(ctx, img, 'nose', hx - 10 * S, hy + 44 * S, S, 0, false);
+      drawBeagleSprite(ctx, img, 'nose', hx - 28 * sc, hy + 50 * sc, sc, 0, false);
     };
 
-    // Pose 5: Scruff-Lifted Dangling Beagle
+    // Pose 5: Scruff-Lifted Dangling Beagle (stationary head, fixed-root swinging limbs & tail, 2 hind paws)
     if (scruffS > 0.35) {
       const swing = clamp(state.scruffSwing || Math.sin(t * 4.2) * 0.14, -0.5, 0.5);
-      const hx = seatX - 10 + swing * 18;
-      const hy = 132 + Math.sin(t * 3.0) * 3.5;
-      const wag = Math.sin(t * 11.0) * 0.24;
-      const legSwing = Math.sin(t * 7.5) * 0.18 + swing * 0.45;
+      const hx = seatX - 18;
+      const hy = 134;
+      const wag = Math.sin(t * 10.5) * 0.26;
+      const legSwing = Math.sin(t * 6.8) * 0.20 + swing * 0.35;
+      const earSwing = Math.sin(t * 4.5) * 0.06 - swing * 0.16;
       ctx.save();
       ctx.translate(hx, hy);
-      ctx.rotate(swing * 0.25);
-      drawBeagleSprite(ctx, img, 'liftTail', 124 * S, -34 * S, S, wag, false);
-      drawBeagleSprite(ctx, img, 'liftHindPaw', 82 * S, 86 * S, S, -legSwing * 0.8, false);
-      drawBeagleSprite(ctx, img, 'liftBody', 34 * S, 26 * S, S, 0, false);
-      drawBeagleSprite(ctx, img, 'liftFrontPaw', -52 * S, 92 * S, S, legSwing, false);
-      drawBeagleSprite(ctx, img, 'liftFrontPaw', 18 * S, 100 * S, S, -legSwing * 0.9, false);
-      drawBeagleSprite(ctx, img, 'earL', -74 * S, 12 * S, S, -swing * 0.35 + Math.sin(t * 5.0) * 0.05, false);
+      // Tail swings from its bottom-left root on the rump
+      drawBeagleSpritePivot(ctx, img, 'liftTail', 144 * S, 5 * S, 0.16, 0.86, S, wag, false);
+      // Inner/left hind paw behind body, swinging from top root
+      drawBeagleSpritePivot(ctx, img, 'liftHindPaw', 64 * S, 39 * S, 0.5, 0.10, S, -legSwing * 0.85, false);
+      drawBeagleSprite(ctx, img, 'liftBody', 50 * S, 15 * S, S, 0, false);
+      // Outer/right hind paw at back-right hip, swinging from top root
+      drawBeagleSpritePivot(ctx, img, 'liftHindPaw', 122 * S, 47 * S, 0.5, 0.10, S, legSwing * 0.85, false);
+      // Both front paws swinging from top roots under chin/chest
+      drawBeagleSpritePivot(ctx, img, 'liftFrontPaw', -39 * S, 42 * S, 0.5, 0.10, S, legSwing, false);
+      drawBeagleSpritePivot(ctx, img, 'liftFrontPaw', 40 * S, 42 * S, 0.5, 0.10, S, -legSwing * 0.92, false);
+      // Screen-left ear (atlas earR) behind head, top-root pivot
+      drawBeagleSpritePivot(ctx, img, 'earR', -70 * S, -61 * S, 0.5, 0.10, S, 0.11 + earSwing, false);
       drawBeagleSprite(ctx, img, 'head', 0, 0, S, 0, false);
-      drawFace(0, 0, 'lift');
-      drawBeagleSprite(ctx, img, 'earR', 86 * S, 22 * S, S, -swing * 0.35 - Math.sin(t * 5.0) * 0.05, false);
+      drawFace(0, 0, S, 'lift');
+      // Screen-right ear (atlas earL) in front of face, top-root pivot
+      drawBeagleSpritePivot(ctx, img, 'earL', 79 * S, -49 * S, 0.5, 0.10, S, 0.06 - earSwing, false);
       ctx.restore();
       return { seatX, seatY, headCenter: { x: hx, y: hy }, decoAnchors: null };
     }
 
-    // Pose 4: Curled Sleeping Beagle with breathing bubble & wagging tail
+    // Pose 4: Curled Sleeping Beagle with breathing bubble, visible hind paw & correct L/R ears
     if (sleepS > 0.45) {
-      const hx = seatX - 24;
-      const hy = 178 + breath * 0.7;
+      const hx = seatX - 30;
+      const hy = 176 + breath * 0.7;
       const tailWag = Math.sin(t * 1.8) * 0.08;
       ctx.save();
-      drawBeagleSprite(ctx, img, 'sleepTail', hx + 158 * S, hy + 44 * S, S, tailWag, false);
-      drawBeagleSprite(ctx, img, 'sleepHindPaw', hx + 104 * S, hy + 68 * S, S, 0, false);
-      drawBeagleSprite(ctx, img, 'sleepBody', hx + 54 * S, hy + 22 * S + breath * 0.35, S, 0, false);
-      drawBeagleSprite(ctx, img, 'sleepEarL', hx - 68 * S, hy + 12 * S, S, 0, false);
-      drawBeagleSprite(ctx, img, 'sleepFrontPaw', hx - 74 * S, hy + 72 * S, S, 0, false);
+      drawBeagleSpritePivot(ctx, img, 'sleepTail', hx + 132 * S, hy + 19 * S, 0.12, 0.32, S, tailWag, false);
+      drawBeagleSprite(ctx, img, 'sleepHindPaw', hx + 144 * S, hy + 62 * S, S, 0, false);
+      drawBeagleSprite(ctx, img, 'sleepBody', hx + 49 * S, hy + 12 * S + breath * 0.35, S, 0, false);
+      // Screen-left sleep ear (narrower back ear, atlas sleepEarR)
+      drawBeagleSprite(ctx, img, 'sleepEarR', hx - 68 * S, hy - 8 * S, S, 0, false);
+      drawBeagleSprite(ctx, img, 'sleepFrontPaw', hx - 80 * S, hy + 68 * S, S, 0, false);
       drawBeagleSprite(ctx, img, 'head', hx, hy, S, 0, false);
-      drawFace(hx, hy, 'sleep');
-      drawBeagleSprite(ctx, img, 'sleepEarR', hx + 70 * S, hy + 18 * S, S, 0, false);
-      drawBeagleSprite(ctx, img, 'sleepFrontPaw', hx + 18 * S, hy + 74 * S, S, 0, false);
+      drawFace(hx, hy, S, 'sleep');
+      // Screen-right sleep ear (big floppy front ear, atlas sleepEarL)
+      drawBeagleSprite(ctx, img, 'sleepEarL', hx + 70 * S, hy + 13 * S, S, 0, false);
+      drawBeagleSprite(ctx, img, 'sleepFrontPaw', hx + 38 * S, hy + 78 * S, S, 0, false);
       ctx.restore();
       return { seatX, seatY, headCenter: { x: hx, y: hy }, decoAnchors: null };
     }
@@ -4897,26 +4918,28 @@
     // Poses 1 / 2 / 3: Sitting & Typing / Happy Petting / Angry Fast-Typing
     const lTap = clamp(state.leftPawActive || 0, 0, 1);
     const rTap = clamp(state.rightPawActive || 0, 0, 1);
-    const hx = seatX + (state.headYaw || 0) * 4.5;
-    const hy = 152 + breath * 0.8 + (lTap + rTap) * 2.2;
-    const earBob = Math.sin(t * 2.3 - 0.5) * 0.03 + (lTap - rTap) * 0.08;
+    const hx = seatX + 8 + (state.headYaw || 0) * 4.5;
+    const hy = 136 + breath * 0.8 + (lTap + rTap) * 2.2;
+    const earBob = Math.sin(t * 2.3 - 0.5) * 0.03 + (lTap - rTap) * 0.06;
     const faceMode = anger > 0.32 ? 'angry' : (happy > 0.22 ? 'happy' : 'idle');
 
     ctx.save();
     // Body anchored right behind keyboard
-    drawBeagleSprite(ctx, img, 'body', seatX + 4 * S, hy + 88 * S, S, 0, false);
-    // Left paw extending left (slaps down on left keypress)
-    drawBeagleSprite(ctx, img, 'paw', hx - 92 * S, hy + (72 + lTap * 18) * S, S, -lTap * 0.16, false);
+    drawBeagleSprite(ctx, img, 'body', hx + 12 * sitS, hy + 98 * sitS, sitS, 0, false);
+    // Left paw extending left (compact proportion to larger head)
+    drawBeagleSprite(ctx, img, 'paw', hx - 114 * sitS, hy + (68 + lTap * 16) * sitS, sitS * 0.94, -lTap * 0.15, false);
     // Head & ears
     ctx.save();
     ctx.translate(hx, hy);
     ctx.rotate(headTilt);
-    drawBeagleSprite(ctx, img, 'earL', -74 * S, 12 * S, S, earBob, false);
-    drawBeagleSprite(ctx, img, 'head', 0, 0, S, 0, false);
-    drawFace(0, 0, faceMode);
+    // Screen-left ear (atlas earR) behind head
+    drawBeagleSpritePivot(ctx, img, 'earR', -70 * sitS, -61 * sitS, 0.5, 0.10, sitS, earBob, false);
+    drawBeagleSprite(ctx, img, 'head', 0, 0, sitS, 0, false);
+    drawFace(0, 0, sitS, faceMode);
     // Right paw resting / slapping keyboard
-    drawBeagleSprite(ctx, img, 'paw', -6 * S, (96 + rTap * 18) * S, S, rTap * 0.14, false);
-    drawBeagleSprite(ctx, img, 'earR', 86 * S, 22 * S, S, -earBob, false);
+    drawBeagleSprite(ctx, img, 'paw', -20 * sitS, (98 + rTap * 16) * sitS, sitS * 0.94, rTap * 0.14, false);
+    // Screen-right ear (atlas earL) in front of face
+    drawBeagleSpritePivot(ctx, img, 'earL', 91 * sitS, -41 * sitS, 0.5, 0.10, sitS, -earBob, false);
     ctx.restore();
     ctx.restore();
 

@@ -285,6 +285,20 @@ void drawBody(Graphics &target, GraphicsPath &silhouette, const GraphicsPath &ja
         [&](TextureBrush &fur) { target.FillPath(&fur, &silhouette); });
 }
 
+template <class Map> void drawTailBands(Graphics& ink, Map map) {
+    SolidBrush inkBand(dark());
+    for (auto range : {std::pair<float, float>{.18f, .25f}, {.40f, .48f}, {.61f, .71f}, {.84f, 1.25f}}) {
+        auto m = [&](float t, float across) {
+            return map(range.first + (range.second - range.first) * t, across);
+        };
+        shape(ink, m, inkBand, {0, -11},
+              {{.3f, -5, -.12f, 3, 0, 11},
+               {.4f, 11, .7f, 11, 1, 11},
+               {.85f, 4, 1.25f, -4, 1, -11},
+               {.65f, -11, .4f, -11, 0, -11}});
+    }
+}
+
 inline void drawTail(Graphics &g, Pen &pen, PointF a, PointF b, PointF c, PointF d) {
     const auto x = std::minmax({a.X, b.X, c.X, d.X});
     const auto y = std::minmax({a.Y, b.Y, c.Y, d.Y});
@@ -301,17 +315,7 @@ inline void drawTail(Graphics &g, Pen &pen, PointF a, PointF b, PointF c, PointF
                 float len = std::max(.01f, std::hypot(dx, dy));
                 return PointF(x - dy * across / len, y + dx * across / len);
             };
-            SolidBrush inkBand(dark());
-            for (auto range : {std::pair<float, float>{.18f, .25f}, {.40f, .48f}, {.61f, .71f}, {.84f, 1.25f}}) {
-                auto m = [&](float t, float across) {
-                    return onTail(range.first + (range.second - range.first) * t, across);
-                };
-                shape(ink, m, inkBand, {0, -11},
-                      {{.3f, -5, -.12f, 3, 0, 11},
-                       {.4f, 11, .7f, 11, 1, 11},
-                       {.85f, 4, 1.25f, -4, 1, -11},
-                       {.65f, -11, .4f, -11, 0, -11}});
-            }
+            drawTailBands(ink, onTail);
         },
         [&](TextureBrush &fur) {
             pen.SetBrush(&fur);

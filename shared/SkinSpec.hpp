@@ -122,6 +122,9 @@ struct SkinSpec {
     SkinPartTextureOptions partTextureOptions;
     std::vector<uint8_t> preview;
 
+    bool supportsGamepad() const {
+        return renderStyle != SkinRenderStyle::Douni && renderStyle != SkinRenderStyle::Beagle;
+    }
     bool colorpoint() const { return palette.points.set; }
     bool hasPartTexture(const char* key) const {
         return key && partTextures.find(key) != partTextures.end();

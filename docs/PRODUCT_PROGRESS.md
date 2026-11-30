@@ -3,7 +3,7 @@
 > **所有 AI Agent 与开发者在修改代码、回退提交或发版前，必须先完整阅读本文档！**  
 > 每次完成功能改动、Bug 修复或版本发布后，必须同步更新本文档对应条目。
 
-最后更新：2026-11-30（当前最新线上版本：`v1.6.2`）
+最后更新：2026-12-01（当前基线版本：`v1.6.3`）
 
 ---
 
@@ -70,6 +70,11 @@
 | **P2** | ✅ **已纳入 v1.6.2** | **按键气泡随系统键盘布局**：气泡显示当前布局的基础字符，猫爪和键盘动画仍依据实体键位。 | macOS / Windows / Linux | [#71](https://github.com/chanke17/KuroCat/pull/71) |
 | **P2** | 🟢 已建机制 | **官网桌宠与工坊 `renderer.js` / `spec.js` 保持单源同步**：通过 `scripts/sync-web-renderer.sh` 与 `scripts/sync-web-spec.sh` 由 `check-rig.sh` 自动卡点。 | 官网 / 工坊 | CI 已强制校验 |
 | **P2** | 🟡 macOS 已实现（含 arm64 图片处理），待 Win/Linux 原生壳移植 | **Tools 工具模块（悬停工具栏 + 文件菜单 + 便签 + 剪贴板 + 截图 + 图片处理 + 全局快捷键）**：macOS 已有可扩展工具框架、「便签 v2」（macOS 15+）、「剪贴板」（macOS 14+）、「截图」（macOS 14+）与「图片处理」（仅 Apple Silicon `arm64`，共享 `shared/image-core` Rust 引擎）；Windows / Linux 需按同一 JSON 协议补齐 rail、文件菜单和快捷键，并按 `notes.json` + `<storageDir>/images/` 与 `history.json + blobs/` 格式移植便签与剪贴板，同时复用同一 Rust C ABI 补齐图片处理原生窗口壳。 | macOS / Windows / Linux | 便签改编自 [Noty](https://github.com/aimen08/noty)（MIT），剪贴板改编自 [Maccy](https://github.com/p0deje/Maccy)（MIT）；图片处理使用 MozJPEG / OxiPNG / ExoQuant / fast_image_resize / image / png（BSD / IJG / Zlib / MIT / Apache-2.0），见 [docs/tools-module.md](tools-module.md) 与 `THIRD_PARTY_NOTICES.md` |
+| **P1** | ✅ **已发布（v1.6.3）** | **渐变手臂/前腿抬手抓鼠标时出现明显水平分割线**：三端 `drawLimb` 此前会在自定义 `partGradients` 或 `paws != legs` 的手臂上直接叠加 `steps * 0.72` 硬边缘爪套（`colorpoint` 下 `drawLimb` 亦未优先使用 `partGradients`，且 Windows 渐变终点落在 `1.0` 而非 `0.78`）。现已在 macOS / Windows / Linux 统一改为平滑过渡爪套（`0.70 → 0.86` 透明渐显，与 `drawDragLimb` 一致），当 `paws == partGradients.to` 时跳过叠加，坐姿与抬手完全一致。 | macOS / Windows / Linux | 已通过 `dongfeng` 与 `curve-regions-demo` 坐姿/抬手渲染对比及全部回归校验 |
+| **P1** | ✅ **已发布（v1.6.3）** | **手柄模式扩展到全部普通皮肤**：按渲染风格判定，支持呆猫、狸花猫和导入皮肤。手柄尾巴沿尾根至尾尖复用渐变、色块、尾尖色、花纹和 v2 尾巴贴图。小豆泥和大比格保持各自的键鼠姿态，连接手柄时隐藏键位提示。 | macOS / Windows / Linux | [手柄设计](gamepad-mode-design.md) |
+| **P1** | ✅ **已发布（v1.6.3）** | **Windows 手柄布局提示被遮挡、空闲设备抢占输入**：首次布局提示置顶且初次展示不抢焦点。按实际输入在各 XInput 槽位与 Raw Input HID 之间切换，支持旧版 XInput DLL 和带尾部填充的 HID 报告。 | Windows | 待实体手柄复测 |
+| **P1** | ✅ **已发布（v1.6.3）** | **比格瞳（`beagle`）多姿态对齐源 PSD 修正**：修正皮肤工坊、官网与三端桌宠的左右耳及睡姿耳/眼眶反转问题；常态头放大并拉宽眼距、左爪收于左耳后方消除截断感；睡姿补齐露出的白色后脚；拎起态头部保持不动、补齐双后脚且四肢/尾巴/双耳围绕根部定点摆动，去除误画汗滴；生气态按 PSD 交替显示一点汗与两点汗。 | 皮肤工坊 / 官网 / macOS / Windows / Linux | 已更新图集、预览图与全部回归校验 |
+| **P1** | ✅ **已发布（v1.6.3）** | **手柄尾巴外弧被右脸颊和右肩键截断**：尾根仍从臀后伸出，前后层在外弧悬空处共用同一条曲线，跨过脸颊和肩键的部分连同第一圈绘制在前景。 | macOS / Windows / Linux | [手柄设计](gamepad-mode-design.md) |
 
 ---
 
@@ -156,6 +161,15 @@
 - **二进制体积（实测偏差）**：`arm64` 切片由基线 `6,243,304 B` 增至 `12,223,824 B`，增量 `5,980,520 B`（约 `5.70 MiB`），高于设计预期的 `~1.5–3 MB`；为满足 MozJPEG / OxiPNG / ExoQuant / fast_image_resize 功能与性能要求，按要求保持既定 release profile（`opt-level` / LTO / strip 设置）不变，不做额外裁剪。
 - **开源合规**：登记 `mozjpeg` / `mozjpeg-sys`（BSD-3-Clause / IJG / Zlib）、`oxipng`（MIT）、`exoquant`（MIT）、`fast_image_resize` / `image` / `png`（MIT OR Apache-2.0）及灵感来源 Squoosh（Apache-2.0，未复制代码）；明确不含 GPL / LGPL 或 `libimagequant`。
 - **测试**：`scripts/check-image-core.sh` 覆盖尺寸计算、预乘 Alpha 缩放、MozJPEG、OxiPNG、ExoQuant PNG-8、背景合成与 C ABI panic 安全；`scripts/check-tools.sh` 覆盖配置解析 / 回退、arm64 播种与 x86_64 静默跳过、`ToolPreferences`、队列 / 防抖取消与端到端编解码。
+
+### `v1.6.3`（2026-11-30）
+
+- **抬手/抓鼠渐变爪套平滑过渡**：修复 macOS / Windows / Linux 三端 `drawLimb` 与 `drawIdleFrontLeg` 在带 `partGradients`（如 `dongfeng`）或 `paws != legs` 皮肤上出现 `0.72` 硬分割线的问题，统一为 `0.70 → 0.86` 平滑渐变过渡并同步修复 Windows 重点色前臂渐变终点（`1.0 → 0.78`）。
+
+- **普通皮肤手柄模式**：三端统一开放标准与呆猫渲染风格，按皮肤尾巴数据绘制缠绕段。三端的键位选择卡优先可见，小豆泥和大比格使用普通姿态，暂缓未确认设备的键位提示。
+- **手柄尾巴层级**：三端在悬空外弧交接前后层，尾巴连续越过右脸颊和右肩键，接入前景第一圈。光影从缠绕段开始，统一白描边保留在底层。
+- **Windows 手柄提示与识别**：键位选择窗置顶并保持非激活展示。综合每个 XInput 槽位和 HID 设备的实际输入锁定最近使用的手柄，补充 `xinput1_3.dll` 兜底，接受尾端有额外字节的 HID 报告。
+- **比格瞳（`beagle`）多姿态还原**：皮肤工坊、官网及三端桌宠同步修正左右耳/睡姿耳/眼眶反转，常态放大头部并拉宽眼距、优化左爪层级，睡姿露出白色后脚，拎起态头部保持不动并补齐双后脚、四肢/尾巴/耳朵围绕根部定点摆动，生气态支持一点汗与两点汗交替显示。
 
 ### `v1.6.2`（2026-11-29）
 
