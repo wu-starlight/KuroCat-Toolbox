@@ -1565,7 +1565,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private var toolEnabledSwitch: KuroSwitchControl?
     private var showHiddenSwitch: KuroSwitchControl?
     private var iconSizeSeg: NSSegmentedControl?
-    private var titleStyleSeg: NSSegmentedControl?
     private var sortSeg: NSSegmentedControl?
     private var globalHotkeyRecorder: ShortcutRecorderView?
     private var hotkeyStatusLabel: NSTextField?
@@ -1644,7 +1643,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         obsPopup = nil; langSeg = nil
         terminalPopup = nil; toolsEnabledSwitch = nil; shortcutRecorders = []
         toolPickerIDs = []; toolEnabledSwitch = nil; showHiddenSwitch = nil
-        iconSizeSeg = nil; titleStyleSeg = nil; sortSeg = nil
+        iconSizeSeg = nil; sortSeg = nil
         globalHotkeyRecorder = nil; hotkeyStatusLabel = nil
         copyPathRecorder = nil; terminalModifierRecorder = nil
         whiteOutlineSwitch = nil; flipSwitch = nil; angerSwitch = nil; dragAnimSwitch = nil
@@ -2128,7 +2127,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                     }
                 }
 
-                addCard(rows: 6) { card, rh in
+                addCard(rows: 5) { card, rh in
                     let r0: CGFloat = 3
                     card.addSubview(makeLabel(tr("启用", "Enable", "Включить"), yPos: r0, width: 120))
                     let enableSw = makeSwitch(!preferences.isHidden(toolID) && selected.isEnabled, action: #selector(onToggleToolEnabled), yPos: r0)
@@ -2160,20 +2159,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                     addRowDivider(card, yPos: r2 + rh)
 
                     let r3 = r2 + rh
-                    card.addSubview(makeLabel(tr("菜单栏标题", "Menu Title", "Заголовок меню"), yPos: r3, width: 120))
-                    let titleSeg = NSSegmentedControl(
-                        labels: [tr("图标", "Icon", "Значок"), tr("文字", "Text", "Текст"), tr("图标 + 文字", "Icon + Text", "Значок + текст")],
-                        trackingMode: .selectOne,
-                        target: self,
-                        action: #selector(onTitleStyleChanged)
-                    )
-                    titleSeg.selectedSegment = preferences.titleStyle.rawValue
-                    titleSeg.frame = NSRect(x: 144, y: r3 + 8, width: 320, height: 24)
-                    card.addSubview(titleSeg); titleStyleSeg = titleSeg
-                    addRowDivider(card, yPos: r3 + rh)
-
-                    let r4 = r3 + rh
-                    card.addSubview(makeLabel(tr("排序", "Sort", "Сортировка"), yPos: r4, width: 120))
+                    card.addSubview(makeLabel(tr("排序", "Sort", "Сортировка"), yPos: r3, width: 120))
                     let sortControl = NSSegmentedControl(
                         labels: [tr("文件夹在前", "Folders First", "Папки сначала"), tr("文件夹在后", "Folders Last", "Папки в конце"), tr("仅按名称", "Name Only", "Только имя")],
                         trackingMode: .selectOne,
@@ -2185,13 +2171,13 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                     case .foldersLast: sortControl.selectedSegment = 1
                     case .name: sortControl.selectedSegment = 2
                     }
-                    sortControl.frame = NSRect(x: 144, y: r4 + 8, width: 320, height: 24)
+                    sortControl.frame = NSRect(x: 144, y: r3 + 8, width: 320, height: 24)
                     card.addSubview(sortControl); sortSeg = sortControl
-                    addRowDivider(card, yPos: r4 + rh)
+                    addRowDivider(card, yPos: r3 + rh)
 
-                    let r5 = r4 + rh
-                    card.addSubview(makeLabel(tr("终端", "Terminal", "Терминал"), yPos: r5, width: 120))
-                    let termP = NSPopUpButton(frame: NSRect(x: 144, y: r5 + 8, width: 320, height: 24), pullsDown: false)
+                    let r4 = r3 + rh
+                    card.addSubview(makeLabel(tr("终端", "Terminal", "Терминал"), yPos: r4, width: 120))
+                    let termP = NSPopUpButton(frame: NSRect(x: 144, y: r4 + 8, width: 320, height: 24), pullsDown: false)
                     termP.addItems(withTitles: ["Terminal", "iTerm", tr("自定义…", "Custom…", "Другой…")])
                     let termRaw = UserDefaults.standard.object(forKey: "KuroCat.TerminalApp") as? Int ?? 0
                     termP.selectItem(at: max(0, min(2, termRaw)))
@@ -2629,12 +2615,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
     @objc private func onIconSizeChanged() {
         ToolPreferences.shared.setIconSize(iconSizeSeg?.selectedSegment == 1 ? 32 : 16)
-        notifyToolPreferencesChanged()
-    }
-
-    @objc private func onTitleStyleChanged() {
-        let style = ToolTitleStyle(rawValue: titleStyleSeg?.selectedSegment ?? 0) ?? .icon
-        ToolPreferences.shared.setTitleStyle(style)
         notifyToolPreferencesChanged()
     }
 

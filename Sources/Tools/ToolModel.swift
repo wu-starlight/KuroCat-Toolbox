@@ -470,12 +470,6 @@ enum ToolSortMode: String {
     case name
 }
 
-enum ToolTitleStyle: Int, CaseIterable {
-    case icon = 0
-    case text
-    case iconAndText
-}
-
 final class ToolPreferences {
     static let shared = ToolPreferences()
 
@@ -483,7 +477,6 @@ final class ToolPreferences {
     private let overridesKey = "KuroCat.ToolOverrides"
     private let hiddenKey = "KuroCat.ToolHidden"
     private let iconSizeKey = "KuroCat.ToolIconSize"
-    private let titleStyleKey = "KuroCat.ToolTitleStyle"
     private let copyPathKey = "KuroCat.ToolCopyPathModifiers"
     private let terminalKey = "KuroCat.ToolTerminalModifiers"
 
@@ -550,14 +543,6 @@ final class ToolPreferences {
 
     func setIconSize(_ size: CGFloat) {
         defaults.set(size >= 24 ? 32 : 16, forKey: iconSizeKey)
-    }
-
-    var titleStyle: ToolTitleStyle {
-        ToolTitleStyle(rawValue: defaults.object(forKey: titleStyleKey) as? Int ?? 0) ?? .icon
-    }
-
-    func setTitleStyle(_ style: ToolTitleStyle) {
-        defaults.set(style.rawValue, forKey: titleStyleKey)
     }
 
     var copyPathModifiers: UInt32 {
@@ -816,14 +801,6 @@ struct ToolRailLayout {
     static let gap: CGFloat = 8
     static let maximumTools = 8
 
-    static func buttonWidth(for style: ToolTitleStyle) -> CGFloat {
-        switch style {
-        case .icon: return 30
-        case .text: return 70
-        case .iconAndText: return 96
-        }
-    }
-
     static func height(toolCount: Int) -> CGFloat {
         let count = min(max(0, toolCount), maximumTools)
         guard count > 0 else { return 0 }
@@ -835,11 +812,10 @@ struct ToolRailLayout {
     static func frame(
         toolCount: Int,
         catWindowFrame: CGRect,
-        visibleFrame: CGRect,
-        titleStyle: ToolTitleStyle = .icon
+        visibleFrame: CGRect
     ) -> CGRect {
         guard toolCount > 0 else { return .zero }
-        let width = padding * 2 + buttonWidth(for: titleStyle)
+        let width = padding * 2 + buttonSize.width
         let height = height(toolCount: toolCount)
 
         let rightSpace = visibleFrame.maxX - catWindowFrame.maxX

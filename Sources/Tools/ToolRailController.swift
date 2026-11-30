@@ -144,12 +144,10 @@ final class ToolRailController {
         let tools = Array(visibleTools.prefix(ToolRailLayout.maximumTools))
         rebuildIfNeeded(tools: tools)
 
-        let titleStyle = ToolPreferences.shared.titleStyle
         let railFrame = ToolRailLayout.frame(
             toolCount: tools.count,
             catWindowFrame: catFrame,
-            visibleFrame: visibleFrame,
-            titleStyle: titleStyle
+            visibleFrame: visibleFrame
         )
         guard !railFrame.isEmpty else {
             hideNow()
@@ -200,7 +198,6 @@ final class ToolRailController {
             button.removeFromSuperview()
         }
         buttons = tools.map { tool in
-            let style = ToolPreferences.shared.titleStyle
             let iconSide = ToolPreferences.shared.iconSize
             let image = NSImage(
                 systemSymbolName: ToolIconKey.sfSymbol(for: tool.iconKey),
@@ -209,20 +206,8 @@ final class ToolRailController {
             image?.size = NSSize(width: iconSide >= 24 ? 22 : 16, height: iconSide >= 24 ? 22 : 16)
             image?.isTemplate = true
             let button = ToolRailButton(toolID: tool.id, tooltip: tool.title, image: image)
-            switch style {
-            case .icon:
-                button.title = ""
-                button.imagePosition = .imageOnly
-            case .text:
-                button.image = nil
-                button.title = tool.title
-                button.imagePosition = .noImage
-            case .iconAndText:
-                button.title = tool.title
-                button.imagePosition = .imageLeading
-            }
-            button.font = .systemFont(ofSize: 11)
-            button.lineBreakMode = .byTruncatingTail
+            button.title = ""
+            button.imagePosition = .imageOnly
             button.target = self
             button.action = #selector(buttonClicked(_:))
             button.onRightClick = { [weak self, weak button] in
@@ -237,7 +222,6 @@ final class ToolRailController {
 
     private func layoutButtons() {
         let height = ToolRailLayout.height(toolCount: buttons.count)
-        let buttonWidth = ToolRailLayout.buttonWidth(for: ToolPreferences.shared.titleStyle)
         for (index, button) in buttons.enumerated() {
             let y = height
                 - ToolRailLayout.padding
@@ -246,7 +230,7 @@ final class ToolRailController {
             button.frame = CGRect(
                 x: ToolRailLayout.padding,
                 y: y,
-                width: buttonWidth,
+                width: ToolRailLayout.buttonSize.width,
                 height: ToolRailLayout.buttonSize.height
             )
         }
