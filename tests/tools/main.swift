@@ -406,6 +406,111 @@ do {
     check(false, "FileMenuTool invalid config setup failed: \(error)")
 }
 
+// MARK: - Task 4: hotkeys
+
+check(
+    KeyComboValidator.validate(keyCode: 46, modifiers: UInt32(cmdKey)) == .needsTwoModifiers,
+    "single command modifier rejected"
+)
+check(
+    KeyComboValidator.validate(keyCode: 46, modifiers: UInt32(shiftKey)) == .needsTwoModifiers,
+    "shift-only combo rejected"
+)
+check(
+    KeyComboValidator.validate(keyCode: 35, modifiers: UInt32(cmdKey | shiftKey)) == nil,
+    "command+shift combo accepted"
+)
+check(
+    KeyComboValidator.validate(keyCode: 46, modifiers: UInt32(controlKey | optionKey)) == nil,
+    "control+option combo accepted"
+)
+check(
+    KeyComboValidator.validate(keyCode: 12, modifiers: UInt32(cmdKey | shiftKey)) == .reserved,
+    "command+shift+Q reserved"
+)
+check(
+    KeyComboValidator.validate(keyCode: 12, modifiers: UInt32(controlKey | cmdKey)) == .reserved,
+    "control+command+Q reserved"
+)
+check(
+    KeyComboValidator.validate(keyCode: 53, modifiers: UInt32(cmdKey | optionKey)) == .reserved,
+    "command+option+escape reserved"
+)
+check(
+    KeyComboValidator.validate(keyCode: 20, modifiers: UInt32(cmdKey | shiftKey)) == .reserved,
+    "command+shift+3 reserved"
+)
+check(
+    KeyComboValidator.validate(keyCode: 49, modifiers: UInt32(controlKey | cmdKey)) == .reserved,
+    "control+command+space reserved"
+)
+check(
+    KeyComboValidator.display(keyCode: 46, modifiers: UInt32(controlKey | optionKey)) == "⌃⌥M",
+    "default shortcut display"
+)
+check(
+    KeyComboValidator.display(keyCode: 35, modifiers: UInt32(cmdKey | shiftKey)) == "⇧⌘P",
+    "shortcut display order is control-option-shift-command"
+)
+check(
+    KeyComboValidator.defaultCombo
+        == KeyCombo(keyCode: 46, carbonModifiers: UInt32(controlKey | optionKey)),
+    "default combo is control-option-M"
+)
+
+func freshDefaults(_ name: String) -> (UserDefaults, String) {
+    let suite = "KuroCatToolsTests.\(name).\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suite)!
+    defaults.removePersistentDomain(forName: suite)
+    return (defaults, suite)
+}
+
+let (storeDefaults, storeSuite) = freshDefaults("store")
+defer { storeDefaults.removePersistentDomain(forName: storeSuite) }
+let store = HotKeyStore(defaults: storeDefaults)
+
+let combo = KeyCombo(keyCode: 0, carbonModifiers: UInt32(cmdKey | shiftKey))
+store.setBinding(HotKeyBinding(keyCode: combo.keyCode, modifiers: combo.carbonModifiers, savedAt: 1), for: "alpha")
+check(store.binding(for: "alpha")?.keyCode == 0, "binding persisted and read back")
+check(store.owningID(of: combo, among: ["alpha", "beta"]) == "alpha", "owning id finds binding")
+check(store.owningID(of: combo, among: ["beta"]) == nil, "orphan binding does not own combo")
+
+store.setBinding(nil, for: "alpha")
+check(store.binding(for: "alpha") == nil, "binding cleared")
+check(store.hasSeededDefault, "clearing a binding marks default as seeded")
+
+let (seedDefaults, seedSuite) = freshDefaults("seed")
+defer { seedDefaults.removePersistentDomain(forName: seedSuite) }
+let seedStore = HotKeyStore(defaults: seedDefaults)
+
+seedStore.seedDefaultIfNeeded(firstFileMenuID: "first")
+check(seedStore.binding(for: "first")?.keyCode == 46, "default binding seeded for first file menu")
+check(seedStore.hasSeededDefault, "seeding marks default as seeded")
+
+seedStore.seedDefaultIfNeeded(firstFileMenuID: "second")
+check(seedStore.binding(for: "second") == nil, "default is not seeded twice")
+
+let (pruneDefaults, pruneSuite) = freshDefaults("prune")
+defer { pruneDefaults.removePersistentDomain(forName: pruneSuite) }
+let pruneStore = HotKeyStore(defaults: pruneDefaults)
+for index in 0..<130 {
+    pruneStore.setBinding(
+        HotKeyBinding(keyCode: UInt32(index), modifiers: UInt32(cmdKey | shiftKey), savedAt: Double(index)),
+        for: "t\(index)"
+    )
+}
+check(pruneStore.allBindings().count == 128, "binding store prunes to 128 entries")
+check(pruneStore.binding(for: "t0") == nil, "oldest binding pruned")
+check(pruneStore.binding(for: "t129") != nil, "newest binding kept")
+
+let manager = HotKeyManager()
+let issues = manager.apply([
+    "bad": KeyCombo(keyCode: 46, carbonModifiers: UInt32(cmdKey))
+])
+check(issues["bad"] == .invalid(.needsTwoModifiers), "invalid combo reported by manager")
+check(manager.lastIssues["bad"] == .invalid(.needsTwoModifiers), "manager remembers last issues")
+manager.unregisterAll()
+
 if failures > 0 {
     print("\(failures) failure(s)")
     exit(1)
