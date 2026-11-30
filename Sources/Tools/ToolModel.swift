@@ -563,3 +563,98 @@ enum TerminalResolution {
         }
     }
 }
+
+// MARK: - Rail geometry and hover state
+
+struct ToolRailLayout {
+    static let buttonSize = CGSize(width: 30, height: 30)
+    static let spacing: CGFloat = 4
+    static let padding: CGFloat = 4
+    static let gap: CGFloat = 8
+    static let maximumTools = 8
+
+    static func height(toolCount: Int) -> CGFloat {
+        let count = min(max(0, toolCount), maximumTools)
+        guard count > 0 else { return 0 }
+        return padding * 2
+            + CGFloat(count) * buttonSize.height
+            + CGFloat(count - 1) * spacing
+    }
+
+    static func frame(
+        toolCount: Int,
+        catWindowFrame: CGRect,
+        visibleFrame: CGRect
+    ) -> CGRect {
+        guard toolCount > 0 else { return .zero }
+        let width = padding * 2 + buttonSize.width
+        let height = height(toolCount: toolCount)
+
+        let rightSpace = visibleFrame.maxX - catWindowFrame.maxX
+        let leftSpace = catWindowFrame.minX - visibleFrame.minX
+        let x: CGFloat
+        if rightSpace >= width + gap {
+            x = catWindowFrame.maxX + gap
+        } else if leftSpace >= width + gap {
+            x = catWindowFrame.minX - gap - width
+        } else if rightSpace >= leftSpace {
+            x = catWindowFrame.maxX + gap
+        } else {
+            x = catWindowFrame.minX - gap - width
+        }
+
+        var y = catWindowFrame.midY - height / 2
+        let minY = visibleFrame.minY + gap
+        let maxY = visibleFrame.maxY - height - gap
+        if maxY >= minY {
+            y = min(max(y, minY), maxY)
+        } else {
+            y = minY
+        }
+
+        return CGRect(x: x, y: y, width: width, height: height)
+    }
+}
+
+struct ToolRailStateMachine {
+    static let showDelay: TimeInterval = 0.20
+    static let hideDelay: TimeInterval = 0.40
+
+    private(set) var isVisible = false
+    private var showSince: TimeInterval?
+    private var hideSince: TimeInterval?
+
+    mutating func update(pointerInside: Bool, pointerOnRail: Bool, now: TimeInterval) -> Bool {
+        if pointerOnRail {
+            showSince = nil
+            hideSince = nil
+            return isVisible
+        }
+
+        if pointerInside {
+            hideSince = nil
+            if isVisible { return true }
+            if showSince == nil { showSince = now }
+            if now - (showSince ?? now) >= Self.showDelay - 1e-9 {
+                isVisible = true
+                showSince = nil
+            }
+            return isVisible
+        }
+
+        showSince = nil
+        guard isVisible else { return false }
+        if hideSince == nil { hideSince = now }
+        if now - (hideSince ?? now) >= Self.hideDelay - 1e-9 {
+            isVisible = false
+            hideSince = nil
+        }
+        return isVisible
+    }
+
+    mutating func reset() {
+        isVisible = false
+        showSince = nil
+        hideSince = nil
+    }
+}

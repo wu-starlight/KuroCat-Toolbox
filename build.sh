@@ -99,6 +99,7 @@ SWIFT_SOURCES=(
     "$ROOT/Sources/Tools/ToolModel.swift"
     "$ROOT/Sources/Tools/FileMenuTool.swift"
     "$ROOT/Sources/Tools/HotKeyManager.swift"
+    "$ROOT/Sources/Tools/ToolRailController.swift"
     "$ROOT/Sources/OverlayWindow.swift"
     "$ROOT/Sources/AppDelegate.swift"
     "$ROOT/Sources/main.swift"

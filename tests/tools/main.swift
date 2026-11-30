@@ -511,6 +511,45 @@ check(issues["bad"] == .invalid(.needsTwoModifiers), "invalid combo reported by 
 check(manager.lastIssues["bad"] == .invalid(.needsTwoModifiers), "manager remembers last issues")
 manager.unregisterAll()
 
+// MARK: - Task 5: rail layout and hover state machine
+
+let visibleFrame = CGRect(x: 0, y: 0, width: 1440, height: 900)
+let catOnLeft = CGRect(x: 100, y: 300, width: 360, height: 384)
+let railRight = ToolRailLayout.frame(toolCount: 2, catWindowFrame: catOnLeft, visibleFrame: visibleFrame)
+check(railRight.minX > catOnLeft.maxX, "rail sits right of a left-side cat")
+check(railRight.width == 38, "rail width is 38")
+check(railRight.height == 72, "rail height for two buttons is 72")
+
+let catOnRight = CGRect(x: 1100, y: 300, width: 340, height: 384)
+let railLeft = ToolRailLayout.frame(toolCount: 2, catWindowFrame: catOnRight, visibleFrame: visibleFrame)
+check(railLeft.maxX < catOnRight.minX, "rail flips left near the right screen edge")
+check(railLeft.minX >= visibleFrame.minX, "rail stays inside visible frame")
+
+let catNearBottom = CGRect(x: 100, y: 0, width: 360, height: 100)
+let bottomRail = ToolRailLayout.frame(toolCount: 8, catWindowFrame: catNearBottom, visibleFrame: visibleFrame)
+check(bottomRail.minY >= visibleFrame.minY, "rail clamps at the bottom")
+
+let catNearTop = CGRect(x: 100, y: 840, width: 360, height: 100)
+let topRail = ToolRailLayout.frame(toolCount: 8, catWindowFrame: catNearTop, visibleFrame: visibleFrame)
+check(topRail.maxY <= visibleFrame.maxY, "rail clamps at the top")
+
+check(ToolRailLayout.frame(toolCount: 0, catWindowFrame: catOnLeft, visibleFrame: visibleFrame) == .zero, "empty rail has zero frame")
+
+var state = ToolRailStateMachine()
+check(state.update(pointerInside: true, pointerOnRail: false, now: 0) == false, "rail hidden before dwell")
+check(state.update(pointerInside: true, pointerOnRail: false, now: 0.19) == false, "rail still hidden at 190ms")
+check(state.update(pointerInside: true, pointerOnRail: false, now: 0.20) == true, "rail shows at 200ms")
+check(state.update(pointerInside: false, pointerOnRail: false, now: 0.30) == true, "rail stays visible just after leaving")
+check(state.update(pointerInside: false, pointerOnRail: false, now: 0.69) == true, "rail stays visible at 390ms")
+check(state.update(pointerInside: false, pointerOnRail: false, now: 0.70) == false, "rail hides at 400ms")
+
+var railState = ToolRailStateMachine()
+_ = railState.update(pointerInside: true, pointerOnRail: false, now: 0)
+_ = railState.update(pointerInside: true, pointerOnRail: false, now: 0.20)
+check(railState.update(pointerInside: false, pointerOnRail: true, now: 1.0), "pointer on rail keeps it visible")
+check(railState.update(pointerInside: false, pointerOnRail: false, now: 1.01), "rail remains after stepping off the rail")
+check(railState.update(pointerInside: false, pointerOnRail: false, now: 1.41) == false, "rail hides 400ms after leaving the rail")
+
 if failures > 0 {
     print("\(failures) failure(s)")
     exit(1)
