@@ -791,6 +791,58 @@ check(PinWindowMath.scaledSize(base: CGSize(width: 100, height: 50), scale: 1.2)
 check(PinWindowMath.scaleStep(1.0, ticks: 2) > 1.0 && PinWindowMath.scaleStep(5.0, ticks: 1) == 5.0,
       "scale step grows and clamps")
 
+// MARK: - Task 3: selection state machine and window snapping
+
+let screenA = CaptureScreenGeometry(
+    frame: CGRect(x: 0, y: 0, width: 1000, height: 800), scale: 2,
+    windows: [
+        CaptureWindowInfo(windowNumber: 1, ownerName: "Front", frame: CGRect(x: 100, y: 100, width: 400, height: 300)),
+        CaptureWindowInfo(windowNumber: 2, ownerName: "Back", frame: CGRect(x: 50, y: 50, width: 600, height: 500))
+    ])
+check(CaptureSessionModel.hitWindow(at: CGPoint(x: 200, y: 200), in: screenA)?.windowNumber == 1,
+      "window hit-test follows Z-order")
+check(CaptureSessionModel.hitWindow(at: CGPoint(x: 80, y: 80), in: screenA)?.windowNumber == 2,
+      "window hit-test falls through to back window")
+check(CaptureSessionModel.hitWindow(at: CGPoint(x: 900, y: 700), in: screenA) == nil,
+      "no window outside frames")
+check(CaptureSessionModel.normalize(CGRect(x: 10, y: 20, width: -5, height: -8))
+      == CGRect(x: 5, y: 12, width: 5, height: 8), "negative drag normalizes")
+check(CaptureSessionModel.clamped(CGRect(x: -50, y: -50, width: 200, height: 100), to: screenA.frame)
+      == CGRect(x: 0, y: 0, width: 150, height: 50), "selection clamps to screen")
+
+var model = CaptureSessionModel(screens: [screenA], cursor: CGPoint(x: 200, y: 200))
+check(model.phase == .detecting, "starts detecting")
+check(model.highlightedFrame == CGRect(x: 100, y: 100, width: 400, height: 300), "hover highlights front window")
+model.pointerDown(at: CGPoint(x: 200, y: 200))
+model.pointerUp(at: CGPoint(x: 200, y: 200))
+check(model.phase == .selected, "click locks highlighted window")
+check(model.selection == CGRect(x: 100, y: 100, width: 400, height: 300), "click selects whole window")
+
+var drag = CaptureSessionModel(screens: [screenA], cursor: CGPoint(x: 10, y: 10))
+drag.pointerDown(at: CGPoint(x: 10, y: 10))
+drag.pointerDragged(to: CGPoint(x: 200, y: 120))
+check(drag.phase == .dragging, "drag enters dragging")
+drag.pointerUp(at: CGPoint(x: 200, y: 120))
+check(drag.phase == .selected, "drag release selects")
+check(drag.selection == CGRect(x: 10, y: 10, width: 190, height: 110), "drag selection uses origin and current point")
+
+let handles = CaptureSessionModel.handles(for: model.selection, size: 10)
+check(handles.count == 8, "selection has 8 handles")
+check(drag.handle(at: CGPoint(x: 10, y: 10)) == .bottomLeft, "bottom-left handle hit")
+drag.beginMove(at: CGPoint(x: 100, y: 100))
+drag.moveSelection(by: CGSize(width: 1000, height: 1000))
+check(drag.selection == CGRect(x: 810, y: 690, width: 190, height: 110), "move clamps inside screen while keeping size")
+drag.nudgeSelection(dx: -1000, dy: 0)
+check(drag.selection.minX == 0 && drag.selection.width == 190, "nudge clamps to screen while keeping size")
+check(CaptureSessionModel.handles(for: .zero, size: 10).count == 8, "zero rect still yields handle slots")
+
+var annotate = model
+annotate.setAnnotating(true)
+check(annotate.phase == .annotating && annotate.handle(at: CGPoint(x: 100, y: 100)) == nil,
+      "annotating hides selection handles")
+annotate.resetToDetecting()
+check(annotate.phase == .detecting && annotate.selection.isEmpty, "reset returns to detecting")
+
 if failures > 0 {
     print("\(failures) failure(s)")
     exit(1)
