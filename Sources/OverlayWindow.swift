@@ -1586,6 +1586,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private var noteMarkdownSwitch: KuroSwitchControl?
     private var copyPathRecorder: ModifierRecorderView?
     private var terminalModifierRecorder: ModifierRecorderView?
+    private var imageFormatPopup: NSPopUpButton?
+    private var imageQualitySlider: NSSlider?
+    private var imageQualityLabel: NSTextField?
+    private var imageSuffixField: NSTextField?
 
     private var whiteOutlineSwitch: KuroSwitchControl?
     private var flipSwitch: KuroSwitchControl?
@@ -1663,6 +1667,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         iconSizeSeg = nil; sortSeg = nil
         globalHotkeyRecorder = nil; hotkeyStatusLabel = nil
         copyPathRecorder = nil; terminalModifierRecorder = nil
+        imageFormatPopup = nil; imageQualitySlider = nil
+        imageQualityLabel = nil; imageSuffixField = nil
         whiteOutlineSwitch = nil; flipSwitch = nil; angerSwitch = nil; dragAnimSwitch = nil
         badgesSwitch = nil; mouseBadgesSwitch = nil; legendsSwitch = nil; marqueeSwitch = nil
         marqueeModePopup = nil
@@ -2741,6 +2747,141 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                     }
                 }
             } else {
+#if arch(arm64) && KURO_HAS_IMAGE_CORE
+                if let imageTool = selected as? ImageProcessorTool {
+                    let toolID = imageTool.id
+                    let currentFormat = preferences.imageDefaultFormat(
+                        for: toolID,
+                        fallback: imageTool.options.defaultFormat
+                    )
+                    let currentQuality = preferences.imageDefaultQuality(
+                        for: toolID,
+                        fallback: imageTool.options.defaultQuality
+                    )
+                    let currentSuffix = preferences.imageOutputSuffix(
+                        for: toolID,
+                        fallback: imageTool.options.outputSuffix
+                    )
+
+                    addCard(rows: 4) { card, rh in
+                        let r0: CGFloat = 3
+                        card.addSubview(makeLabel(tr("启用", "Enable", "Включить"), yPos: r0, width: 120))
+                        let enableSw = makeSwitch(
+                            !preferences.isHidden(toolID) && imageTool.isEnabled,
+                            action: #selector(onToggleToolEnabled),
+                            yPos: r0
+                        )
+                        enableSw.isEnabled = imageTool.isEnabled
+                        card.addSubview(enableSw); toolEnabledSwitch = enableSw
+                        addRowDivider(card, yPos: r0 + rh)
+
+                        let r1 = r0 + rh
+                        card.addSubview(makeLabel(
+                            tr("默认输出格式", "Default Format", "Формат вывода"),
+                            yPos: r1,
+                            width: 120
+                        ))
+                        let formatPopup = NSPopUpButton(
+                            frame: NSRect(x: 144, y: r1 + 8, width: 320, height: 24),
+                            pullsDown: false
+                        )
+                        let formats = ImageOutputFormat.availableFormats()
+                        for format in formats {
+                            formatPopup.addItem(withTitle: format.rawValue.uppercased())
+                            formatPopup.lastItem?.representedObject = format.rawValue
+                        }
+                        formatPopup.selectItem(at: formats.firstIndex(of: currentFormat) ?? 0)
+                        formatPopup.target = self
+                        formatPopup.action = #selector(onImageFormatChanged(_:))
+                        card.addSubview(formatPopup); imageFormatPopup = formatPopup
+                        addRowDivider(card, yPos: r1 + rh)
+
+                        let r2 = r1 + rh
+                        card.addSubview(makeLabel(
+                            tr("默认质量", "Default Quality", "Качество"),
+                            yPos: r2,
+                            width: 120
+                        ))
+                        let qualitySlider = NSSlider(
+                            value: Double(currentQuality),
+                            minValue: 1,
+                            maxValue: 100,
+                            target: self,
+                            action: #selector(onImageQualityChanged(_:))
+                        )
+                        qualitySlider.trackFillColor = KuroUITheme.accent
+                        qualitySlider.frame = NSRect(x: 144, y: r2 + 10, width: 260, height: 20)
+                        card.addSubview(qualitySlider); imageQualitySlider = qualitySlider
+                        let qualityLabel = NSTextField(labelWithString: "\(currentQuality)")
+                        qualityLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+                        qualityLabel.textColor = KuroUITheme.secondaryInk
+                        qualityLabel.alignment = .right
+                        qualityLabel.frame = NSRect(x: 414, y: r2 + 11, width: 50, height: 18)
+                        card.addSubview(qualityLabel); imageQualityLabel = qualityLabel
+                        addRowDivider(card, yPos: r2 + rh)
+
+                        let r3 = r2 + rh
+                        card.addSubview(makeLabel(
+                            tr("默认导出后缀", "Default Suffix", "Суффикс"),
+                            yPos: r3,
+                            width: 120
+                        ))
+                        let suffixField = NSTextField(frame: NSRect(x: 144, y: r3 + 8, width: 320, height: 24))
+                        suffixField.stringValue = currentSuffix
+                        suffixField.font = .systemFont(ofSize: 12)
+                        suffixField.target = self
+                        suffixField.action = #selector(onImageSuffixChanged(_:))
+                        (suffixField.cell as? NSTextFieldCell)?.sendsActionOnEndEditing = true
+                        card.addSubview(suffixField); imageSuffixField = suffixField
+                    }
+
+                    addCard(rows: 2) { card, rh in
+                        let r0: CGFloat = 3
+                        card.addSubview(makeLabel(
+                            tr(
+                                "打开图片处理（全局快捷键）",
+                                "Open Image Processor (Global Shortcut)",
+                                "Открыть обработку (глобальное сочетание)"
+                            ),
+                            yPos: r0,
+                            width: 260
+                        ))
+                        let recorder = ShortcutRecorderView(frame: NSRect(x: 270, y: r0 + 8, width: 100, height: 26))
+                        recorder.combo = HotKeyStore.shared.binding(for: toolID)?.combo
+                        card.addSubview(recorder); globalHotkeyRecorder = recorder
+
+                        let status = NSTextField(labelWithString: "")
+                        status.font = .systemFont(ofSize: 10.5)
+                        status.textColor = .secondaryLabelColor
+                        status.lineBreakMode = .byTruncatingTail
+                        status.frame = NSRect(x: 16, y: r0 + rh + 15, width: 448, height: 14)
+                        card.addSubview(status); hotkeyStatusLabel = status
+                        if let issue = HotKeyManager.shared.lastIssues[toolID] {
+                            status.stringValue = hotKeyIssueText(issue)
+                            status.textColor = .systemRed
+                        } else {
+                            status.stringValue = HotKeyStore.shared.binding(for: toolID) == nil
+                                ? tr("未设置快捷键", "No shortcut set", "Сочетание не задано")
+                                : tr("快捷键已生效", "Shortcut is active", "Сочетание активно")
+                        }
+                        recorder.onRecordingChanged = { recording in
+                            if recording { HotKeyManager.shared.suspend() } else { HotKeyManager.shared.resume() }
+                        }
+                        recorder.onChange = { [weak self, weak recorder, weak status] combo in
+                            guard let self, let recorder, let status else { return }
+                            self.applyShortcut(combo, toolID: toolID, recorder: recorder, status: status)
+                        }
+                    }
+                } else {
+                    addCard(rows: 1) { card, _ in
+                        card.addSubview(makeLabel(
+                            tr("这个工具目前无法配置", "This tool has no settings", "У этого инструмента нет настроек"),
+                            yPos: 3,
+                            width: 400
+                        ))
+                    }
+                }
+#else
                 addCard(rows: 1) { card, _ in
                     card.addSubview(makeLabel(
                         tr("这个工具目前无法配置", "This tool has no settings", "У этого инструмента нет настроек"),
@@ -2748,6 +2889,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                         width: 400
                     ))
                 }
+#endif
             }
             }
         }
@@ -3090,6 +3232,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         guard let tool = selectedTool else { return }
         let hidden = !(toolEnabledSwitch?.isOn ?? false)
         ToolPreferences.shared.setHidden(hidden, for: tool.id)
+        if hidden {
+            // Any tool that owns auxiliary windows releases them on disable.
+            tool.closeOwnedWindows()
+        }
         if hidden, #available(macOS 15.0, *), let noteTool = tool as? StickyNotesTool {
             noteTool.flushAndCloseAll()
         }
@@ -3355,6 +3501,35 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         )
         notifyToolPreferencesChanged()
     }
+
+#if arch(arm64) && KURO_HAS_IMAGE_CORE
+    @objc private func onImageFormatChanged(_ sender: NSPopUpButton) {
+        guard let tool = selectedTool as? ImageProcessorTool,
+              let raw = sender.selectedItem?.representedObject as? String,
+              let format = ImageOutputFormat(rawValue: raw) else { return }
+        ToolPreferences.shared.setImageDefaultFormat(format, for: tool.id)
+        notifyToolPreferencesChanged()
+    }
+
+    @objc private func onImageQualityChanged(_ sender: NSSlider) {
+        guard let tool = selectedTool as? ImageProcessorTool else { return }
+        let quality = min(100, max(1, Int(sender.doubleValue.rounded())))
+        sender.doubleValue = Double(quality)
+        imageQualityLabel?.stringValue = "\(quality)"
+        ToolPreferences.shared.setImageDefaultQuality(quality, for: tool.id)
+        notifyToolPreferencesChanged()
+    }
+
+    @objc private func onImageSuffixChanged(_ sender: NSTextField) {
+        guard let tool = selectedTool as? ImageProcessorTool else { return }
+        let sanitized = ImageProcessorOptions.sanitizeSuffix(sender.stringValue)
+        if sender.stringValue != sanitized {
+            sender.stringValue = sanitized
+        }
+        ToolPreferences.shared.setImageOutputSuffix(sanitized, for: tool.id)
+        notifyToolPreferencesChanged()
+    }
+#endif
 
     @objc private func onScreenshotPermission() {
         if #available(macOS 14.0, *) {
