@@ -135,9 +135,19 @@ enum EditorStyleEngine {
             applyParagraphStyles(to: storage, range: range, direction: textDirection, bodyFont: font)
 
             let fragment = storage.mutableString.substring(with: range)
+            // Images are hidden unconditionally: the overlay draws the picture,
+            // so the raw token must never be visible even with Markdown off.
+            let imageTokens = StickyImageTokenParser.tokens(in: fragment)
+            for token in imageTokens {
+                let global = NSRange(location: range.location + token.range.location,
+                                     length: token.range.length)
+                storage.addAttribute(.notyHidden, value: true, range: global)
+                storage.addAttribute(.foregroundColor, value: ink, range: global)
+            }
             if markdownEnabled {
                 markdown(storage, fragment, offset: range.location, ink: ink,
-                         size: size, revealing: activeLine, bodyFont: bodyFont)
+                         size: size, revealing: activeLine, bodyFont: bodyFont,
+                         imageTokens: imageTokens)
             }
             styleCompletedTasks(storage, fragment, offset: range.location,
                                 ink: ink, isCompletedTask: isCompletedTask)
@@ -205,7 +215,8 @@ enum EditorStyleEngine {
     private static func markdown(_ storage: NSTextStorage, _ fragment: String,
                                  offset: Int, ink: NSColor, size: CGFloat,
                                  revealing activeLine: NSRange?,
-                                 bodyFont: @escaping FontProvider) {
+                                 bodyFont: @escaping FontProvider,
+                                 imageTokens: [StickyImageToken]) {
         let local = fragment as NSString
         let full = NSRange(location: 0, length: local.length)
         // Most lines carry no Markdown, and one scan for punctuation that could
@@ -248,6 +259,11 @@ enum EditorStyleEngine {
         // [label](url) — the label is what stays; the brackets and the URL go the
         // way of every other marker.
         each(link) { match in
+            // `![image](noty-img://…)` also looks like `[label](url)`; the
+            // image token must never become clickable as a link.
+            guard !imageTokens.contains(where: {
+                NSIntersectionRange($0.range, match.range).length > 0
+            }) else { return }
             let label = match.range(at: 1)
             storage.addAttribute(.underlineStyle,
                                  value: NSUnderlineStyle.single.rawValue, range: global(label))

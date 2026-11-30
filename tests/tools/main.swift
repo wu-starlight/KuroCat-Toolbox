@@ -1495,6 +1495,149 @@ check(
     "system font honours point size"
 )
 
+// MARK: - Sticky Notes v2 Task 2: image tokens, per-store images, token hiding
+
+do {
+    let text = "![image](noty-img://UUID-1) and ![image|320](noty-img://UUID-2)"
+    let ns = text as NSString
+    let tokens = StickyImageTokenParser.tokens(in: text)
+    check(tokens.count == 2, "image token parser finds both tokens")
+    check(tokens[0].id == "UUID-1", "plain token id")
+    check(tokens[0].width == nil, "plain token has no width")
+    check(
+        tokens[0].range == ns.range(of: "![image](noty-img://UUID-1)"),
+        "plain token range is exact UTF-16 range"
+    )
+    check(tokens[1].id == "UUID-2", "sized token id")
+    check(tokens[1].width == 320, "sized token width")
+    check(
+        tokens[1].range == ns.range(of: "![image|320](noty-img://UUID-2)"),
+        "sized token range is exact UTF-16 range"
+    )
+    check(StickyImageTokenParser.isValidID("ABC-123"), "safe image id accepted")
+    check(StickyImageTokenParser.isValidID("../secret") == false, "path traversal id rejected")
+    check(StickyImageTokenParser.isValidID("a/b") == false, "slash id rejected")
+    check(StickyImageTokenParser.isValidID("") == false, "empty id rejected")
+    check(
+        StickyImageTokenParser.strippingTokens(from: text) == " and ",
+        "stripping removes both image tokens"
+    )
+}
+
+do {
+    let dir = makeTempDir("sticky-image-store")
+    let store = StickyImageStore.shared(for: dir)
+    let imagesDir = dir.appendingPathComponent("images", isDirectory: true)
+    check(
+        !FileManager.default.fileExists(atPath: imagesDir.path),
+        "images directory is not created until a save happens"
+    )
+    check(store.image(id: "../secret") == nil, "traversal id cannot be read")
+    check(store.image(id: "a/b") == nil, "slash id cannot be read")
+    check(store.image(id: "") == nil, "empty id cannot be read")
+
+    let image = NSImage(size: NSSize(width: 4, height: 4))
+    image.lockFocus()
+    NSColor.red.setFill()
+    NSRect(x: 0, y: 0, width: 4, height: 4).fill()
+    image.unlockFocus()
+
+    let firstID = store.save(image: image)
+    check(firstID != nil, "valid image saves")
+    check(FileManager.default.fileExists(atPath: imagesDir.path), "saving creates the images directory")
+    check(store.image(id: firstID ?? "") != nil, "saved image reloads")
+
+    let secondID = store.save(image: image)
+    check(secondID != nil, "second image saves")
+    let firstURL = store.fileURLIfExists(id: firstID ?? "")
+    let secondURL = store.fileURLIfExists(id: secondID ?? "")
+    check(firstURL != nil && secondURL != nil, "saved files exist")
+    store.removeOrphans(keeping: [firstID ?? ""])
+    check(
+        firstURL.map { FileManager.default.fileExists(atPath: $0.path) } == true,
+        "orphan sweep keeps referenced image"
+    )
+    check(
+        secondURL.map { FileManager.default.fileExists(atPath: $0.path) } == false,
+        "orphan sweep removes unreferenced image"
+    )
+}
+
+// A corrupt notes.json must never trigger orphan cleanup.
+do {
+    let dir = makeTempDir("sticky-image-corrupt")
+    let imageStore = StickyImageStore.shared(for: dir)
+    let image = NSImage(size: NSSize(width: 2, height: 2))
+    image.lockFocus()
+    NSColor.blue.setFill()
+    NSRect(x: 0, y: 0, width: 2, height: 2).fill()
+    image.unlockFocus()
+    let id = imageStore.save(image: image)!
+    let file = imageStore.fileURLIfExists(id: id)!
+    try Data("not-json".utf8).write(to: dir.appendingPathComponent("notes.json"), options: .atomic)
+    if #available(macOS 15.0, *) {
+        let store = StickyNotesStore(storageDir: dir)
+        store.loadIfNeeded()
+        check(store.didLoadCleanly == false, "corrupt load is flagged as unclean")
+        check(
+            FileManager.default.fileExists(atPath: file.path),
+            "corrupt load preserves existing images"
+        )
+    }
+} catch {
+    check(false, "corrupt image setup failed: \(error)")
+}
+
+// Image tokens stay hidden even when Markdown styling is off, and are never
+// turned into links when it is on.
+do {
+    let (view, storage) = makeStyleTextView("![image](noty-img://ABC-123)")
+    EditorStyleEngine.apply(
+        to: view,
+        ranges: [NSRange(location: 0, length: storage.length)],
+        revealing: nil,
+        ink: .black,
+        size: 13,
+        markdownEnabled: false,
+        textDirection: .automatic,
+        bodyFont: { .systemFont(ofSize: $0) },
+        isCompletedTask: { _ in false }
+    )
+    check(
+        storage.attribute(.notyHidden, at: 0, effectiveRange: nil) != nil,
+        "image token is hidden with Markdown off"
+    )
+}
+do {
+    let text = "![image](noty-img://ABC-123)"
+    let (view, storage) = makeStyleTextView(text)
+    let active = EditorStyleEngine.lineRange(containing: 0, in: storage.mutableString)
+    EditorStyleEngine.apply(
+        to: view,
+        ranges: [NSRange(location: 0, length: storage.length)],
+        revealing: active,
+        ink: .black,
+        size: 13,
+        markdownEnabled: true,
+        textDirection: .automatic,
+        bodyFont: { .systemFont(ofSize: $0) },
+        isCompletedTask: { _ in false }
+    )
+    check(
+        storage.attribute(.notyHidden, at: 0, effectiveRange: nil) != nil,
+        "image token stays hidden even on the active line"
+    )
+    let label = (text as NSString).range(of: "image").location
+    check(
+        storage.attribute(.underlineStyle, at: label, effectiveRange: nil) == nil,
+        "image token does not get link underline"
+    )
+    check(
+        storage.attribute(.link, at: label, effectiveRange: nil) == nil,
+        "image token does not become a link"
+    )
+}
+
 if failures > 0 {
     print("\(failures) failure(s)")
     exit(1)

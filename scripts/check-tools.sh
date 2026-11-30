@@ -8,6 +8,7 @@ swiftc -swift-version 5 -O -module-cache-path "$TMP/cache" \
   -framework AppKit -framework Carbon -framework SwiftUI -framework Combine \
   "$ROOT/Sources/Tools/ToolModel.swift" "$ROOT/Sources/Tools/FileMenuTool.swift" \
   "$ROOT/Sources/Tools/HotKeyManager.swift" "$ROOT/Sources/Tools/StickyNotesCore.swift" \
+  "$ROOT/Sources/Tools/StickyNotesImages.swift" \
   "$ROOT/Sources/Tools/StickyNotesMarkdown.swift" "$ROOT/Sources/Tools/StickyNotesEditor.swift" \
   "$ROOT/Sources/Tools/StickyNotesUI.swift" "$ROOT/Sources/Tools/StickyNotesTool.swift" \
   "$ROOT/tests/tools/main.swift" \

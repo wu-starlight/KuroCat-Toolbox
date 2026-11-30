@@ -602,9 +602,9 @@ final class StickyNotesStore: ObservableObject {
     @Published private(set) var isSaving = false
 
     var onToast: ((String) -> Void)?
-    /// Installed by the image engine once it exists; kept as a closure so the
-    /// model layer compiles and tests without AppKit image plumbing.
-    var onCommitOrphanSweep: (() -> Void)?
+
+    /// Per-`storageDir` image engine. Created on first use, never eagerly.
+    lazy var imageStore = StickyImageStore.shared(for: storageDir)
 
     private var saveWork: DispatchWorkItem?
     private var undoWork: DispatchWorkItem?
@@ -937,7 +937,7 @@ final class StickyNotesStore: ObservableObject {
 
     private func sweepOrphansIfSafe() {
         guard didLoadCleanly else { return }
-        onCommitOrphanSweep?()
+        imageStore.removeOrphans(keeping: referencedImageIDs())
     }
 
     func setPinned(_ pinned: Bool, id: String, frame: CGRect? = nil) {
