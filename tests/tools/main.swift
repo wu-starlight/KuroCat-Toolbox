@@ -1142,6 +1142,50 @@ check(EditorStyleEngine.openableURL("mailto:hi@example.com") != nil, "mailto lin
 check(EditorStyleEngine.openableURL("javascript:alert(1)") == nil, "javascript link is rejected")
 check(EditorStyleEngine.openableURL("file:///etc/passwd") == nil, "file link is rejected")
 
+// MARK: - Sticky Notes Task 4: task input logic
+
+check(
+    StickyTaskInputLogic.convertedMarkdownPrefix("- [ ]") == "☐ ",
+    "typing after - [ ] converts to an open task"
+)
+check(
+    StickyTaskInputLogic.convertedMarkdownPrefix("- [x]") == "☑ ",
+    "typing after - [x] converts to a done task"
+)
+check(
+    StickyTaskInputLogic.convertedMarkdownPrefix("- [X]") == "☑ ",
+    "typing after - [X] converts to a done task"
+)
+check(
+    StickyTaskInputLogic.convertedMarkdownPrefix("  - [ ]") == "  ☐ ",
+    "converted markdown prefix keeps indentation"
+)
+check(
+    StickyTaskInputLogic.convertedMarkdownPrefix("plain text") == nil,
+    "plain text is not converted"
+)
+
+check(
+    StickyTaskInputLogic.toggledTaskLine("☐ Buy milk") == "☑ Buy milk",
+    "clicking an open checkbox checks it"
+)
+check(
+    StickyTaskInputLogic.toggledTaskLine("☑ Buy milk") == "☐ Buy milk",
+    "clicking a done checkbox unchecks it"
+)
+check(
+    StickyTaskInputLogic.newlineContinuation(for: "☐ Buy milk") == "\n☐ ",
+    "Return continues a task list"
+)
+check(
+    StickyTaskInputLogic.newlineContinuation(for: "☐ ") == "",
+    "Return on an empty task exits the list"
+)
+check(
+    StickyTaskInputLogic.newlineContinuation(for: "plain") == nil,
+    "Return on plain text keeps normal behaviour"
+)
+
 if failures > 0 {
     print("\(failures) failure(s)")
     exit(1)
