@@ -1029,6 +1029,119 @@ if #available(macOS 15.0, *) {
     }
 }
 
+// MARK: - Sticky Notes Task 3: live Markdown engine
+
+func makeStyleTextView(_ text: String) -> (NSTextView, NSTextStorage) {
+    let storage = NSTextStorage(string: text)
+    let layout = NSLayoutManager()
+    let container = NSTextContainer(size: NSSize(width: 420, height: 2000))
+    container.widthTracksTextView = true
+    layout.addTextContainer(container)
+    storage.addLayoutManager(layout)
+    let view = NSTextView(
+        frame: NSRect(x: 0, y: 0, width: 420, height: 2000),
+        textContainer: container
+    )
+    return (view, storage)
+}
+
+func style(_ view: NSTextView, revealing line: NSRange? = nil) {
+    EditorStyleEngine.apply(
+        to: view,
+        ranges: [NSRange(location: 0, length: view.textStorage?.length ?? 0)],
+        revealing: line,
+        ink: .black,
+        size: 13,
+        markdownEnabled: true,
+        textDirection: .automatic,
+        bodyFont: { .systemFont(ofSize: $0) },
+        isCompletedTask: { StickyTasks.marker(of: $0) == StickyTasks.done }
+    )
+}
+
+// IME composition defers styling until marked text is committed.
+do {
+    var accumulator = EditorEditAccumulator()
+    accumulator.record(NSRange(location: 0, length: 1))
+    let text = "日" as NSString
+    check(accumulator.consume(in: text, hasMarkedText: true).isEmpty, "IME marked text defers styling")
+    check(accumulator.hasPendingEdits, "IME marked text keeps edits pending")
+    let ranges = accumulator.consume(in: text, hasMarkedText: false)
+    check(!ranges.isEmpty, "committed text styles the edited line")
+    check(!accumulator.hasPendingEdits, "consuming clears pending edits")
+}
+
+// Heading syntax is hidden off the caret line and revealed on it.
+do {
+    let (view, storage) = makeStyleTextView("# Title")
+    style(view)
+    check(
+        storage.attribute(.notyHidden, at: 0, effectiveRange: nil) != nil,
+        "inactive heading marker is hidden"
+    )
+    let active = EditorStyleEngine.lineRange(containing: 0, in: storage.mutableString)
+    let (activeView, activeStorage) = makeStyleTextView("# Title")
+    style(activeView, revealing: active)
+    check(
+        activeStorage.attribute(.notyHidden, at: 0, effectiveRange: nil) == nil,
+        "active heading marker is revealed"
+    )
+}
+
+// Inline Markdown traits.
+do {
+    let (view, storage) = makeStyleTextView("**bold** *italic* ~~struck~~ `code`")
+    style(view)
+    let ns = storage.string as NSString
+    let bold = ns.range(of: "bold").location
+    let italic = ns.range(of: "italic").location
+    let struck = ns.range(of: "struck").location
+    let code = ns.range(of: "code").location
+
+    if let boldFont = storage.attribute(.font, at: bold, effectiveRange: nil) as? NSFont {
+        check(
+            NSFontManager.shared.traits(of: boldFont).contains(.boldFontMask),
+            "bold text gets the bold trait"
+        )
+    } else {
+        check(false, "bold text has a font")
+    }
+    check(
+        storage.attribute(.obliqueness, at: italic, effectiveRange: nil) != nil,
+        "italic text gets obliqueness"
+    )
+    check(
+        storage.attribute(.strikethroughStyle, at: struck, effectiveRange: nil) != nil,
+        "struck text gets a strikethrough"
+    )
+    check(
+        storage.attribute(.backgroundColor, at: code, effectiveRange: nil) != nil,
+        "inline code gets a background"
+    )
+}
+
+// Completed tasks dim and strike through; open tasks do not.
+do {
+    let (doneView, doneStorage) = makeStyleTextView("☑ Done")
+    style(doneView)
+    check(
+        doneStorage.attribute(.strikethroughStyle, at: 3, effectiveRange: nil) != nil,
+        "completed task is struck through"
+    )
+    let (openView, openStorage) = makeStyleTextView("☐ Todo")
+    style(openView)
+    check(
+        openStorage.attribute(.strikethroughStyle, at: 3, effectiveRange: nil) == nil,
+        "open task is not struck through"
+    )
+}
+
+// Only safe link schemes are openable.
+check(EditorStyleEngine.openableURL("https://kurocat.cc") != nil, "https link is openable")
+check(EditorStyleEngine.openableURL("mailto:hi@example.com") != nil, "mailto link is openable")
+check(EditorStyleEngine.openableURL("javascript:alert(1)") == nil, "javascript link is rejected")
+check(EditorStyleEngine.openableURL("file:///etc/passwd") == nil, "file link is rejected")
+
 if failures > 0 {
     print("\(failures) failure(s)")
     exit(1)
