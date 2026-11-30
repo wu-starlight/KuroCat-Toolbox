@@ -30,6 +30,8 @@ protocol CaptureCanvasDelegate: AnyObject {
     func canvasDidRequestCancel(_ canvas: CaptureCanvasView)
     func canvasDidCopyColor(_ canvas: CaptureCanvasView, text: String)
     func canvasDidActivateScreen(_ canvas: CaptureCanvasView, screenIndex: Int)
+    func canvasDidBeginInteractiveDrag(_ canvas: CaptureCanvasView)
+    func canvasDidEndInteractiveDrag(_ canvas: CaptureCanvasView)
 }
 
 // MARK: - Canvas
@@ -60,6 +62,8 @@ final class CaptureCanvasView: NSView {
     private var eraserPoints: [CGPoint] = []
     private var polylinePreview: CGPoint?
     private var shiftWasDown = false
+    private var dragCursor: NSCursor?
+    private var hidesToolbarDuringDrag = false
 
     private var textEditor: NSTextView?
     private var textEditingObjectID: UUID?
@@ -472,6 +476,109 @@ final class CaptureCanvasView: NSView {
         addCursorRect(bounds, cursor: .crosshair)
     }
 
+    override func cursorUpdate(with event: NSEvent) {
+        preferredCursor(atGlobal: globalPoint(event)).set()
+    }
+
+    /// Picks the resize/move cursor for whatever control is under `point`.
+    /// Selection handles win over selected-object controls, which win over
+    /// "inside the selection/object" (open hand).
+    private func preferredCursor(atGlobal point: CGPoint) -> NSCursor {
+        if let handle = session.model.handle(at: point) {
+            return Self.cursor(for: handle)
+        }
+        let local = localSelectionPoint(point)
+        if let id = session.document.selectedObjectID,
+           let object = session.document.object(id: id),
+           let cursor = objectCursor(object, local: local) {
+            return cursor
+        }
+        if session.model.phase == .selected,
+           !session.model.selection.isEmpty,
+           session.model.selection.contains(point) {
+            return .openHand
+        }
+        return .crosshair
+    }
+
+    private static let controlHandleOrder: [SelectionHandle] = [
+        .topLeft, .top, .topRight, .right,
+        .bottomRight, .bottom, .bottomLeft, .left
+    ]
+
+    private static let diagonalNWSE = makeDiagonalCursor("arrow.up.left.and.arrow.down.right")
+    private static let diagonalNESW = makeDiagonalCursor("arrow.up.right.and.arrow.down.left")
+
+    private static func makeDiagonalCursor(_ symbol: String) -> NSCursor {
+        let configuration = NSImage.SymbolConfiguration(pointSize: 15, weight: .semibold)
+        guard let image = NSImage(
+            systemSymbolName: symbol,
+            accessibilityDescription: nil
+        )?.withSymbolConfiguration(configuration) else {
+            return .resizeUpDown
+        }
+        return NSCursor(
+            image: image,
+            hotSpot: NSPoint(x: image.size.width / 2, y: image.size.height / 2)
+        )
+    }
+
+    private static func cursor(for handle: SelectionHandle) -> NSCursor {
+        if #available(macOS 15.0, *) {
+            let position: NSCursor.FrameResizePosition
+            switch handle {
+            case .topLeft: position = .topLeft
+            case .top: position = .top
+            case .topRight: position = .topRight
+            case .right: position = .right
+            case .bottomRight: position = .bottomRight
+            case .bottom: position = .bottom
+            case .bottomLeft: position = .bottomLeft
+            case .left: position = .left
+            }
+            return NSCursor.frameResize(position: position, directions: .all)
+        }
+        switch handle {
+        case .topLeft, .bottomRight: return diagonalNWSE
+        case .topRight, .bottomLeft: return diagonalNESW
+        case .top, .bottom: return .resizeUpDown
+        case .left, .right: return .resizeLeftRight
+        }
+    }
+
+    private static func cursor(forControlIndex index: Int) -> NSCursor {
+        guard controlHandleOrder.indices.contains(index) else { return .crosshair }
+        return cursor(for: controlHandleOrder[index])
+    }
+
+    private func objectCursor(_ object: AnnotationObject, local: CGPoint) -> NSCursor? {
+        switch object.kind {
+        case .rectangle, .ellipse:
+            let bounds = object.bounds
+            if let index = controlPoints(for: bounds).firstIndex(where: { distance($0, local) <= 8 }) {
+                return Self.cursor(forControlIndex: index)
+            }
+            if bounds.insetBy(dx: -4, dy: -4).contains(local) { return .openHand }
+        case .mosaic(_, let rect, _, _, _):
+            if let rect {
+                let bounds = rect.standardized
+                if let index = controlPoints(for: bounds).firstIndex(where: { distance($0, local) <= 8 }) {
+                    return Self.cursor(forControlIndex: index)
+                }
+            }
+            if object.bounds.insetBy(dx: -4, dy: -4).contains(local) { return .openHand }
+        case .arrow(let start, let end):
+            if distance(start, local) <= 8 || distance(end, local) <= 8 { return .openHand }
+            if object.bounds.insetBy(dx: -4, dy: -4).contains(local) { return .openHand }
+        case .polyline(let points):
+            if points.contains(where: { distance($0, local) <= 8 }) { return .openHand }
+            if object.bounds.insetBy(dx: -4, dy: -4).contains(local) { return .openHand }
+        case .pen, .highlighter, .text:
+            if object.bounds.insetBy(dx: -8, dy: -8).contains(local) { return .openHand }
+        }
+        return nil
+    }
+
     override func mouseEntered(with event: NSEvent) {
         mouseMoved(with: event)
     }
@@ -479,6 +586,7 @@ final class CaptureCanvasView: NSView {
     override func mouseMoved(with event: NSEvent) {
         let point = globalPoint(event)
         lastCursor = point
+        preferredCursor(atGlobal: point).set()
 
         if session.model.phase == .detecting {
             if window?.isKeyWindow != true {
@@ -503,6 +611,7 @@ final class CaptureCanvasView: NSView {
         lastCursor = point
         mouseDownPoint = point
         lastDragPoint = point
+        dragCursor = preferredCursor(atGlobal: point)
         window?.makeFirstResponder(self)
 
         if isEditingText {
@@ -511,6 +620,7 @@ final class CaptureCanvasView: NSView {
         }
 
         let phase = session.model.phase
+        let hitSelectionHandle = phase == .selected && session.model.handle(at: point) != nil
         if phase == .selected || phase == .annotating {
             handleAnnotatingMouseDown(at: point, event: event)
         } else {
@@ -518,6 +628,29 @@ final class CaptureCanvasView: NSView {
             dragMode = .selection
             refresh()
         }
+
+        // Stretching a selection or annotation should not have the toolbar
+        // under the cursor; restore it when the drag ends.
+        switch dragMode {
+        case .objectScale, .arrowEnd, .vertex:
+            beginToolbarHide()
+        case .selection where hitSelectionHandle:
+            beginToolbarHide()
+        default:
+            break
+        }
+    }
+
+    private func beginToolbarHide() {
+        guard !hidesToolbarDuringDrag else { return }
+        hidesToolbarDuringDrag = true
+        delegate?.canvasDidBeginInteractiveDrag(self)
+    }
+
+    private func endToolbarHideIfNeeded() {
+        guard hidesToolbarDuringDrag else { return }
+        hidesToolbarDuringDrag = false
+        delegate?.canvasDidEndInteractiveDrag(self)
     }
 
     private func handleAnnotatingMouseDown(at point: CGPoint, event: NSEvent) {
@@ -616,6 +749,7 @@ final class CaptureCanvasView: NSView {
     override func mouseDragged(with event: NSEvent) {
         let point = globalPoint(event)
         lastCursor = point
+        (dragCursor ?? preferredCursor(atGlobal: point)).set()
         let shift = event.modifierFlags.contains(.shift)
         let local = localSelectionPoint(point)
 
@@ -685,8 +819,11 @@ final class CaptureCanvasView: NSView {
             break
         }
         dragMode = .none
+        dragCursor = nil
         lastDragPoint = point
+        preferredCursor(atGlobal: point).set()
         refresh()
+        endToolbarHideIfNeeded()
     }
 
     override func rightMouseDown(with event: NSEvent) {

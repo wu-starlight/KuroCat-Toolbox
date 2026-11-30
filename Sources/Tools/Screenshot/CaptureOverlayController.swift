@@ -479,4 +479,12 @@ extension CaptureOverlayController: CaptureCanvasDelegate {
         refreshAll()
         updateToolbar()
     }
+
+    func canvasDidBeginInteractiveDrag(_ canvas: CaptureCanvasView) {
+        toolbar?.isHidden = true
+    }
+
+    func canvasDidEndInteractiveDrag(_ canvas: CaptureCanvasView) {
+        updateToolbar()
+    }
 }
