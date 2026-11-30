@@ -26,6 +26,19 @@ using std::max;
 #include <mmdeviceapi.h>
 #include <audiopolicy.h>
 #include <endpointvolume.h>
+// Some MinGW SDKs only forward-declare this Vista COM interface.
+#if defined(__MINGW32__) && !defined(__IAudioMeterInformation_INTERFACE_DEFINED__)
+#define __IAudioMeterInformation_INTERFACE_DEFINED__
+MIDL_INTERFACE("C02216F6-8C67-4B5B-9D00-D008E73E0064")
+IAudioMeterInformation : public IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE GetPeakValue(float*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetMeteringChannelCount(UINT*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetChannelsPeakValues(UINT, float*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE QueryHardwareSupport(DWORD*) = 0;
+};
+__CRT_UUID_DECL(IAudioMeterInformation, 0xc02216f6, 0x8c67, 0x4b5b,
+    0x9d, 0x00, 0xd0, 0x08, 0xe7, 0x3e, 0x00, 0x64)
+#endif
 #include <string>
 #include <vector>
 #include <initializer_list>
@@ -54,6 +67,9 @@ using std::max;
 #endif
 #ifndef WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2
 #define WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2 0x00000800
+#endif
+#ifndef WM_DPICHANGED
+#define WM_DPICHANGED 0x02E0
 #endif
 
 #pragma comment(lib, "user32.lib")
@@ -245,6 +261,8 @@ struct RenderedPoseSnapshot {
 
 struct AppState {
     HWND hwnd = nullptr;
+    bool isRecreatingHwnd = false;
+    bool changelogPending = false;
     HWND menuOwnerHwnd = nullptr; // Non-NOACTIVATE helper window so TrackPopupMenu from tray NEVER fails!
     HICON trayIcon = nullptr;
     NOTIFYICONDATAW nid = {};
@@ -1093,6 +1111,50 @@ void computeDefaultOrigin(int w, int h, int& outX, int& outY) {
     outY = work.bottom - h - 12;
 }
 
+// Canvas geometry is always the client area, expressed in screen pixels.
+RECT catCanvasRect(HWND hwnd) {
+    RECT rect = {};
+    GetClientRect(hwnd, &rect);
+    POINT origin = {0, 0};
+    ClientToScreen(hwnd, &origin);
+    OffsetRect(&rect, origin.x, origin.y);
+    return rect;
+}
+
+DWORD catWindowStyle(int mode) {
+    // Fixed native frame: the built-in scale controls keep the canvas aspect ratio.
+    return mode == 2 ? (WS_OVERLAPPEDWINDOW & ~(WS_MAXIMIZEBOX | WS_THICKFRAME)) : WS_POPUP;
+}
+
+DWORD catWindowExStyle(const AppState& app) {
+    DWORD ex = app.settings.obsCaptureMode == 2 ? WS_EX_APPWINDOW
+        : WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT
+          | (app.settings.obsCaptureMode == 0 ? WS_EX_TOOLWINDOW : 0);
+    return ex | (app.settings.alwaysOnTop ? WS_EX_TOPMOST : 0);
+}
+
+RECT catOuterRect(HWND hwnd, int mode, DWORD ex, int w, int h) {
+    RECT rect = {0, 0, w, h};
+    if (mode == 2) {
+        using GetDpiFn = UINT (WINAPI*)(HWND);
+        using AdjustFn = BOOL (WINAPI*)(LPRECT, DWORD, BOOL, DWORD, UINT);
+        HMODULE user = GetModuleHandleW(L"user32.dll");
+        auto getDpi = reinterpret_cast<GetDpiFn>(GetProcAddress(user, "GetDpiForWindow"));
+        auto adjust = reinterpret_cast<AdjustFn>(GetProcAddress(user, "AdjustWindowRectExForDpi"));
+        UINT dpi = hwnd && getDpi ? getDpi(hwnd) : 96;
+        if (!adjust || !adjust(&rect, catWindowStyle(mode), FALSE, ex, dpi))
+            AdjustWindowRectEx(&rect, catWindowStyle(mode), FALSE, ex);
+    }
+    return rect;
+}
+
+void setCatClientBounds(AppState& app, int x, int y, int w, int h, HWND after, UINT flags) {
+    RECT outer = catOuterRect(app.hwnd, app.settings.obsCaptureMode,
+        static_cast<DWORD>(GetWindowLongPtrW(app.hwnd, GWL_EXSTYLE)), w, h);
+    SetWindowPos(app.hwnd, after, x + outer.left, y + outer.top,
+        outer.right - outer.left, outer.bottom - outer.top, flags);
+}
+
 void applyWindowScaleAndPosition(AppState& app, bool anchorBottomCenter, bool persist = true) {
     int newW = (int)std::round(CatPhysics::CanvasWidth * app.settings.scale);
     int newH = (int)std::round(CatPhysics::CanvasHeight * app.settings.scale);
@@ -1101,7 +1163,7 @@ void applyWindowScaleAndPosition(AppState& app, bool anchorBottomCenter, bool pe
     int y = app.settings.posY;
     if (anchorBottomCenter && app.hwnd) {
         RECT r = {};
-        GetWindowRect(app.hwnd, &r);
+        r = catCanvasRect(app.hwnd);
         int oldMidX = (r.left + r.right) / 2;
         int oldBotY = r.bottom;
         x = oldMidX - newW / 2;
@@ -1121,7 +1183,7 @@ void applyWindowScaleAndPosition(AppState& app, bool anchorBottomCenter, bool pe
 
     bool updateBlockingTopmost = (app.updateWnd && IsWindow(app.updateWnd) && IsWindowVisible(app.updateWnd) && !IsIconic(app.updateWnd));
     bool wantTopmost = app.settings.alwaysOnTop
-        && !(app.settings.obsCaptureMode > 0 && app.settings.obsHideDesktop)
+        && !(app.settings.obsCaptureMode == 1 && app.settings.obsHideDesktop)
         && !(app.dressingRoom && IsWindowVisible(app.dressingRoom) && !IsIconic(app.dressingRoom))
         && !updateBlockingTopmost;
     HWND insertAfter = wantTopmost ? HWND_TOPMOST : (updateBlockingTopmost ? app.updateWnd : HWND_NOTOPMOST);
@@ -1129,7 +1191,8 @@ void applyWindowScaleAndPosition(AppState& app, bool anchorBottomCenter, bool pe
         SetWindowPos(app.hwnd, HWND_NOTOPMOST, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
     }
-    SetWindowPos(app.hwnd, insertAfter, x, y, newW, newH, SWP_NOACTIVATE);
+    setCatClientBounds(app, x, y, newW, newH, insertAfter, SWP_NOACTIVATE);
+    app.forceRedraw = true;
     if (persist) {
         app.settings.posX = x;
         app.settings.posY = y;
@@ -1139,7 +1202,7 @@ void applyWindowScaleAndPosition(AppState& app, bool anchorBottomCenter, bool pe
 
 bool shouldCatBeTopmost(const AppState& app) {
     if (!app.settings.alwaysOnTop) return false;
-    if (app.settings.obsCaptureMode > 0 && app.settings.obsHideDesktop) return false;
+    if (app.settings.obsCaptureMode == 1 && app.settings.obsHideDesktop) return false;
     if (app.dressingRoom && IsWindowVisible(app.dressingRoom) && !IsIconic(app.dressingRoom)) return false;
     if (app.updateWnd && IsWindow(app.updateWnd) && IsWindowVisible(app.updateWnd) && !IsIconic(app.updateWnd)) return false;
     return true;
@@ -1206,15 +1269,12 @@ void restoreTopmostAfterUpdateDialog(AppState& app) {
 void applyOBSMode(AppState& app);
 
 void recoverAfterSystemEvent(AppState& app) {
-    if (!app.hwnd) return;
+    if (!app.hwnd || app.isRecreatingHwnd) return;
     double now = nowSeconds();
     app.input.resetAllState();
     app.input.registerRawInput(app.hwnd);
     app.gamepadInput.start(app.hwnd);
     app.input.installKeyboardHook(app.hwnd, true);
-    if (app.settings.obsCaptureMode > 0 && app.settings.obsHideDesktop) {
-        applyOBSMode(app);
-    }
     app.input.lastMouseMoveTime = now; // wake the cat up so it visibly greets the user again
     app.destroyBuffer();
     app.ulwFailures = 0;
@@ -1227,7 +1287,9 @@ void recoverAfterSystemEvent(AppState& app) {
     KillTimer(app.hwnd, TIMER_RENDER);
     SetTimer(app.hwnd, TIMER_RENDER, 16, nullptr);
     if (app.isVisible && !app.hiddenByFullscreen) ShowWindow(app.hwnd, SW_SHOWNOACTIVATE);
-    applyWindowScaleAndPosition(app, false, false);
+    if (app.settings.obsCaptureMode == 1 && app.settings.obsHideDesktop) applyOBSMode(app);
+    else applyWindowScaleAndPosition(app, false, false);
+    app.forceRedraw = true;
     app.pendingTopmostTime = now + 1.5; // some games re-assert topmost shortly after a mode switch
 }
 
@@ -1362,10 +1424,10 @@ void housekeeping(AppState& app) {
     }
 
     bool fullscreenFg = isForegroundFullscreen(app.hwnd);
-    bool obsBg = (app.settings.obsCaptureMode > 0 && app.settings.obsHideDesktop);
+    bool obsBg = (app.settings.obsCaptureMode == 1 && app.settings.obsHideDesktop);
 
     // Fullscreen auto-hide (PPT slideshow, fullscreen video, games)
-    if (app.isVisible && app.settings.autoHideFullscreen && !obsBg) {
+    if (app.isVisible && app.settings.autoHideFullscreen && app.settings.obsCaptureMode == 0) {
         if (fullscreenFg) {
             if (!app.hiddenByFullscreen) {
                 app.hiddenByFullscreen = true;
@@ -1388,7 +1450,7 @@ void housekeeping(AppState& app) {
         }
     }
 
-    const bool effectivelyVisible = app.isVisible && !app.hiddenByFullscreen;
+    const bool effectivelyVisible = app.isVisible && !app.hiddenByFullscreen && !IsIconic(app.hwnd);
 
     // Rendering stalled for >2s while visible (e.g. the layered window lost its surface): self-heal.
     if (effectivelyVisible && app.lastRenderTime > 0.0 && now - app.lastRenderTime > 2.0) {
@@ -1441,6 +1503,7 @@ void quitApp(AppState& app) {
 }
 
 void setClickThrough(HWND hwnd, bool transparent) {
+    if (g_app && hwnd == g_app->hwnd && g_app->settings.obsCaptureMode == 2) transparent = false;
     LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
     bool isTrans = (ex & WS_EX_TRANSPARENT) != 0;
     if (isTrans != transparent) {
@@ -1450,41 +1513,120 @@ void setClickThrough(HWND hwnd, bool transparent) {
     }
 }
 
-void applyOBSMode(AppState& app) {
-    if (!app.hwnd) return;
-    LONG_PTR ex = GetWindowLongPtrW(app.hwnd, GWL_EXSTYLE);
-    bool wantToolWindow = (app.settings.obsCaptureMode == 0);
-    bool wantLayered = (app.settings.obsCaptureMode != 2);
-    bool isToolWindow = (ex & WS_EX_TOOLWINDOW) != 0;
-    bool isLayered = (ex & WS_EX_LAYERED) != 0;
-    bool styleChanged = (wantToolWindow != isToolWindow || wantLayered != isLayered);
-    if (styleChanged) {
-        if (wantToolWindow) ex |= WS_EX_TOOLWINDOW;
-        else ex &= ~WS_EX_TOOLWINDOW;
-        if (wantLayered) ex |= WS_EX_LAYERED;
-        else ex &= ~WS_EX_LAYERED;
-        if (app.settings.obsCaptureMode == 2 && !app.settings.fullClickThrough) {
-            ex &= ~WS_EX_TRANSPARENT;
-        }
-        bool wasVis = app.isVisible && !app.hiddenByFullscreen;
-        if (wasVis) ShowWindow(app.hwnd, SW_HIDE);
-        SetWindowLongPtrW(app.hwnd, GWL_EXSTYLE, ex);
-        SetWindowPos(app.hwnd, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
-        if (wasVis) ShowWindow(app.hwnd, SW_SHOWNOACTIVATE);
+void tickAndRender(AppState& app);
+void allowDropsWhenElevated(HWND hwnd);
+void refreshSettingsWindow(AppState& app);
+
+HWND createCatWindow(AppState& app, int x, int y) {
+    if (app.settings.obsCaptureMode != 1) app.settings.obsHideDesktop = false;
+    int w = (int)std::round(CatPhysics::CanvasWidth * app.settings.scale);
+    int h = (int)std::round(CatPhysics::CanvasHeight * app.settings.scale);
+    DWORD ex = catWindowExStyle(app);
+    RECT outer = catOuterRect(nullptr, app.settings.obsCaptureMode, ex, w, h);
+    return CreateWindowExW(ex, OVERLAY_CLASS, L"KuroCat", catWindowStyle(app.settings.obsCaptureMode),
+        x + outer.left, y + outer.top, outer.right - outer.left, outer.bottom - outer.top,
+        nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+}
+
+bool recreateCatWindow(AppState& app) {
+    HWND old = app.hwnd;
+    const int oldMode = (GetWindowLongPtrW(old, GWL_STYLE) & WS_CAPTION) ? 2
+        : ((GetWindowLongPtrW(old, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) ? 0 : 1);
+    RECT bounds = catCanvasRect(old);
+    int x = bounds.left, y = bounds.top;
+    // Hidden transparent capture geometry must never become the live window's position.
+    if (app.settings.obsCaptureMode == 2) {
+        x = app.settings.posX; y = app.settings.posY;
+        if (x == -99999 || y == -99999)
+            computeDefaultOrigin(app.bufW, app.bufH, x, y);
     }
-    bool hideDesk = (app.settings.obsCaptureMode > 0 && app.settings.obsHideDesktop);
-    if (hideDesk) {
-        // Keep 1px inside virtual screen edge so DWM continuously composites live frames for both WGC and BitBlt,
-        // while staying tucked behind all windows (HWND_BOTTOM) and virtually invisible on the desktop.
+    // Persist the actual client origin when leaving a native caption drag.
+    if (oldMode == 2) {
+        app.settings.posX = bounds.left;
+        app.settings.posY = bounds.top;
+    }
+    app.isRecreatingHwnd = true;
+    HWND replacement = createCatWindow(app, x, y);
+    if (!replacement) {
+        app.isRecreatingHwnd = false;
+        app.settings.obsCaptureMode = oldMode;
+        app.settings.saveToRegistry();
+        return false; // Keep the old, still live HWND if allocation fails.
+    }
+    KillTimer(old, TIMER_RENDER);
+    KillTimer(old, TIMER_CHANGELOG);
+    if (app.sessionNotifyRegistered) WTSUnRegisterSessionNotification(old);
+    app.sessionNotifyRegistered = false;
+    if (GetCapture() == old) ReleaseCapture();
+    app.input.resetAllState();
+    app.isDragging = false;
+    app.dragMouseButton = 0;
+    app.activeResizeCorner = -1;
+    app.isRotating = app.rotateMoved = app.rButtonDown = false;
+    app.pendingMenuAfterAlt = false;
+    app.pendingMenuAltUpTime = 0;
+    app.pendingMenuPt = {};
+    app.resizeAnchorScreenPt = {};
+    app.rButtonDownCursor = {};
+    app.dragStartCursor = {};
+    app.dragStartWinOrigin = {};
+    app.inContextMenu = false;
+    app.hasLastHover = false;
+    app.physics.setDragging(false);
+    app.hiddenByFullscreen = false;
+    DragAcceptFiles(old, FALSE);
+    DestroyWindow(old); // WM_DESTROY must not tear down process-wide resources.
+    app.hwnd = replacement;
+    app.isRecreatingHwnd = false;
+    DragAcceptFiles(replacement, TRUE);
+    allowDropsWhenElevated(replacement);
+    app.input.registerRawInput(replacement);
+    app.gamepadInput.start(replacement);
+    app.input.installKeyboardHook(replacement, true);
+    app.sessionNotifyRegistered = WTSRegisterSessionNotification(replacement, NOTIFY_FOR_THIS_SESSION) != FALSE;
+    applyWindowScaleAndPosition(app, false, false);
+    app.destroyBuffer();
+    app.forceRedraw = true;
+    app.nextFrameTime = 0;
+    app.lastTickTime = nowSeconds();
+    const bool wasVisible = app.isVisible;
+    app.isVisible = true;
+    tickAndRender(app); // Populate the opaque DIB before exposing the fresh HWND.
+    app.isVisible = wasVisible;
+    if (app.isVisible)
+        ShowWindow(replacement, app.settings.obsCaptureMode == 2 ? SW_SHOW : SW_SHOWNOACTIVATE);
+    SetTimer(replacement, TIMER_RENDER, 16, nullptr);
+    if (app.changelogPending) SetTimer(replacement, TIMER_CHANGELOG, 1200, nullptr);
+    return true;
+}
+
+void applyOBSMode(AppState& app) {
+    if (!app.hwnd || app.isRecreatingHwnd) return;
+    bool isWindowMode = (GetWindowLongPtrW(app.hwnd, GWL_STYLE) & WS_CAPTION) != 0;
+    if (isWindowMode != (app.settings.obsCaptureMode == 2)) {
+        if (!recreateCatWindow(app)) return;
+    } else if (app.settings.obsCaptureMode != 2) {
+        LONG_PTR ex = GetWindowLongPtrW(app.hwnd, GWL_EXSTYLE);
+        if (app.settings.obsCaptureMode == 0) ex |= WS_EX_TOOLWINDOW;
+        else ex &= ~WS_EX_TOOLWINDOW;
+        SetWindowLongPtrW(app.hwnd, GWL_EXSTYLE, ex);
+        SetWindowPos(app.hwnd, nullptr, 0, 0, 0, 0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    }
+    if (app.settings.obsCaptureMode != 1) app.settings.obsHideDesktop = false;
+    if (app.settings.obsCaptureMode > 0 && app.hiddenByFullscreen) {
+        app.hiddenByFullscreen = false;
+        if (app.isVisible) ShowWindow(app.hwnd, app.settings.obsCaptureMode == 2 ? SW_SHOW : SW_SHOWNOACTIVATE);
+    }
+    if (app.settings.obsCaptureMode == 1 && app.settings.obsHideDesktop) {
         int offX = GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN) - 1;
         int offY = GetSystemMetrics(SM_YVIRTUALSCREEN) + GetSystemMetrics(SM_CYVIRTUALSCREEN) - 1;
         SetWindowPos(app.hwnd, HWND_BOTTOM, offX, offY, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
     } else {
         applyWindowScaleAndPosition(app, false);
     }
-    if (styleChanged) {
-        RedrawWindow(app.hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_FRAME);
-    }
+    app.forceRedraw = true;
+    app.settings.saveToRegistry();
 }
 
 // MARK: - Skins (built-in coats + imported .kurocat files)
@@ -2548,7 +2690,7 @@ void rebuildCombosAndSync(AppState& app) {
     setChk(ID_CHK_AUTOSTART, isAutoStartEnabled());
     setChk(ID_CHK_RUN_ADMIN, app.settings.runAsAdmin);
     setChk(ID_CHK_OBS_HIDE, app.settings.obsHideDesktop);
-    EnableWindow(GetDlgItem(hwnd, ID_CHK_OBS_HIDE), app.settings.obsCaptureMode != 0);
+    EnableWindow(GetDlgItem(hwnd, ID_CHK_OBS_HIDE), app.settings.obsCaptureMode == 1);
     EnableWindow(GetDlgItem(hwnd, ID_BTN_RELAUNCH_ADMIN), !app.isElevated);
 
     int limbIdx = app.settings.footEasterEgg
@@ -2980,7 +3122,7 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                     app->settings.saveToRegistry();
                 } else if (id == ID_OBS_COMBO && sel <= 2) {
                     app->settings.obsCaptureMode = sel;
-                    if (sel == 0) app->settings.obsHideDesktop = false;
+                    if (sel != 1) app->settings.obsHideDesktop = false;
                     app->settings.saveToRegistry();
                     applyOBSMode(*app);
                     refreshSettingsWindow(*app);
@@ -3122,7 +3264,7 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                         if (!app->isElevated && relaunchSelfElevated(L"--takeover --no-elevate")) quitApp(*app);
                         break;
                     case ID_CHK_OBS_HIDE:
-                        app->settings.obsHideDesktop = isChk(id);
+                        app->settings.obsHideDesktop = app->settings.obsCaptureMode == 1 && isChk(id);
                         app->settings.saveToRegistry();
                         applyOBSMode(*app);
                         break;
@@ -3377,12 +3519,13 @@ void showSettingsWindow(AppState& app) {
         y += dy + 8;
 
         addTabCtrl(2, L"STATIC", tr(L"OBS \u76F4\u64AD\u6355\u83B7", L"OBS Capture", L"Захват в OBS"), SS_LEFT, xL, y + 3, 96, 20, 0);
-        HWND obsCb = addTabCtrl(2, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 140, y, 200, 120, ID_OBS_COMBO);
+        HWND obsCb = addTabCtrl(2, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 140, y, 344, 120, ID_OBS_COMBO);
+        SendMessageW(obsCb, CB_SETDROPPEDWIDTH, 610, 0);
         SendMessageW(obsCb, CB_ADDSTRING, 0, (LPARAM)tr(L"\u5173\u95ED\uFF08\u6B63\u5E38\u60AC\u6D6E\uFF09", L"Off (Normal Overlay)", L"Выкл. (обычное окно поверх)"));
-        SendMessageW(obsCb, CB_ADDSTRING, 0, (LPARAM)tr(L"OBS \u900F\u660E\u7A97\u53E3", L"OBS Transparent", L"OBS: прозрачное окно"));
-        SendMessageW(obsCb, CB_ADDSTRING, 0, (LPARAM)tr(L"OBS \u7EFF\u5E55 (#00FF00)", L"OBS Green Screen", L"OBS: хромакей"));
-        addTabCtrl(2, L"BUTTON", tr(L"\u540E\u53F0\u9690\u85CF\u684C\u9762", L"Hide Desktop", L"Скрыть на рабочем столе"), BS_AUTOCHECKBOX | WS_TABSTOP, 350, y + 1, 134, 22, ID_CHK_OBS_HIDE);
-        y += dy + 6;
+        SendMessageW(obsCb, CB_ADDSTRING, 0, (LPARAM)tr(L"透明窗口（OBS / 抖音直播伴侣 WGC）", L"Transparent (OBS / Douyin WGC)", L"Прозрачное (OBS / Douyin WGC)"));
+        SendMessageW(obsCb, CB_ADDSTRING, 0, (LPARAM)tr(L"直播窗口（绿幕 #00FF00，推荐 B站直播姬 / OBS）", L"Live window (#00FF00, recommended for Bilibili / OBS)", L"Окно трансляции (#00FF00, рекомендуется для Bilibili / OBS)"));
+        addTabCtrl(2, L"BUTTON", tr(L"\u540E\u53F0\u9690\u85CF\u684C\u9762", L"Hide Desktop", L"Скрыть на рабочем столе"), BS_AUTOCHECKBOX | WS_TABSTOP, 140, y + 28, 344, 22, ID_CHK_OBS_HIDE);
+        y += dy + 28;
 
         addTabCtrl(2, L"STATIC", tr(L"\u8BED\u8A00 / Language", L"Language", L"Язык / Language"), SS_LEFT, xL, y + 3, 110, 20, 0);
         HWND langCb = addTabCtrl(2, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 154, y, 160, 90, ID_LANG_COMBO);
@@ -3712,7 +3855,7 @@ void showUpdateResultWindow(AppState& app,
         SetWindowPos(win, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
     }
     if (app.hwnd && IsWindow(app.hwnd) && app.isVisible && !app.hiddenByFullscreen &&
-        !(app.settings.obsCaptureMode > 0 && app.settings.obsHideDesktop)) {
+        !(app.settings.obsCaptureMode == 1 && app.settings.obsHideDesktop)) {
         SetWindowPos(app.hwnd, win, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
     }
@@ -3955,6 +4098,23 @@ void showContextMenu(AppState& app, POINT screenPt) {
     AppendMenuW(menu, MF_STRING | (app.settings.levelKeyboard ? MF_CHECKED : 0), CMD_TOGGLE_LEVEL_KEYBOARD,
         tr(L"\u952E\u76D8\u6C34\u5E73\u6446\u653E", L"Level Keyboard", L"Ровная клавиатура"));
 
+    HMENU captureMenu = CreatePopupMenu();
+    AppendMenuW(captureMenu, MF_STRING | (app.settings.obsCaptureMode == 0 ? MF_CHECKED : 0),
+        CMD_OBS_OFF, tr(L"关闭（正常悬浮）", L"Off (Normal Overlay)", L"Выкл. (обычное окно поверх)"));
+    AppendMenuW(captureMenu, MF_STRING | (app.settings.obsCaptureMode == 1 ? MF_CHECKED : 0),
+        CMD_OBS_TRANSPARENT, tr(L"透明窗口（OBS / 抖音直播伴侣 WGC）",
+        L"Transparent (OBS / Douyin WGC)", L"Прозрачное (OBS / Douyin WGC)"));
+    AppendMenuW(captureMenu, MF_STRING | (app.settings.obsCaptureMode == 2 ? MF_CHECKED : 0),
+        CMD_OBS_GREENSCREEN, tr(L"直播窗口（绿幕 #00FF00，推荐 B站直播姬 / OBS）",
+        L"Live window (#00FF00, recommended for Bilibili / OBS)",
+        L"Окно трансляции (#00FF00, рекомендуется для Bilibili / OBS)"));
+    AppendMenuW(captureMenu, MF_STRING | (app.settings.obsCaptureMode == 1 ? 0 : MF_GRAYED)
+        | (app.settings.obsHideDesktop && app.settings.obsCaptureMode == 1 ? MF_CHECKED : 0),
+        CMD_TOGGLE_OBS_HIDE, tr(L"后台隐藏桌面（仅透明窗口）",
+        L"Hide Desktop (transparent only)", L"Скрыть на рабочем столе (только прозрачное)"));
+    AppendMenuW(menu, MF_POPUP, (UINT_PTR)captureMenu,
+        tr(L"直播捕获", L"Live Capture", L"Захват трансляции"));
+
     // Unified Settings window
     AppendMenuW(menu, MF_STRING, CMD_OPEN_SETTINGS, tr(L"\u2699\uFE0F \u8BBE\u7F6E\u2026", L"\u2699\uFE0F Settings...", L"\u2699\uFE0F Настройки..."));
 
@@ -4083,7 +4243,7 @@ void showContextMenu(AppState& app, POINT screenPt) {
             applyOBSMode(app);
             break;
         case CMD_TOGGLE_OBS_HIDE:
-            app.settings.obsHideDesktop = !app.settings.obsHideDesktop;
+            app.settings.obsHideDesktop = app.settings.obsCaptureMode == 1 && !app.settings.obsHideDesktop;
             app.settings.saveToRegistry();
             applyOBSMode(app);
             break;
@@ -4417,7 +4577,7 @@ bool physicsLooksSane(const CatPhysics& p) {
 }
 
 void tickAndRender(AppState& app) {
-    if (!app.isVisible || app.hiddenByFullscreen || !app.hwnd) return;
+    if (!app.isVisible || app.hiddenByFullscreen || !app.hwnd || IsIconic(app.hwnd)) return;
 
     double now = nowSeconds();
     app.lastRenderTime = now;
@@ -4441,7 +4601,7 @@ void tickAndRender(AppState& app) {
     }
 
     RECT wr = {};
-    GetWindowRect(app.hwnd, &wr);
+    wr = catCanvasRect(app.hwnd);
     int w = std::max(1, (int)(wr.right - wr.left));
     int h = std::max(1, (int)(wr.bottom - wr.top));
 
@@ -4582,9 +4742,9 @@ void tickAndRender(AppState& app) {
     app.lastRenderedPose = curPose;
     app.forceRedraw = false;
 
-    // Render 32-bit Premultiplied ARGB frame directly into DIB and present via UpdateLayeredWindow
+    // Share the PARGB DIB between native WM_PAINT capture and transparent layered presentation.
     app.ensureBuffer(w, h);
-    if (!app.memDC || !app.dibBits) return;
+    if (!app.memDC || !app.dibBits) { app.forceRedraw = true; return; }
 
     Gdiplus::Bitmap bmp(w, h, w * 4, PixelFormat32bppPARGB, static_cast<BYTE*>(app.dibBits));
     Gdiplus::Graphics g(&bmp);
@@ -4592,14 +4752,10 @@ void tickAndRender(AppState& app) {
     g.ScaleTransform((float)w / CatPhysics::CanvasWidth, (float)h / CatPhysics::CanvasHeight);
     CatRenderer::draw(g, app.physics, app.settings, activeSkin(app), activeKeyboardSkin(app));
 
-    // Green-screen mode (#00FF00) disables WS_EX_LAYERED so BitBlt / PrintWindow / Bilibili Live / OBS
-    // all capture the solid window directly without black-screen issues; transparent modes use UpdateLayeredWindow.
+    g.Flush(Gdiplus::FlushIntentionSync);
     if (app.settings.obsCaptureMode == 2) {
-        HDC wndDC = GetDC(app.hwnd);
-        if (wndDC) {
-            BitBlt(wndDC, 0, 0, w, h, app.memDC, 0, 0, SRCCOPY);
-            ReleaseDC(app.hwnd, wndDC);
-        }
+        InvalidateRect(app.hwnd, nullptr, FALSE);
+        UpdateWindow(app.hwnd);
         app.ulwFailures = 0;
     } else {
         POINT ptDst = { wr.left, wr.top };
@@ -4678,9 +4834,10 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
 
         case WM_TIMER:
-            if (wParam == TIMER_RENDER && app) renderIfDue(*app);
-            else if (wParam == TIMER_CHANGELOG && app) {
+            if (wParam == TIMER_RENDER && app && hwnd == app->hwnd) renderIfDue(*app);
+            else if (wParam == TIMER_CHANGELOG && app && hwnd == app->hwnd) {
                 KillTimer(hwnd, TIMER_CHANGELOG);
+                app->changelogPending = false;
                 showChangelogWindow(*app);
             }
             return 0;
@@ -4713,6 +4870,30 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             }
             return TRUE;
 
+        case WM_SIZE:
+            if (app && hwnd == app->hwnd) {
+                app->forceRedraw = true;
+                app->nextFrameTime = 0;
+            }
+            return 0;
+
+        case WM_EXITSIZEMOVE:
+            if (app && hwnd == app->hwnd) {
+                RECT bounds = catCanvasRect(hwnd);
+                app->settings.posX = bounds.left;
+                app->settings.posY = bounds.top;
+                app->settings.saveToRegistry();
+            }
+            return 0;
+
+        case WM_DPICHANGED:
+            if (app && hwnd == app->hwnd) {
+                // Keep the configured physical canvas size; recompute only the native frame.
+                applyWindowScaleAndPosition(*app, false, false);
+                app->forceRedraw = true;
+            }
+            return 0;
+
         case WM_DISPLAYCHANGE:
             // Fullscreen games often switch resolution; the cat could end up off-screen or with a
             // stale surface. Re-place it (without touching the saved position) and rebuild the buffer.
@@ -4727,7 +4908,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             if (LOWORD(lParam) == HTCLIENT) {
                 if (app && hwnd == app->hwnd && app->settings.isEditMode) {
                     RECT wr = {};
-                    GetWindowRect(hwnd, &wr);
+                    wr = catCanvasRect(hwnd);
                     int w = std::max(1, (int)(wr.right - wr.left));
                     int h = std::max(1, (int)(wr.bottom - wr.top));
                     POINT cur = {};
@@ -4753,7 +4934,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             if (app && hwnd == app->hwnd) {
                 if (app->settings.isEditMode) {
                     RECT wr = {};
-                    GetWindowRect(hwnd, &wr);
+                    wr = catCanvasRect(hwnd);
                     int w = std::max(1, (int)(wr.right - wr.left));
                     int h = std::max(1, (int)(wr.bottom - wr.top));
                     POINT cur = {};
@@ -4775,9 +4956,9 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 
         case WM_LBUTTONDOWN: {
             bool altHeld = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
-            if (app && hwnd == app->hwnd && (app->settings.isEditMode || !app->settings.fullClickThrough || altHeld)) {
+            if (app && hwnd == app->hwnd && (app->settings.isEditMode || app->settings.obsCaptureMode == 2 || !app->settings.fullClickThrough || altHeld)) {
                 RECT wr = {};
-                GetWindowRect(hwnd, &wr);
+                wr = catCanvasRect(hwnd);
                 int w = std::max(1, (int)(wr.right - wr.left));
                 int h = std::max(1, (int)(wr.bottom - wr.top));
                 POINT cur = {};
@@ -4826,7 +5007,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         case WM_MOUSEMOVE:
             if (app && app->isRotating) {
                 RECT wr = {};
-                GetWindowRect(hwnd, &wr);
+                wr = catCanvasRect(hwnd);
                 int w = std::max(1, (int)(wr.right - wr.left));
                 int h = std::max(1, (int)(wr.bottom - wr.top));
                 POINT cur = {};
@@ -4864,7 +5045,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 int ny = (app->activeResizeCorner == 0 || app->activeResizeCorner == 1)
                     ? (app->resizeAnchorScreenPt.y - nh) : app->resizeAnchorScreenPt.y;
                 app->settings.scale = newScale;
-                SetWindowPos(hwnd, nullptr, nx, ny, nw, nh, SWP_NOZORDER | SWP_NOACTIVATE);
+                setCatClientBounds(*app, nx, ny, nw, nh, nullptr, SWP_NOZORDER | SWP_NOACTIVATE);
                 return 0;
             }
             // When Windows mouse buttons are swapped (SM_SWAPBUTTON), also allow dragging via the
@@ -4878,7 +5059,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 if (std::abs(cur.x - app->rButtonDownCursor.x) >= threshX ||
                     std::abs(cur.y - app->rButtonDownCursor.y) >= threshY) {
                     RECT wr = {};
-                    GetWindowRect(hwnd, &wr);
+                    wr = catCanvasRect(hwnd);
                     app->rButtonDown = false;
                     app->isDragging = true;
                     app->dragMouseButton = 2;
@@ -4897,7 +5078,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                     app->physics.setDragging(false);
                     if (GetCapture() == hwnd) ReleaseCapture();
                     RECT wr = {};
-                    GetWindowRect(hwnd, &wr);
+                    wr = catCanvasRect(hwnd);
                     app->settings.posX = wr.left;
                     app->settings.posY = wr.top;
                     app->settings.saveToRegistry();
@@ -4907,7 +5088,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 POINT cur = {};
                 GetCursorPos(&cur);
                 RECT wr = {};
-                GetWindowRect(hwnd, &wr);
+                wr = catCanvasRect(hwnd);
                 int nx = app->dragStartWinOrigin.x + (cur.x - app->dragStartCursor.x);
                 int ny = app->dragStartWinOrigin.y + (cur.y - app->dragStartCursor.y);
                 float stepDx = (float)(nx - wr.left);
@@ -4917,7 +5098,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 float localDx = stepDx * c - stepDy * s;
                 float localDy = stepDx * s + stepDy * c;
                 app->physics.setDragging(app->settings.enableDragAnimation, app->settings.flipHorizontal ? -localDx : localDx, localDy);
-                SetWindowPos(hwnd, nullptr, nx, ny, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                setCatClientBounds(*app, nx, ny, 0, 0, nullptr, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
             }
             return 0;
 
@@ -4936,7 +5117,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 app->activeResizeCorner = -1;
                 ReleaseCapture();
                 RECT wr = {};
-                GetWindowRect(hwnd, &wr);
+                wr = catCanvasRect(hwnd);
                 app->settings.posX = wr.left;
                 app->settings.posY = wr.top;
                 app->settings.saveToRegistry();
@@ -4949,7 +5130,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 app->physics.setDragging(false);
                 if (GetCapture() == hwnd) ReleaseCapture();
                 RECT wr = {};
-                GetWindowRect(hwnd, &wr);
+                wr = catCanvasRect(hwnd);
                 app->settings.posX = wr.left;
                 app->settings.posY = wr.top;
                 app->settings.saveToRegistry();
@@ -4960,7 +5141,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         case WM_MOUSEWHEEL:
             if (app && hwnd == app->hwnd) {
                 bool altHeld = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
-                if (!app->settings.fullClickThrough || altHeld) {
+                if (app->settings.obsCaptureMode == 2 || !app->settings.fullClickThrough || altHeld) {
                     short wheelDelta = GET_WHEEL_DELTA_WPARAM(wParam);
                     if (wheelDelta != 0) {
                         float steps = (float)wheelDelta / (float)WHEEL_DELTA;
@@ -4978,7 +5159,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         case WM_RBUTTONDOWN:
             if (app && hwnd == app->hwnd) {
                 bool altHeld = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
-                if (!app->settings.fullClickThrough || altHeld) {
+                if (app->settings.obsCaptureMode == 2 || !app->settings.fullClickThrough || altHeld) {
                     app->rButtonDown = true;
                     GetCursorPos(&app->rButtonDownCursor);
                     SetCapture(hwnd);
@@ -4994,7 +5175,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                     app->physics.setDragging(false);
                     if (GetCapture() == hwnd) ReleaseCapture();
                     RECT wr = {};
-                    GetWindowRect(hwnd, &wr);
+                    wr = catCanvasRect(hwnd);
                     app->settings.posX = wr.left;
                     app->settings.posY = wr.top;
                     app->settings.saveToRegistry();
@@ -5118,15 +5299,30 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         }
 
         case WM_ERASEBKGND:
-            if (app && hwnd == app->hwnd) return 1;
+            if (app && hwnd == app->hwnd) {
+                if (app->settings.obsCaptureMode == 2 && (!app->memDC || !app->dibBits)) {
+                    RECT rect = {};
+                    GetClientRect(hwnd, &rect);
+                    HBRUSH green = CreateSolidBrush(RGB(0, 255, 0));
+                    FillRect((HDC)wParam, &rect, green);
+                    DeleteObject(green);
+                }
+                return 1;
+            }
             break;
 
         case WM_PAINT:
             if (app && hwnd == app->hwnd) {
                 PAINTSTRUCT ps = {};
                 HDC hdc = BeginPaint(hwnd, &ps);
-                if (app->memDC && app->bufW > 0 && app->bufH > 0) {
+                if (app->memDC && app->dibBits && app->bufW > 0 && app->bufH > 0) {
                     BitBlt(hdc, 0, 0, app->bufW, app->bufH, app->memDC, 0, 0, SRCCOPY);
+                } else if (app->settings.obsCaptureMode == 2) {
+                    RECT rect = {};
+                    GetClientRect(hwnd, &rect);
+                    HBRUSH green = CreateSolidBrush(RGB(0, 255, 0));
+                    FillRect(hdc, &rect, green);
+                    DeleteObject(green);
                 }
                 EndPaint(hwnd, &ps);
                 return 0;
@@ -5134,6 +5330,12 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             break;
 
         case WM_PRINT:
+            // Let user32 paint the native frame and translate the HDC to the client
+            // origin before it sends WM_PRINTCLIENT. Direct copying at (0,0) here
+            // would shift the canvas into the caption in full-window captures.
+            if (app && hwnd == app->hwnd && app->settings.obsCaptureMode == 2)
+                return DefWindowProcW(hwnd, msg, wParam, lParam);
+            [[fallthrough]];
         case WM_PRINTCLIENT:
             if (app && hwnd == app->hwnd) {
                 HDC hdc = (HDC)wParam;
@@ -5152,9 +5354,16 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 
         case WM_CLOSE:
             if (app && hwnd == app->menuOwnerHwnd) return 0;
+            if (app && hwnd == app->hwnd && app->settings.obsCaptureMode == 2) {
+                app->settings.obsCaptureMode = 0;
+                applyOBSMode(*app);
+                refreshSettingsWindow(*app);
+                return 0;
+            }
             break;
 
         case WM_DESTROY:
+            if (app && app->isRecreatingHwnd) return 0;
             if (hwnd == (app ? app->hwnd : nullptr)) {
                 KillTimer(hwnd, TIMER_RENDER);
                 if (app) {
@@ -5442,9 +5651,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     };
     app.input.onMouseClick = [&](int btn, bool down) {
         if (down && app.settings.isEditMode && !app.isDragging && !app.isRotating && app.activeResizeCorner < 0) {
-            RECT frame = {};
+            RECT frame = catCanvasRect(app.hwnd);
             POINT cursor = {};
-            if (GetWindowRect(app.hwnd, &frame) && GetCursorPos(&cursor)) {
+            if (GetCursorPos(&cursor)) {
                 const float width = static_cast<float>(frame.right - frame.left);
                 const float height = static_cast<float>(frame.bottom - frame.top);
                 const bool onOverlay = WindowFromPoint(cursor) == app.hwnd;
@@ -5508,20 +5717,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
         computeDefaultOrigin(initW, initH, initX, initY);
     }
 
-    DWORD exStyle = (app.settings.obsCaptureMode != 2 ? WS_EX_LAYERED : 0)
-                  | WS_EX_NOACTIVATE
-                  | (app.settings.obsCaptureMode != 2 ? WS_EX_TRANSPARENT : 0)
-                  | (app.settings.obsCaptureMode == 0 ? WS_EX_TOOLWINDOW : 0)
-                  | (app.settings.alwaysOnTop ? WS_EX_TOPMOST : 0);
-
-    app.hwnd = CreateWindowExW(
-        exStyle,
-        wc.lpszClassName,
-        L"KuroCat",
-        WS_POPUP,
-        initX, initY, initW, initH,
-        nullptr, nullptr, hInst, nullptr
-    );
+    app.hwnd = createCatWindow(app, initX, initY);
     if (!app.hwnd) {
         if (app.menuOwnerHwnd) DestroyWindow(app.menuOwnerHwnd);
         Gdiplus::GdiplusShutdown(gdipToken);
@@ -5535,7 +5731,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     app.input.registerRawInput(app.hwnd);
     app.gamepadInput.start(app.hwnd);
     app.input.installKeyboardHook(app.hwnd);
-    if (app.settings.obsCaptureMode > 0 && app.settings.obsHideDesktop) {
+    if (app.settings.obsCaptureMode == 1 && app.settings.obsHideDesktop) {
         applyOBSMode(app);
     }
     registerTrayIcon(app);
@@ -5552,15 +5748,16 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
         startAsyncUpdateCheck(app.menuOwnerHwnd, false, 2500);
     }
 
-    ShowWindow(app.hwnd, SW_SHOWNOACTIVATE);
     app.lastTickTime = nowSeconds();
     tickAndRender(app);
+    ShowWindow(app.hwnd, app.settings.obsCaptureMode == 2 ? SW_SHOW : SW_SHOWNOACTIVATE);
     app.nextFrameTime = nowSeconds() + FRAME_INTERVAL;
     SetTimer(app.hwnd, TIMER_RENDER, 16, nullptr);
     {
         std::string curVerUtf8;
         for (wchar_t ch : std::wstring(APP_VERSION)) curVerUtf8.push_back((char)ch);
         if (app.settings.lastSeenChangelogVersion != curVerUtf8) {
+            app.changelogPending = true;
             SetTimer(app.hwnd, TIMER_CHANGELOG, 1200, nullptr);
         }
     }
