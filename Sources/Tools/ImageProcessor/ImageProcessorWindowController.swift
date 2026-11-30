@@ -38,6 +38,8 @@ final class ImageProcessorWindowController: NSWindowController, NSWindowDelegate
     let toolID: String
     let defaults: ImageProcessorOptions
     var onToast: ((String) -> Void)?
+    /// Called after the window really closes so owners can drop their cache.
+    var onClosed: (() -> Void)?
 
     private(set) var isModalPanelActive = false
 
@@ -259,6 +261,7 @@ final class ImageProcessorWindowController: NSWindowController, NSWindowDelegate
 
     func windowWillClose(_ notification: Notification) {
         releaseAllMemory()
+        onClosed?()
     }
 
     private func releaseAllMemory() {

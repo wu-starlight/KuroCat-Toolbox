@@ -95,6 +95,12 @@ final class ImageProcessorTool: NSObject, KuroTool, KuroToolType {
 
     private var imageWindowController: ImageProcessorWindowController?
 
+    /// Registry reloads (e.g. any Settings preference change) construct fresh
+    /// tool instances. Keep the open window keyed by tool id so a new instance
+    /// reuses it — and its queue — instead of tearing it down. Entries are
+    /// evicted by `onClosed` and `closeOwnedWindows()`.
+    private static var sharedControllers: [String: ImageProcessorWindowController] = [:]
+
     init(config: ToolConfig, preferences: ToolPreferences = .shared) throws {
         options = try ImageProcessorOptions.parse(config)
         self.preferences = preferences
@@ -132,7 +138,9 @@ final class ImageProcessorTool: NSObject, KuroTool, KuroToolType {
 
     var acceptsFileDrops: Bool { true }
     var settingsFolderURL: URL? { nil }
-    var isModalPanelActive: Bool { imageWindowController?.isModalPanelActive ?? false }
+    var isModalPanelActive: Bool {
+        (imageWindowController ?? Self.sharedControllers[id])?.isModalPanelActive ?? false
+    }
 
     func activate(from anchor: ToolAnchor) {
         let controller = ensureWindowController()
@@ -146,25 +154,57 @@ final class ImageProcessorTool: NSObject, KuroTool, KuroToolType {
     }
 
     func closeOwnedWindows() {
-        imageWindowController?.closeAndReleaseMemory()
-        imageWindowController = nil
+        // A fresh instance after a registry reload may not have rebound the
+        // cached controller yet; close whichever one owns the open window.
+        guard let controller = imageWindowController ?? Self.sharedControllers[id] else { return }
+        controller.closeAndReleaseMemory()
+        if Self.sharedControllers[id] === controller {
+            Self.sharedControllers[id] = nil
+        }
+        if imageWindowController === controller {
+            imageWindowController = nil
+        }
     }
 
     // MARK: Window lifecycle
 
     private func ensureWindowController() -> ImageProcessorWindowController {
-        if let existing = imageWindowController {
+        if let existing = imageWindowController ?? Self.sharedControllers[id] {
+            bindCallbacks(to: existing)
+            imageWindowController = existing
             return existing
         }
         let controller = ImageProcessorWindowController(
             toolID: id,
             defaults: effectiveDefaults
         )
+        bindCallbacks(to: controller)
+        Self.sharedControllers[id] = controller
+        imageWindowController = controller
+        return controller
+    }
+
+    /// Rebind on every reuse so the currently live tool instance receives
+    /// toasts and clears its own reference when the window closes.
+    private func bindCallbacks(to controller: ImageProcessorWindowController) {
         controller.onToast = { [weak self] message in
             self?.onToast?(message)
         }
-        imageWindowController = controller
-        return controller
+        controller.onClosed = { [weak self, weak controller] in
+            // Evict after `windowWillClose` returns so the controller is not
+            // deallocated while AppKit is still calling into it.
+            DispatchQueue.main.async {
+                guard let controller else { return }
+                // The user may have reopened the window before this runs.
+                if controller.window?.isVisible == true { return }
+                if Self.sharedControllers[controller.toolID] === controller {
+                    Self.sharedControllers[controller.toolID] = nil
+                }
+                if self?.imageWindowController === controller {
+                    self?.imageWindowController = nil
+                }
+            }
+        }
     }
 }
 
