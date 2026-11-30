@@ -744,6 +744,53 @@ do {
     check(registry.issues.isEmpty, "ignored screenshot type emits no ToolLoadIssue")
 }
 
+// MARK: - Task 2: coordinates, magnifier, toolbar layout, pin math
+
+// Quartz (top-left origin) -> AppKit (bottom-left origin).
+let mainScreen = CGRect(x: 0, y: 0, width: 1440, height: 900)
+check(CaptureCoordinates.appKitRect(fromQuartz: CGRect(x: 100, y: 50, width: 200, height: 100), mainScreenFrame: mainScreen)
+      == CGRect(x: 100, y: 750, width: 200, height: 100), "quartz rect flips Y")
+check(CaptureCoordinates.appKitPoint(fromQuartz: CGPoint(x: 0, y: 0), mainScreenFrame: mainScreen)
+      == CGPoint(x: 0, y: 900), "quartz origin is top-left in AppKit")
+check(CaptureCoordinates.screenIndex(containing: CGPoint(x: 1500, y: 100), screens: [mainScreen]) == nil,
+      "point outside screens has no index")
+
+// Magnifier pixel sampling and color text.
+check(MagnifierMath.pixelRect(center: CGPoint(x: 100, y: 100), scale: 2).size
+      == CGSize(width: 7.5, height: 7.5), "15 physical px is 7.5 points at 2x")
+check(MagnifierMath.hex(red: 43, green: 124, blue: 246) == "#2B7CF6", "hex format")
+check(MagnifierMath.rgbText(red: 43, green: 124, blue: 246) == "RGB(43, 124, 246)", "rgb format")
+let cursor = CGPoint(x: 1430, y: 10)
+let screen = CGRect(x: 0, y: 0, width: 1440, height: 900)
+let mag = MagnifierMath.panelFrame(cursor: cursor, screen: screen)
+check(screen.contains(mag), "magnifier panel never leaves the screen")
+
+// Toolbar placement: below, above, inside fallbacks.
+let screenRect = CGRect(x: 0, y: 0, width: 1440, height: 900)
+let middle = CGRect(x: 400, y: 400, width: 300, height: 200)
+let below = CaptureToolbarLayout.frames(selection: middle, screen: screenRect, secondaryVisible: true)
+check(below.placement == .below, "toolbar prefers below selection")
+check(below.main.maxY <= middle.minY, "below toolbar does not overlap selection")
+check(screenRect.contains(below.main) && screenRect.contains(below.secondary!), "below toolbar fits screen")
+let bottom = CGRect(x: 400, y: 4, width: 300, height: 200)
+check(CaptureToolbarLayout.frames(selection: bottom, screen: screenRect, secondaryVisible: true).placement == .above,
+      "toolbar flips above when no room below")
+let full = CGRect(x: 0, y: 0, width: 1440, height: 900)
+let inside = CaptureToolbarLayout.frames(selection: full, screen: screenRect, secondaryVisible: true)
+check(inside.placement == .inside, "toolbar docks inside a full-screen selection")
+check(screenRect.contains(inside.main) && screenRect.contains(inside.secondary!), "inside toolbar fits screen")
+let rightEdge = CGRect(x: 1300, y: 400, width: 140, height: 100)
+check(screenRect.contains(CaptureToolbarLayout.frames(selection: rightEdge, screen: screenRect, secondaryVisible: true).main),
+      "right-aligned toolbar is clamped into screen")
+
+// Pin math.
+check(PinWindowMath.clampScale(0.01) == 0.2 && PinWindowMath.clampScale(9) == 5.0, "scale clamps to 0.2...5")
+check(PinWindowMath.clampOpacity(0.01) == 0.2 && PinWindowMath.clampOpacity(2) == 1.0, "opacity clamps to 0.2...1")
+check(PinWindowMath.scaledSize(base: CGSize(width: 100, height: 50), scale: 1.2)
+      == CGSize(width: 120, height: 60), "scaled size keeps aspect")
+check(PinWindowMath.scaleStep(1.0, ticks: 2) > 1.0 && PinWindowMath.scaleStep(5.0, ticks: 1) == 5.0,
+      "scale step grows and clamps")
+
 if failures > 0 {
     print("\(failures) failure(s)")
     exit(1)

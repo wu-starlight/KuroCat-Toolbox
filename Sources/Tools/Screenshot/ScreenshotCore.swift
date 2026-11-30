@@ -68,3 +68,167 @@ struct ScreenshotOptions: Equatable {
         )
     }
 }
+
+// MARK: - Coordinates
+
+/// Quartz (window list / display) uses a top-left origin on the main screen,
+/// while AppKit uses a bottom-left origin. All in-app geometry is AppKit.
+enum CaptureCoordinates {
+    static func appKitRect(fromQuartz rect: CGRect, mainScreenFrame: CGRect) -> CGRect {
+        CGRect(
+            x: rect.minX,
+            y: mainScreenFrame.maxY - rect.maxY,
+            width: rect.width,
+            height: rect.height
+        )
+    }
+
+    static func appKitPoint(fromQuartz point: CGPoint, mainScreenFrame: CGRect) -> CGPoint {
+        CGPoint(x: point.x, y: mainScreenFrame.maxY - point.y)
+    }
+
+    static func screenIndex(containing point: CGPoint, screens: [CGRect]) -> Int? {
+        screens.firstIndex { $0.contains(point) }
+    }
+}
+
+// MARK: - Magnifier
+
+enum MagnifierMath {
+    static let sampleSide = 15
+    static let zoom: CGFloat = 8
+    static let panelSize = CGSize(width: 120, height: 120)
+    /// Magnified square plus the color/coordinate information strip.
+    static let panelHeight: CGFloat = panelSize.height + 44
+
+    static func pixelRect(center: CGPoint, scale: CGFloat) -> CGRect {
+        let side = CGFloat(sampleSide) / max(scale, 1)
+        return CGRect(
+            x: center.x - side / 2,
+            y: center.y - side / 2,
+            width: side,
+            height: side
+        )
+    }
+
+    static func panelFrame(cursor: CGPoint, screen: CGRect) -> CGRect {
+        let width = panelSize.width
+        let height = panelHeight
+
+        var x = cursor.x + 18
+        if x + width > screen.maxX {
+            x = cursor.x - 18 - width
+        }
+        var y = cursor.y - 18 - height
+        if y < screen.minY {
+            y = cursor.y + 18
+        }
+
+        x = max(screen.minX, min(x, screen.maxX - width))
+        y = max(screen.minY, min(y, screen.maxY - height))
+        return CGRect(x: x, y: y, width: width, height: height)
+    }
+
+    static func hex(red: UInt8, green: UInt8, blue: UInt8) -> String {
+        String(format: "#%02X%02X%02X", red, green, blue)
+    }
+
+    static func rgbText(red: UInt8, green: UInt8, blue: UInt8) -> String {
+        "RGB(\(red), \(green), \(blue))"
+    }
+}
+
+// MARK: - Toolbar
+
+enum CaptureToolbarLayout {
+    enum Placement: Equatable {
+        case below
+        case above
+        case inside
+    }
+
+    static let mainSize = CGSize(width: 470, height: 40)
+    static let secondarySize = CGSize(width: 430, height: 34)
+    static let gap: CGFloat = 8
+    static let spacing: CGFloat = 6
+    static let inset: CGFloat = 10
+
+    static func frames(
+        selection: CGRect,
+        screen: CGRect,
+        secondaryVisible: Bool
+    ) -> (main: CGRect, secondary: CGRect?, placement: Placement) {
+        let totalHeight = mainSize.height
+            + (secondaryVisible ? spacing + secondarySize.height : 0)
+
+        func clampedX(_ width: CGFloat) -> CGFloat {
+            max(screen.minX, min(selection.maxX - width, screen.maxX - width))
+        }
+
+        let placement: Placement
+        if selection.minY - gap - totalHeight >= screen.minY {
+            placement = .below
+        } else if selection.maxY + gap + totalHeight <= screen.maxY {
+            placement = .above
+        } else {
+            placement = .inside
+        }
+
+        let main: CGRect
+        let secondary: CGRect?
+
+        switch placement {
+        case .below:
+            let blockTop = selection.minY - gap
+            let mainY = blockTop - mainSize.height
+            let secondaryY = blockTop - totalHeight
+            main = CGRect(x: clampedX(mainSize.width), y: mainY, width: mainSize.width, height: mainSize.height)
+            secondary = secondaryVisible
+                ? CGRect(x: clampedX(secondarySize.width), y: secondaryY, width: secondarySize.width, height: secondarySize.height)
+                : nil
+        case .above:
+            let mainY = selection.maxY + gap
+            let secondaryY = mainY + mainSize.height + spacing
+            main = CGRect(x: clampedX(mainSize.width), y: mainY, width: mainSize.width, height: mainSize.height)
+            secondary = secondaryVisible
+                ? CGRect(x: clampedX(secondarySize.width), y: secondaryY, width: secondarySize.width, height: secondarySize.height)
+                : nil
+        case .inside:
+            let mainY = max(screen.minY, min(selection.minY + inset, screen.maxY - mainSize.height))
+            let mainX = max(screen.minX, min(selection.maxX - inset - mainSize.width, screen.maxX - mainSize.width))
+            let secondaryX = max(screen.minX, min(selection.maxX - inset - secondarySize.width, screen.maxX - secondarySize.width))
+            let secondaryY = max(screen.minY, min(mainY + mainSize.height + spacing, screen.maxY - secondarySize.height))
+            main = CGRect(x: mainX, y: mainY, width: mainSize.width, height: mainSize.height)
+            secondary = secondaryVisible
+                ? CGRect(x: secondaryX, y: secondaryY, width: secondarySize.width, height: secondarySize.height)
+                : nil
+        }
+
+        return (main, secondary, placement)
+    }
+}
+
+// MARK: - Pin math
+
+enum PinWindowMath {
+    static let minScale: CGFloat = 0.2
+    static let maxScale: CGFloat = 5.0
+    static let minOpacity: CGFloat = 0.2
+    static let maxOpacity: CGFloat = 1.0
+
+    static func clampScale(_ value: CGFloat) -> CGFloat {
+        min(maxScale, max(minScale, value))
+    }
+
+    static func clampOpacity(_ value: CGFloat) -> CGFloat {
+        min(maxOpacity, max(minOpacity, value))
+    }
+
+    static func scaledSize(base: CGSize, scale: CGFloat) -> CGSize {
+        CGSize(width: base.width * scale, height: base.height * scale)
+    }
+
+    static func scaleStep(_ scale: CGFloat, ticks: Int) -> CGFloat {
+        clampScale(scale * pow(1.1, CGFloat(ticks)))
+    }
+}
