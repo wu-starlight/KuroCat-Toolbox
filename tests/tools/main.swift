@@ -2060,6 +2060,147 @@ if #available(macOS 14.0, *) {
     }
 }
 
+// MARK: - Clipboard Task 5: panel layout, runtime reconciliation, tool wiring
+
+if #available(macOS 14.0, *) {
+    let panelVisible = CGRect(x: 0, y: 0, width: 1440, height: 900)
+    let panelSize = CGSize(width: 360, height: 440)
+    let insetPanel = panelVisible.insetBy(dx: 8, dy: 8)
+
+    do {
+        let anchor = CGRect(x: 200, y: 300, width: 44, height: 44)
+        let frame = ClipboardPanelLayout.frame(
+            size: panelSize,
+            anchorRect: anchor,
+            cursorPoint: nil,
+            visibleFrame: panelVisible
+        )
+        check(frame.minX >= anchor.maxX, "panel opens to the right of a mid-screen button")
+        check(insetPanel.contains(frame), "anchor panel stays inside the inset visible frame")
+    }
+    do {
+        let anchor = CGRect(x: 1300, y: 300, width: 44, height: 44)
+        let frame = ClipboardPanelLayout.frame(
+            size: panelSize,
+            anchorRect: anchor,
+            cursorPoint: nil,
+            visibleFrame: panelVisible
+        )
+        check(frame.maxX <= anchor.minX, "panel flips left at the right screen edge")
+        check(insetPanel.contains(frame), "flipped panel stays inside the inset visible frame")
+    }
+    do {
+        let frame = ClipboardPanelLayout.frame(
+            size: panelSize,
+            anchorRect: nil,
+            cursorPoint: CGPoint(x: 1430, y: 10),
+            visibleFrame: panelVisible
+        )
+        check(insetPanel.contains(frame), "cursor panel is clamped inside the visible frame")
+    }
+
+    // Runtime reconciliation across shared storage dirs.
+    let dirA = makeTempDir("clipboard-runtime-a")
+    let dirB = makeTempDir("clipboard-runtime-b")
+    let policyA = ClipboardMonitorPolicy(maxItems: 100, ignoredApps: ["a"], ignoreRegexps: [])
+    let policyB = ClipboardMonitorPolicy(maxItems: 200, ignoredApps: ["b"], ignoreRegexps: [])
+
+    do {
+        let result = ClipboardRuntimeCoordinator.reconcile(
+            registrations: [
+                .init(toolID: "clipboard", order: 20, storageDir: dirA, policy: policyA, isActive: true)
+            ],
+            pausedStorageDirs: []
+        )
+        check(result[dirA.standardizedFileURL] == .some(policyA), "single active tool starts its monitor policy")
+    }
+    do {
+        let result = ClipboardRuntimeCoordinator.reconcile(
+            registrations: [
+                .init(toolID: "z", order: 20, storageDir: dirA, policy: policyB, isActive: true),
+                .init(toolID: "a", order: 10, storageDir: dirA, policy: policyA, isActive: true)
+            ],
+            pausedStorageDirs: []
+        )
+        check(result[dirA.standardizedFileURL] == .some(policyA), "lowest order wins for a shared storage dir")
+    }
+    do {
+        let result = ClipboardRuntimeCoordinator.reconcile(
+            registrations: [
+                .init(toolID: "z", order: 10, storageDir: dirA, policy: policyB, isActive: true),
+                .init(toolID: "a", order: 10, storageDir: dirA, policy: policyA, isActive: true)
+            ],
+            pausedStorageDirs: []
+        )
+        check(result[dirA.standardizedFileURL] == .some(policyA), "tool id breaks an order tie")
+    }
+    do {
+        let result = ClipboardRuntimeCoordinator.reconcile(
+            registrations: [
+                .init(toolID: "clipboard", order: 20, storageDir: dirA, policy: policyA, isActive: true)
+            ],
+            pausedStorageDirs: [dirA]
+        )
+        check(result[dirA.standardizedFileURL] == .some(nil), "paused storage dir stops the monitor")
+    }
+    do {
+        let result = ClipboardRuntimeCoordinator.reconcile(
+            registrations: [
+                .init(toolID: "clipboard", order: 20, storageDir: dirA, policy: policyA, isActive: false),
+                .init(toolID: "other", order: 30, storageDir: dirB, policy: policyB, isActive: true)
+            ],
+            pausedStorageDirs: []
+        )
+        check(result[dirA.standardizedFileURL] == .some(nil), "disabled tool stops its monitor")
+        check(result[dirB.standardizedFileURL] == .some(policyB), "other active storage dir keeps running")
+    }
+    do {
+        let result = ClipboardRuntimeCoordinator.reconcile(
+            registrations: [
+                .init(toolID: "clipboard", order: 20, storageDir: dirA, policy: policyA, isActive: true)
+            ],
+            pausedStorageDirs: [dirB]
+        )
+        check(result[dirA.standardizedFileURL] == .some(policyA), "pausing another dir does not stop this one")
+    }
+
+    // Tool wiring and preference overrides.
+    do {
+        let prefs = ToolPreferences.shared
+        let savedPaste = prefs.pasteByDefault(for: "clipboard", fallback: false)
+        let savedMax = prefs.clipboardMaxItems(for: "clipboard", fallback: 200)
+        let savedMode = prefs.clipboardSearchMode(for: "clipboard", fallback: "mixed")
+        defer {
+            prefs.setPasteByDefault(savedPaste, for: "clipboard")
+            prefs.setClipboardMaxItems(savedMax, for: "clipboard")
+            prefs.setClipboardSearchMode(savedMode, for: "clipboard")
+        }
+
+        prefs.setPasteByDefault(true, for: "clipboard")
+        prefs.setClipboardMaxItems(500, for: "clipboard")
+        prefs.setClipboardSearchMode("fuzzy", for: "clipboard")
+
+        let dir = makeTempDir("clipboard-tool-config")
+        let config = try parse(
+            #"{"schemaVersion":1,"id":"clipboard","type":"clipboard","title":"Clipboard","icon":"maccy","order":20,"config":{"storageDir":"\#(dir.path)","maxItems":100,"searchMode":"exact"}}"#,
+            filename: "clipboard.json",
+            base: optionsBase
+        )
+        let tool = try ClipboardTool.make(config: config) as! ClipboardTool
+        check(tool.id == "clipboard", "ClipboardTool keeps id")
+        check(tool.iconKey == "maccy", "ClipboardTool keeps icon")
+        check(tool.order == 20, "ClipboardTool keeps order")
+        check(tool.isEnabled, "ClipboardTool keeps enabled")
+        check(tool.settingsFolderURL == dir.standardizedFileURL, "ClipboardTool exposes its storage folder")
+        check(tool.effectivePasteByDefault, "ClipboardTool respects pasteByDefault override")
+        check(tool.effectiveMaxItems == 500, "ClipboardTool respects maxItems override")
+        check(tool.effectiveSearchMode == .fuzzy, "ClipboardTool respects searchMode override")
+        check(tool.isPaused == false, "clipboard tool starts unpaused")
+    } catch {
+        check(false, "ClipboardTool config setup failed: \(error)")
+    }
+}
+
 if failures > 0 {
     print("\(failures) failure(s)")
     exit(1)

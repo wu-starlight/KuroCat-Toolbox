@@ -12,6 +12,7 @@ swiftc -swift-version 5 -O -module-cache-path "$TMP/cache" \
   "$ROOT/Sources/Tools/StickyNotesUI.swift" "$ROOT/Sources/Tools/StickyNotesTool.swift" \
   "$ROOT/Sources/Tools/ClipboardCore.swift" "$ROOT/Sources/Tools/ClipboardMonitor.swift" \
   "$ROOT/Sources/Tools/ClipboardState.swift" \
+  "$ROOT/Sources/Tools/ClipboardUI.swift" "$ROOT/Sources/Tools/ClipboardTool.swift" \
   "$ROOT/tests/tools/main.swift" \
   -o "$TMP/tools_test"
 "$TMP/tools_test"
