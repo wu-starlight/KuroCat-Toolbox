@@ -123,7 +123,82 @@ The engine also links transitive dependencies pinned in the same lockfile (for e
   - https://github.com/kornelski/mozjpeg-sys
 - Used in: `shared/image-core/src/encode.rs` (progressive JPEG encoding with MozJPEG trellis quantization; `default-features = false` disables `nasm_simd`).
 - Copyright holders: the Independent JPEG Group (Tom Lane, Guido Vollbeding, and contributors); D. R. Commander; Viktor Szathmáry; the Mozilla Foundation and MozJPEG contributors; libjpeg-turbo contributors.
-- The bundled JPEG implementation is based in part on the work of the Independent JPEG Group. The complete IJG terms are shipped in the `mozjpeg-sys` crate's `LICENSE` and published at https://www.ijg.org/.
+- The bundled JPEG implementation is based in part on the work of the Independent JPEG Group. `mozjpeg-sys` declares the combined license `IJG AND Zlib AND BSD-3-Clause`. Its crate `LICENSE` contains only the IJG attribution header and the libjpeg-turbo BSD-3-Clause text, not the IJG permission grant, so the IJG terms are reproduced in full below (source: IJG `README.ijg`, referenced by the bundled `jpeglib.h`).
+
+IJG terms (Independent JPEG Group):
+
+```
+The Independent JPEG Group's JPEG software
+==========================================
+
+This software is the work of Tom Lane, Guido Vollbeding, Philip Gladstone,
+Bill Allombert, Jim Boucher, Lee Crocker, Bob Friesenhahn, Ben Jackson,
+Julian Minguillon, Luis Ortiz, George Phillips, Davide Rossi, Ge' Weijers,
+and other members of the Independent JPEG Group.
+
+IJG is not affiliated with the ISO/IEC JTC1/SC29/WG1 standards committee
+(also known as JPEG, together with ITU-T SG16).
+
+LEGAL ISSUES
+============
+
+In plain English:
+
+1. We don't promise that this software works.  (But if you find any bugs,
+   please let us know!)
+2. You can use this software for whatever you want.  You don't have to pay us.
+3. You may not pretend that you wrote this software.  If you use it in a
+   program, you must acknowledge somewhere in your documentation that
+   you've used the IJG code.
+
+In legalese:
+
+The authors make NO WARRANTY or representation, either express or implied,
+with respect to this software, its quality, accuracy, merchantability, or
+fitness for a particular purpose.  This software is provided "AS IS", and you,
+its user, assume the entire risk as to its quality and accuracy.
+
+Copyright notices as they appear in the bundled `jpeglib.h`:
+Copyright (C) 1991-1998, Thomas G. Lane.
+Modified 2002-2009 by Guido Vollbeding.
+libjpeg-turbo modifications:
+Copyright (C) 2009-2011, 2013-2014, 2016-2017, 2020, 2023, D. R. Commander.
+Copyright (C) 2015, Google, Inc.
+MozJPEG modifications: Copyright (C) 2014, Mozilla Corporation.
+All Rights Reserved except as specified below.
+
+Permission is hereby granted to use, copy, modify, and distribute this
+software (or portions thereof) for any purpose, without fee, subject to these
+conditions:
+(1) If any part of the source code for this software is distributed, then this
+README file must be included, with this copyright and no-warranty notice
+unmodified; and any recipient of this software must be given the same
+permissions as in this README.
+(2) Permitted forms of distribution are: distribution of this software in
+source form, distribution in object code form, and distribution of executable
+programs built from this software.  If you distribute this software in object
+code or executable form, you must include a copy of this README file with the
+distribution.
+(3) If you use this software in a product, an acknowledgment in the product
+documentation is required.  The acknowledgment should read something like
+"This software is based in part on the work of the Independent JPEG Group".
+(4) Permission is granted to modify this software, provided that the modified
+software is not represented as being the original software.  If you distribute
+modified software, you must cause it to carry prominent notices stating that
+you changed the software and the date of any change.  You must also include
+this README file with any distribution of modified software.
+(5) This software, or any portion of it, may not be sold or otherwise
+distributed for profit without the prior written permission of the
+Independent JPEG Group.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
 
 BSD-3-Clause terms:
 

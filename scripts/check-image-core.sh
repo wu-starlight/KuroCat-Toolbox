@@ -4,4 +4,4 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
-cargo test --manifest-path "$ROOT/shared/image-core/Cargo.toml" "$@"
+cargo test --locked --manifest-path "$ROOT/shared/image-core/Cargo.toml" "$@"

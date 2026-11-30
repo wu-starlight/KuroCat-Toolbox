@@ -48,6 +48,7 @@ if [ "$(uname -m)" = "arm64" ]; then
   if [ ! -f "$IMAGE_CORE_LIB" ] || [ -n "$STALE_SOURCES" ]; then
     echo "==> Building shared/image-core arm64 staticlib..."
     MACOSX_DEPLOYMENT_TARGET=11.0 cargo build \
+      --locked \
       --manifest-path "$ROOT/shared/image-core/Cargo.toml" \
       --release --target aarch64-apple-darwin
   fi

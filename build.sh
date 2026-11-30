@@ -190,7 +190,7 @@ trap 'rm -rf "$TMP_BIN_DIR"' EXIT
 echo "==> Building shared/image-core arm64 staticlib (macOS 11.0+)..."
 MACOSX_DEPLOYMENT_TARGET=11.0 cargo build \
     --manifest-path "$IMAGE_CORE_MANIFEST" \
-    --release --target aarch64-apple-darwin
+    --locked --release --target aarch64-apple-darwin
 
 echo "==> Compiling arm64 slice (macOS 11.0+) with image-core..."
 swiftc "${COMMON_FLAGS[@]}" \
