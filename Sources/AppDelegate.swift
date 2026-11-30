@@ -1046,6 +1046,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             queue: .main
         ) { [weak self] _ in
             self?.overlayWindow.applyOBSMode()
+            self?.syncWindowTopmost()
         }
 
         reloadTools()
@@ -1430,6 +1431,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func syncWindowTopmost() {
         guard let overlayWindow, isPetVisible, !hiddenByFullscreen, !screensAsleep, !isPresentingModalAlert else { return }
+        // A tool overlay owns the front while it is open; raising the cat here
+        // would put it back above menus or the sticky deck.
+        guard !ToolOverlayCoordinator.shared.isPresenting else { return }
         let s = CatSettings.shared
         let obsBg = (s.obsCaptureMode > 0 && s.obsHideDesktop)
         if obsBg { return }

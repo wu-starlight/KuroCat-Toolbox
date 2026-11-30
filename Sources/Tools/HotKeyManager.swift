@@ -189,9 +189,9 @@ final class HotKeyStore {
     /// a combo already owned by another tool are left untouched; clearing the
     /// shortcut later never re-seeds it.
     func seedDefaultStickyNotesIfNeeded(firstStickyNotesID: String?) {
-        guard !hasSeededStickyNotesDefault else { return }
+        guard !hasSeededStickyNotesDefault, let id = firstStickyNotesID else { return }
         hasSeededStickyNotesDefault = true
-        guard let id = firstStickyNotesID, binding(for: id) == nil else { return }
+        guard binding(for: id) == nil else { return }
 
         let combo = KeyComboValidator.defaultStickyNotesCombo
         let allIDs = Set(allBindings().keys)

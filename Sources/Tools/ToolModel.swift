@@ -106,7 +106,6 @@ enum ToolConfigLoader {
         defaults: UserDefaults = .standard
     ) {
         guard !defaults.bool(forKey: stickyNotesSeededKey) else { return }
-        defer { defaults.set(true, forKey: stickyNotesSeededKey) }
 
         let fileManager = FileManager.default
         try? fileManager.createDirectory(at: toolsDirectory, withIntermediateDirectories: true)
@@ -123,7 +122,10 @@ enum ToolConfigLoader {
             else { return false }
             return root["type"] as? String == "stickyNotes"
         }
-        guard !alreadyConfigured else { return }
+        guard !alreadyConfigured else {
+            defaults.set(true, forKey: stickyNotesSeededKey)
+            return
+        }
 
         let config: [String: Any] = [
             "schemaVersion": 1,
@@ -143,7 +145,14 @@ enum ToolConfigLoader {
             withJSONObject: config,
             options: [.prettyPrinted, .sortedKeys]
         ) else { return }
-        try? data.write(to: toolsDirectory.appendingPathComponent("sticky-notes.json"))
+        // Only consume the one-time flag once the file really landed, so a
+        // permissions/disk failure is retried on the next launch.
+        do {
+            try data.write(to: toolsDirectory.appendingPathComponent("sticky-notes.json"))
+            defaults.set(true, forKey: stickyNotesSeededKey)
+        } catch {
+            return
+        }
     }
 
     static func load(directory: URL) -> (configs: [ToolConfig], issues: [ToolLoadIssue]) {
@@ -594,6 +603,15 @@ final class ToolOverlayCoordinator {
         count -= 1
         guard count == 0 else { return }
         NotificationCenter.default.post(name: Self.didClose, object: self)
+    }
+}
+
+/// Keeps the cat window below any tool-owned overlay (file menu or sticky deck)
+/// even when another code path re-applies the normal window level.
+enum ToolOverlayLeveling {
+    static func overlayLevel(normalLevel: Int, isPresenting: Bool, menuLevel: Int) -> Int {
+        guard isPresenting else { return normalLevel }
+        return min(normalLevel, menuLevel - 1)
     }
 }
 

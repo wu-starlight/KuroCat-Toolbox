@@ -790,6 +790,20 @@ do {
     check(closes == 1, "didClose posts only on 1 -> 0")
 }
 
+// Overlay leveling stays below an open tool overlay.
+check(
+    ToolOverlayLeveling.overlayLevel(normalLevel: 101, isPresenting: true, menuLevel: 101) == 100,
+    "presenting overlay caps the cat below the menu level"
+)
+check(
+    ToolOverlayLeveling.overlayLevel(normalLevel: 3, isPresenting: true, menuLevel: 101) == 3,
+    "presenting never raises an already-low cat"
+)
+check(
+    ToolOverlayLeveling.overlayLevel(normalLevel: 101, isPresenting: false, menuLevel: 101) == 101,
+    "normal level is kept when nothing is presenting"
+)
+
 // Sticky notes default shortcut seeding.
 check(
     KeyComboValidator.defaultStickyNotesCombo
@@ -985,6 +999,16 @@ if #available(macOS 15.0, *) {
         check(reloaded.pinnedIDs.isEmpty, "pinning is session-only and resets on reload")
         check(reloaded.notes.first?.pinnedX == 10, "pinned x coordinate is remembered")
         check(reloaded.notes.first?.pinnedWidth == 340, "pinned width is remembered")
+
+        // The 64 KB soft cap is measured in UTF-8 bytes, not Characters.
+        let bigStore = StickyNotesStore(storageDir: makeTempDir("sticky-big"))
+        bigStore.loadIfNeeded()
+        let big = bigStore.create()
+        bigStore.updateBody(id: big.id, body: String(repeating: "便", count: 30_000))
+        check(
+            (bigStore.note(id: big.id)?.body.utf8.count ?? 0) <= StickyNotesStore.maximumBodyBytes,
+            "multibyte bodies are capped by UTF-8 bytes"
+        )
     }
 
     // Corrupt JSON backs up and starts clean.

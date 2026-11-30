@@ -517,7 +517,18 @@ final class StickyNotesStore: ObservableObject {
         guard let index = notes.firstIndex(where: { $0.id == id }) else { return }
         let capped: String
         if body.utf8.count > Self.maximumBodyBytes {
-            capped = String(body.prefix(Self.maximumBodyBytes))
+            // Cap by UTF-8 bytes, then back off to the nearest Character so a
+            // CJK/emoji note cannot exceed the documented 64 KB by multiples.
+            var bytes = Array(body.utf8.prefix(Self.maximumBodyBytes))
+            var decoded: String?
+            while !bytes.isEmpty {
+                if let text = String(bytes: bytes, encoding: .utf8) {
+                    decoded = text
+                    break
+                }
+                bytes.removeLast()
+            }
+            capped = decoded ?? String(body.prefix(Self.maximumBodyBytes))
         } else {
             capped = body
         }

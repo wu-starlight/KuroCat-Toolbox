@@ -246,6 +246,7 @@ final class StickyNotesTool: NSObject, KuroTool, KuroToolType {
 
     func flushAndCloseAll() {
         closeDeck(restoreFocus: false)
+        pinnedManager.flushStore()
         pinnedManager.unpinAll()
         store?.flushAll()
     }
@@ -382,9 +383,9 @@ final class StickyNotesTool: NSObject, KuroTool, KuroToolType {
                 if self.pinnedManager.visibleFrames.contains(where: { $0.contains(point) }) {
                     return
                 }
-                // The click itself decides the new foreground app; do not pull
-                // focus back to the app that was frontmost when the deck opened.
-                self.closeDeck(restoreFocus: false)
+                // Closing by clicking outside returns focus to the app that was
+                // frontmost when the deck opened, as the product spec requires.
+                self.closeDeck(restoreFocus: true)
             }
         }
         if let outside { monitors.append(outside) }

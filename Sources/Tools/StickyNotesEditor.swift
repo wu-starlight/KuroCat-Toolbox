@@ -287,6 +287,13 @@ final class TaskTextView: NSTextView {
         case "e":
             wrapSelection(prefix: "`", suffix: "`", placeholder: L("代码", "code", "код"))
             return true
+        case "l":
+            wrapSelection(
+                prefix: "[",
+                suffix: "](https://)",
+                placeholder: L("链接文字", "link text", "текст ссылки")
+            )
+            return true
         default:
             return super.performKeyEquivalent(with: event)
         }

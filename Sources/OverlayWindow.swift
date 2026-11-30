@@ -910,8 +910,16 @@ final class OverlayWindow: NSPanel {
     func applyWindowLevelAndBehavior() {
         if CatSettings.shared.fullScreenOverlay {
             // popUpMenuWindow (101) stays reliably above WPS/Keynote slideshows, fullscreen apps and Dock
-            // while remaining below Spotlight and system Force Quit dialogs.
-            level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.popUpMenuWindow)))
+            // while remaining below Spotlight and system Force Quit dialogs. While a tool
+            // overlay (file menu or sticky deck) is open, stay one level below it so the
+            // cat can never be re-raised over the panel.
+            let menuLevel = Int(CGWindowLevelForKey(.popUpMenuWindow))
+            let resolved = ToolOverlayLeveling.overlayLevel(
+                normalLevel: menuLevel,
+                isPresenting: ToolOverlayCoordinator.shared.isPresenting,
+                menuLevel: menuLevel
+            )
+            level = NSWindow.Level(rawValue: resolved)
             collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         } else {
             level = .floating
@@ -2263,7 +2271,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                         card.addSubview(termHelp)
                     }
                 } else if #available(macOS 15.0, *), let noteTool = selected as? StickyNotesTool {
-                    addCard(rows: 4) { card, rh in
+                    addCard(rows: 3) { card, rh in
                         let r0: CGFloat = 3
                         card.addSubview(makeLabel(tr("启用", "Enable", "Включить"), yPos: r0, width: 120))
                         let enableSw = makeSwitch(

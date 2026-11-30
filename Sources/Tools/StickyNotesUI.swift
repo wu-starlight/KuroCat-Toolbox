@@ -391,7 +391,7 @@ final class StickyNotesDeckPanel: NSPanel {
         )
         isOpaque = false
         backgroundColor = .clear
-        hasShadow = false
+        hasShadow = true
         hidesOnDeactivate = false
         becomesKeyOnlyIfNeeded = false
         isMovable = false
@@ -585,7 +585,8 @@ final class PinnedNoteManager: NSObject, NSWindowDelegate {
             width: note.pinnedWidth ?? 340,
             height: note.pinnedHeight ?? 300
         )
-        let visibleFrame = NSScreen.main?.visibleFrame
+        let screen = panels.values.compactMap(\.screen).first ?? NSScreen.main
+        let visibleFrame = screen?.visibleFrame
             ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
         let fallback = CGRect(
             x: visibleFrame.midX - size.width / 2,
@@ -614,6 +615,12 @@ final class PinnedNoteManager: NSObject, NSWindowDelegate {
     func unpinAll() {
         for noteID in Array(panels.keys) { dismiss(noteID) }
         isHidden = false
+    }
+
+    /// Persists edits made in a pinned card even when the current tool instance
+    /// was created by a registry reload and never touched the deck itself.
+    func flushStore() {
+        store?.flushAll()
     }
 
     func hideAll() {
