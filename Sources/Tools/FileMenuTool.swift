@@ -145,7 +145,14 @@ final class FileMenuTool: NSObject, KuroTool, KuroToolType, NSMenuDelegate {
     private weak var rootMenu: FolderMenu?
 
     init(config: ToolConfig) throws {
-        options = try FileMenuOptions.parse(config)
+        let base = try FileMenuOptions.parse(config)
+        let preferences = ToolPreferences.shared
+        options = FileMenuOptions(
+            root: base.root,
+            showHidden: preferences.showHidden(for: config.id, fallback: base.showHidden),
+            sort: preferences.sort(for: config.id, fallback: base.sort),
+            maxItems: base.maxItems
+        )
         id = config.id
         title = config.title
         iconKey = config.iconKey
@@ -153,6 +160,8 @@ final class FileMenuTool: NSObject, KuroTool, KuroToolType, NSMenuDelegate {
         isEnabled = config.enabled
         super.init()
     }
+
+    var settingsFolderURL: URL { options.root }
 
     static func make(config: ToolConfig) throws -> any KuroTool {
         try FileMenuTool(config: config)
@@ -217,21 +226,6 @@ final class FileMenuTool: NSObject, KuroTool, KuroToolType, NSMenuDelegate {
     private func populate(menu: NSMenu, directory: URL, isRoot: Bool, depth: Int) {
         menu.removeAllItems()
 
-        if isRoot {
-            let openRoot = NSMenuItem(
-                title: L(
-                    "打开「\(title)」文件夹",
-                    "Open \"\(title)\" Folder",
-                    "Открыть папку «\(title)»"
-                ),
-                action: #selector(openRootFolder),
-                keyEquivalent: ""
-            )
-            openRoot.target = self
-            menu.addItem(openRoot)
-            menu.addItem(.separator())
-        }
-
         let listing = ToolFileList.listing(
             in: directory,
             showHidden: options.showHidden,
@@ -258,7 +252,7 @@ final class FileMenuTool: NSObject, KuroTool, KuroToolType, NSMenuDelegate {
 
         let entries = listing.entries
         let useAsyncIcons = entries.count > ToolIconLoader.asyncThreshold
-        let side: CGFloat = 16
+        let side = ToolPreferences.shared.iconSize
         var pendingIcons: [(item: NSMenuItem, url: URL)] = []
 
         for entry in entries {
@@ -353,7 +347,12 @@ final class FileMenuTool: NSObject, KuroTool, KuroToolType, NSMenuDelegate {
 
         let flags = NSApp.currentEvent?.modifierFlags
             .intersection(.deviceIndependentFlagsMask) ?? []
-        let action = FileMenuModifiers.action(for: Self.carbonModifiers(from: flags))
+        let preferences = ToolPreferences.shared
+        let action = FileMenuModifiers.action(
+            for: Self.carbonModifiers(from: flags),
+            copyPathModifiers: preferences.copyPathModifiers,
+            terminalModifiers: preferences.terminalModifiers
+        )
 
         switch action {
         case .copyPath:

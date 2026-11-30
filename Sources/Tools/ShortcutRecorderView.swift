@@ -165,3 +165,97 @@ final class ShortcutRecorderView: NSView {
         }
     }
 }
+
+final class ModifierRecorderView: NSView {
+    var carbonModifiers: UInt32 = 0 {
+        didSet { needsDisplay = true }
+    }
+    var onChange: ((UInt32) -> Void)?
+
+    private var isRecording = false
+    private var changedDuringFocus = false
+
+    override var acceptsFirstResponder: Bool { true }
+
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: 160, height: 26)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let path = NSBezierPath(
+            roundedRect: bounds.insetBy(dx: 1, dy: 1),
+            xRadius: 6,
+            yRadius: 6
+        )
+        NSColor.controlBackgroundColor.setFill()
+        path.fill()
+        (isRecording ? NSColor.controlAccentColor : NSColor.separatorColor).setStroke()
+        path.lineWidth = 1
+        path.stroke()
+
+        let text: String
+        if isRecording && !changedDuringFocus {
+            text = L("按下修饰键…", "Press modifiers…", "Нажмите модификаторы…")
+        } else {
+            let modifiers = KeyComboValidator.displayModifiers(carbonModifiers)
+            text = "\(modifiers) + \(L("鼠标左键", "Left Click", "Левый клик"))"
+        }
+
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 12.5),
+            .foregroundColor: NSColor.labelColor
+        ]
+        let nsText = text as NSString
+        let size = nsText.size(withAttributes: attributes)
+        nsText.draw(
+            in: NSRect(
+                x: (bounds.width - size.width) / 2,
+                y: (bounds.height - size.height) / 2,
+                width: size.width,
+                height: size.height
+            ),
+            withAttributes: attributes
+        )
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        window?.makeFirstResponder(self)
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        isRecording = true
+        changedDuringFocus = false
+        needsDisplay = true
+        return super.becomeFirstResponder()
+    }
+
+    override func resignFirstResponder() -> Bool {
+        isRecording = false
+        needsDisplay = true
+        return super.resignFirstResponder()
+    }
+
+    override func flagsChanged(with event: NSEvent) {
+        let modifiers = Self.carbonModifiers(from: event.modifierFlags)
+        guard modifiers != 0 else { return }
+        changedDuringFocus = true
+        carbonModifiers = modifiers
+        onChange?(modifiers)
+        needsDisplay = true
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 53 { // Esc
+            window?.makeFirstResponder(nil)
+        }
+    }
+
+    private static func carbonModifiers(from flags: NSEvent.ModifierFlags) -> UInt32 {
+        var modifiers: UInt32 = 0
+        if flags.contains(.control) { modifiers |= UInt32(controlKey) }
+        if flags.contains(.option) { modifiers |= UInt32(optionKey) }
+        if flags.contains(.shift) { modifiers |= UInt32(shiftKey) }
+        if flags.contains(.command) { modifiers |= UInt32(cmdKey) }
+        return modifiers
+    }
+}

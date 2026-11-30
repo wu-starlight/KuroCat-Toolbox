@@ -24,6 +24,7 @@ private final class ToolRailPanel: NSPanel {
 
 private final class ToolRailButton: NSButton {
     let toolID: String
+    var onRightClick: (() -> Void)?
     private var hoverArea: NSTrackingArea?
 
     init(toolID: String, tooltip: String, image: NSImage?) {
@@ -67,6 +68,10 @@ private final class ToolRailButton: NSButton {
     override func mouseExited(with event: NSEvent) {
         layer?.backgroundColor = NSColor.clear.cgColor
     }
+
+    override func rightMouseDown(with event: NSEvent) {
+        onRightClick?()
+    }
 }
 
 final class ToolRailController {
@@ -87,6 +92,12 @@ final class ToolRailController {
     var isPetVisibleProvider: (() -> Bool)?
     var isDraggingProvider: (() -> Bool)?
     var isUIActiveProvider: (() -> Bool)?
+    var onOpenSettings: (() -> Void)?
+    var onPreferencesChanged: (() -> Void)?
+
+    private var visibleTools: [any KuroTool] {
+        registry.activeTools.filter { !ToolPreferences.shared.isHidden($0.id) }
+    }
 
     init(overlayWindow: OverlayWindow, registry: ToolRegistry) {
         self.overlayWindow = overlayWindow
@@ -95,7 +106,7 @@ final class ToolRailController {
 
     func reloadTools() {
         builtRevision = -1
-        if registry.activeTools.isEmpty {
+        if visibleTools.isEmpty {
             hideNow()
         }
     }
@@ -112,7 +123,7 @@ final class ToolRailController {
     func update(cursor: CGPoint, now: TimeInterval) {
         guard isEnabled,
               let overlayWindow,
-              !registry.activeTools.isEmpty,
+              !visibleTools.isEmpty,
               isPetVisibleProvider?() ?? true,
               !(isDraggingProvider?() ?? false),
               !(isUIActiveProvider?() ?? false),
@@ -130,13 +141,15 @@ final class ToolRailController {
             return
         }
 
-        let tools = Array(registry.activeTools.prefix(ToolRailLayout.maximumTools))
+        let tools = Array(visibleTools.prefix(ToolRailLayout.maximumTools))
         rebuildIfNeeded(tools: tools)
 
+        let titleStyle = ToolPreferences.shared.titleStyle
         let railFrame = ToolRailLayout.frame(
             toolCount: tools.count,
             catWindowFrame: catFrame,
-            visibleFrame: visibleFrame
+            visibleFrame: visibleFrame,
+            titleStyle: titleStyle
         )
         guard !railFrame.isEmpty else {
             hideNow()
@@ -148,9 +161,12 @@ final class ToolRailController {
             layoutButtons()
         }
 
-        let level: NSWindow.Level = CatSettings.shared.fullScreenOverlay
+        let baseLevel: NSWindow.Level = CatSettings.shared.fullScreenOverlay
             ? NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.popUpMenuWindow)) + 1)
             : .floating
+        let level = ToolMenuPresenter.isTracking
+            ? NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.popUpMenuWindow)) - 1)
+            : baseLevel
         if panel.level != level {
             panel.level = level
         }
@@ -184,15 +200,35 @@ final class ToolRailController {
             button.removeFromSuperview()
         }
         buttons = tools.map { tool in
+            let style = ToolPreferences.shared.titleStyle
+            let iconSide = ToolPreferences.shared.iconSize
             let image = NSImage(
                 systemSymbolName: ToolIconKey.sfSymbol(for: tool.iconKey),
                 accessibilityDescription: tool.title
             )
-            image?.size = NSSize(width: 16, height: 16)
+            image?.size = NSSize(width: iconSide >= 24 ? 22 : 16, height: iconSide >= 24 ? 22 : 16)
             image?.isTemplate = true
             let button = ToolRailButton(toolID: tool.id, tooltip: tool.title, image: image)
+            switch style {
+            case .icon:
+                button.title = ""
+                button.imagePosition = .imageOnly
+            case .text:
+                button.image = nil
+                button.title = tool.title
+                button.imagePosition = .noImage
+            case .iconAndText:
+                button.title = tool.title
+                button.imagePosition = .imageLeading
+            }
+            button.font = .systemFont(ofSize: 11)
+            button.lineBreakMode = .byTruncatingTail
             button.target = self
             button.action = #selector(buttonClicked(_:))
+            button.onRightClick = { [weak self, weak button] in
+                guard let self, let button else { return }
+                self.showContextMenu(for: button)
+            }
             panel.contentView?.addSubview(button)
             return button
         }
@@ -201,6 +237,7 @@ final class ToolRailController {
 
     private func layoutButtons() {
         let height = ToolRailLayout.height(toolCount: buttons.count)
+        let buttonWidth = ToolRailLayout.buttonWidth(for: ToolPreferences.shared.titleStyle)
         for (index, button) in buttons.enumerated() {
             let y = height
                 - ToolRailLayout.padding
@@ -209,10 +246,62 @@ final class ToolRailController {
             button.frame = CGRect(
                 x: ToolRailLayout.padding,
                 y: y,
-                width: ToolRailLayout.buttonSize.width,
+                width: buttonWidth,
                 height: ToolRailLayout.buttonSize.height
             )
         }
+    }
+
+    private func showContextMenu(for button: ToolRailButton) {
+        guard let tool = registry.tools.first(where: { $0.id == button.toolID }) else { return }
+        let menu = NSMenu()
+
+        let open = NSMenuItem(
+            title: L("打开配置文件夹", "Open Config Folder", "Открыть папку настроек"),
+            action: #selector(contextOpenFolder(_:)),
+            keyEquivalent: ""
+        )
+        open.target = self
+        open.representedObject = tool.id
+        menu.addItem(open)
+
+        let settings = NSMenuItem(
+            title: L("设置…", "Settings…", "Настройки…"),
+            action: #selector(contextOpenSettings),
+            keyEquivalent: ","
+        )
+        settings.target = self
+        menu.addItem(settings)
+
+        menu.addItem(.separator())
+
+        let hide = NSMenuItem(
+            title: L("隐藏", "Hide", "Скрыть"),
+            action: #selector(contextHideTool(_:)),
+            keyEquivalent: ""
+        )
+        hide.target = self
+        hide.representedObject = tool.id
+        menu.addItem(hide)
+
+        ToolMenuPresenter.present(menu, from: .screen(NSEvent.mouseLocation))
+    }
+
+    @objc private func contextOpenFolder(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String,
+              let tool = registry.tools.first(where: { $0.id == id }) as? FileMenuTool else { return }
+        NSWorkspace.shared.open(tool.settingsFolderURL)
+    }
+
+    @objc private func contextOpenSettings() {
+        onOpenSettings?()
+    }
+
+    @objc private func contextHideTool(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String else { return }
+        ToolPreferences.shared.setHidden(true, for: id)
+        reloadTools()
+        onPreferencesChanged?()
     }
 
     private func applyVisibility(_ visible: Bool) {

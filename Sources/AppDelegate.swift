@@ -987,6 +987,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         HotKeyManager.shared.onTrigger = { [weak self] id in
             self?.activateTool(id: id, anchor: .screen(NSEvent.mouseLocation))
         }
+        toolRail.onOpenSettings = { [weak self] in
+            self?.showSettingsWindow(tab: 3)
+        }
+        toolRail.onPreferencesChanged = { [weak self] in
+            DispatchQueue.main.async { self?.reloadTools() }
+        }
+        NotificationCenter.default.addObserver(
+            forName: ToolMenuPresenter.didBegin,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self else { return }
+            let menuLevel = Int(CGWindowLevelForKey(.popUpMenuWindow))
+            if Int(self.overlayWindow.level.rawValue) >= menuLevel {
+                self.overlayWindow.level = NSWindow.Level(rawValue: menuLevel - 1)
+            }
+        }
+        NotificationCenter.default.addObserver(
+            forName: ToolMenuPresenter.didClose,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.overlayWindow.applyOBSMode()
+        }
 
         reloadTools()
         startToolsWatcher()
@@ -1017,7 +1041,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         HotKeyStore.shared.seedDefaultIfNeeded(firstFileMenuID: firstFileMenu)
 
         var bindings: [String: KeyCombo] = [:]
-        for tool in ToolRegistry.shared.activeTools {
+        for tool in ToolRegistry.shared.activeTools where !ToolPreferences.shared.isHidden(tool.id) {
             if let binding = HotKeyStore.shared.binding(for: tool.id) {
                 bindings[tool.id] = binding.combo
             }
@@ -1175,6 +1199,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             ctrl.onHotkeysChanged = { [weak self] in
                 self?.applyToolHotKeys()
             }
+            ctrl.onToolPreferencesChanged = { [weak self] in
+                DispatchQueue.main.async { self?.reloadTools() }
+            }
             ctrl.onToolsEnabledChanged = { [weak self] in
                 guard let self else { return }
                 let enabled = CatSettings.shared.toolsEnabled
@@ -1190,6 +1217,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             settingsWindow = ctrl
         }
         settingsWindow?.present()
+    }
+
+    private func showSettingsWindow(tab: Int) {
+        openSettingsWindow()
+        settingsWindow?.show(tab: tab)
     }
 
     private func releaseOnClose(_ window: NSWindow?, clear: @escaping () -> Void) {

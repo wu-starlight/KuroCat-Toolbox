@@ -429,6 +429,113 @@ enum ToolSortMode: String {
     case name
 }
 
+enum ToolTitleStyle: Int, CaseIterable {
+    case icon = 0
+    case text
+    case iconAndText
+}
+
+final class ToolPreferences {
+    static let shared = ToolPreferences()
+
+    private let defaults: UserDefaults
+    private let overridesKey = "KuroCat.ToolOverrides"
+    private let hiddenKey = "KuroCat.ToolHidden"
+    private let iconSizeKey = "KuroCat.ToolIconSize"
+    private let titleStyleKey = "KuroCat.ToolTitleStyle"
+    private let copyPathKey = "KuroCat.ToolCopyPathModifiers"
+    private let terminalKey = "KuroCat.ToolTerminalModifiers"
+
+    private struct Overrides: Codable {
+        var showHidden: [String: Bool] = [:]
+        var sort: [String: String] = [:]
+    }
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
+
+    private func loadOverrides() -> Overrides {
+        guard let data = defaults.data(forKey: overridesKey),
+              let decoded = try? JSONDecoder().decode(Overrides.self, from: data) else {
+            return Overrides()
+        }
+        return decoded
+    }
+
+    private func save(_ overrides: Overrides) {
+        if let data = try? JSONEncoder().encode(overrides) {
+            defaults.set(data, forKey: overridesKey)
+        }
+    }
+
+    private func hiddenIDs() -> Set<String> {
+        Set(defaults.stringArray(forKey: hiddenKey) ?? [])
+    }
+
+    func isHidden(_ id: String) -> Bool {
+        hiddenIDs().contains(id)
+    }
+
+    func setHidden(_ hidden: Bool, for id: String) {
+        var ids = hiddenIDs()
+        if hidden { ids.insert(id) } else { ids.remove(id) }
+        defaults.set(Array(ids), forKey: hiddenKey)
+    }
+
+    func showHidden(for id: String, fallback: Bool) -> Bool {
+        loadOverrides().showHidden[id] ?? fallback
+    }
+
+    func setShowHidden(_ value: Bool, for id: String) {
+        var overrides = loadOverrides()
+        overrides.showHidden[id] = value
+        save(overrides)
+    }
+
+    func sort(for id: String, fallback: ToolSortMode) -> ToolSortMode {
+        loadOverrides().sort[id].flatMap(ToolSortMode.init(rawValue:)) ?? fallback
+    }
+
+    func setSort(_ value: ToolSortMode, for id: String) {
+        var overrides = loadOverrides()
+        overrides.sort[id] = value.rawValue
+        save(overrides)
+    }
+
+    var iconSize: CGFloat {
+        (defaults.object(forKey: iconSizeKey) as? Int ?? 16) == 32 ? 32 : 16
+    }
+
+    func setIconSize(_ size: CGFloat) {
+        defaults.set(size >= 24 ? 32 : 16, forKey: iconSizeKey)
+    }
+
+    var titleStyle: ToolTitleStyle {
+        ToolTitleStyle(rawValue: defaults.object(forKey: titleStyleKey) as? Int ?? 0) ?? .icon
+    }
+
+    func setTitleStyle(_ style: ToolTitleStyle) {
+        defaults.set(style.rawValue, forKey: titleStyleKey)
+    }
+
+    var copyPathModifiers: UInt32 {
+        UInt32(defaults.object(forKey: copyPathKey) as? Int ?? Int(cmdKey))
+    }
+
+    func setCopyPathModifiers(_ value: UInt32) {
+        defaults.set(Int(value), forKey: copyPathKey)
+    }
+
+    var terminalModifiers: UInt32 {
+        UInt32(defaults.object(forKey: terminalKey) as? Int ?? Int(optionKey))
+    }
+
+    func setTerminalModifiers(_ value: UInt32) {
+        defaults.set(Int(value), forKey: terminalKey)
+    }
+}
+
 struct FileMenuOptions: Equatable {
     let root: URL
     let showHidden: Bool
@@ -617,9 +724,13 @@ enum FileMenuModifiers {
     static let copyPath = UInt32(cmdKey)
     static let terminal = UInt32(optionKey)
 
-    static func action(for carbonModifiers: UInt32) -> FileMenuClickAction {
-        if carbonModifiers == copyPath { return .copyPath }
-        if carbonModifiers == terminal { return .terminal }
+    static func action(
+        for carbonModifiers: UInt32,
+        copyPathModifiers: UInt32 = copyPath,
+        terminalModifiers: UInt32 = terminal
+    ) -> FileMenuClickAction {
+        if carbonModifiers == copyPathModifiers { return .copyPath }
+        if carbonModifiers == terminalModifiers { return .terminal }
         return .open
     }
 }
@@ -664,6 +775,14 @@ struct ToolRailLayout {
     static let gap: CGFloat = 8
     static let maximumTools = 8
 
+    static func buttonWidth(for style: ToolTitleStyle) -> CGFloat {
+        switch style {
+        case .icon: return 30
+        case .text: return 70
+        case .iconAndText: return 96
+        }
+    }
+
     static func height(toolCount: Int) -> CGFloat {
         let count = min(max(0, toolCount), maximumTools)
         guard count > 0 else { return 0 }
@@ -675,10 +794,11 @@ struct ToolRailLayout {
     static func frame(
         toolCount: Int,
         catWindowFrame: CGRect,
-        visibleFrame: CGRect
+        visibleFrame: CGRect,
+        titleStyle: ToolTitleStyle = .icon
     ) -> CGRect {
         guard toolCount > 0 else { return .zero }
-        let width = padding * 2 + buttonSize.width
+        let width = padding * 2 + buttonWidth(for: titleStyle)
         let height = height(toolCount: toolCount)
 
         let rightSpace = visibleFrame.maxX - catWindowFrame.maxX

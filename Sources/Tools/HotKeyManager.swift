@@ -55,12 +55,16 @@ enum KeyComboValidator {
     }
 
     static func display(keyCode: UInt32, modifiers: UInt32) -> String {
+        displayModifiers(modifiers) + keyName(for: keyCode)
+    }
+
+    static func displayModifiers(_ modifiers: UInt32) -> String {
         var text = ""
         if modifiers & UInt32(controlKey) != 0 { text += "⌃" }
         if modifiers & UInt32(optionKey) != 0 { text += "⌥" }
         if modifiers & UInt32(shiftKey) != 0 { text += "⇧" }
         if modifiers & UInt32(cmdKey) != 0 { text += "⌘" }
-        return text + keyName(for: keyCode)
+        return text
     }
 
     private static func keyName(for keyCode: UInt32) -> String {

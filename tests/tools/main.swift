@@ -623,6 +623,56 @@ do {
 check(FileMenuTool.canDescend(depth: 19), "folder menu may descend below max depth")
 check(FileMenuTool.canDescend(depth: 20) == false, "folder menu stops at depth 20")
 
+// MARK: - SuperMenu settings additions
+
+let (prefDefaults, prefSuite) = freshDefaults("prefs")
+defer { prefDefaults.removePersistentDomain(forName: prefSuite) }
+let prefs = ToolPreferences(defaults: prefDefaults)
+
+check(prefs.isHidden("alpha") == false, "tool visible by default")
+prefs.setHidden(true, for: "alpha")
+check(prefs.isHidden("alpha"), "tool can be hidden")
+prefs.setHidden(false, for: "alpha")
+check(prefs.isHidden("alpha") == false, "tool can be shown again")
+
+check(prefs.showHidden(for: "alpha", fallback: false) == false, "showHidden falls back")
+prefs.setShowHidden(true, for: "alpha")
+check(prefs.showHidden(for: "alpha", fallback: false), "showHidden override persists")
+
+check(prefs.sort(for: "alpha", fallback: .foldersFirst) == .foldersFirst, "sort falls back")
+prefs.setSort(.name, for: "alpha")
+check(prefs.sort(for: "alpha", fallback: .foldersFirst) == .name, "sort override persists")
+
+check(prefs.iconSize == 16, "icon size defaults to 16")
+prefs.setIconSize(32)
+check(prefs.iconSize == 32, "icon size override persists")
+
+check(prefs.titleStyle == .icon, "title style defaults to icon")
+prefs.setTitleStyle(.iconAndText)
+check(prefs.titleStyle == .iconAndText, "title style override persists")
+
+check(prefs.copyPathModifiers == UInt32(cmdKey), "copy path modifier defaults to command")
+check(prefs.terminalModifiers == UInt32(optionKey), "terminal modifier defaults to option")
+prefs.setCopyPathModifiers(UInt32(cmdKey | shiftKey))
+check(prefs.copyPathModifiers == UInt32(cmdKey | shiftKey), "copy path modifier persists")
+prefs.setTerminalModifiers(UInt32(optionKey | shiftKey))
+check(prefs.terminalModifiers == UInt32(optionKey | shiftKey), "terminal modifier persists")
+
+let textRail = ToolRailLayout.frame(
+    toolCount: 2,
+    catWindowFrame: catOnLeft,
+    visibleFrame: visibleFrame,
+    titleStyle: .text
+)
+check(textRail.width == 78, "text rail width is 78")
+let bothRail = ToolRailLayout.frame(
+    toolCount: 2,
+    catWindowFrame: catOnLeft,
+    visibleFrame: visibleFrame,
+    titleStyle: .iconAndText
+)
+check(bothRail.width == 104, "icon+text rail width is 104")
+
 if failures > 0 {
     print("\(failures) failure(s)")
     exit(1)
