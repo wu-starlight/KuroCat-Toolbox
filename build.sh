@@ -109,6 +109,7 @@ SWIFT_SOURCES=(
     "$ROOT/Sources/Tools/Screenshot/CaptureSessionModel.swift"
     "$ROOT/Sources/Tools/Screenshot/AnnotationEngine.swift"
     "$ROOT/Sources/Tools/Screenshot/ScreenCaptureEngine.swift"
+    "$ROOT/Sources/Tools/Screenshot/CaptureCanvasView.swift"
     "$ROOT/Sources/OverlayWindow.swift"
     "$ROOT/Sources/AppDelegate.swift"
     "$ROOT/Sources/main.swift"
