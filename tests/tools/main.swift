@@ -1186,6 +1186,77 @@ check(
     "Return on plain text keeps normal behaviour"
 )
 
+// MARK: - Sticky Notes Task 5: deck geometry
+
+check(StickyNotesDeckLayout.cardWidth == 360, "deck card width")
+check(StickyNotesDeckLayout.cardHeight == 300, "deck card height")
+check(StickyNotesDeckLayout.shingleHeight == 28, "deck shingle height")
+
+do {
+    let plain = StickyNotesDeckLayout.panelSize(shingleCount: 2, hasOverflow: false)
+    check(plain.width == 360, "deck panel width")
+    check(plain.height == 356, "deck panel height for two shingles")
+    let overflow = StickyNotesDeckLayout.panelSize(shingleCount: 2, hasOverflow: true)
+    check(overflow.height == 384, "deck panel adds an overflow strip")
+}
+
+let deckVisible = CGRect(x: 0, y: 0, width: 1440, height: 900)
+let deckInset = deckVisible.insetBy(dx: 8, dy: 8)
+let deckSize = CGSize(width: 360, height: 356)
+
+do {
+    let anchor = CGRect(x: 1300, y: 400, width: 44, height: 44)
+    let frame = StickyNotesDeckLayout.frame(
+        size: deckSize,
+        anchorRect: anchor,
+        cursorPoint: nil,
+        visibleFrame: deckVisible
+    )
+    check(deckInset.contains(frame), "deck stays inside the inset visible frame")
+    check(frame.maxX <= anchor.minX, "deck flips to the left of a right-edge button")
+}
+do {
+    let frame = StickyNotesDeckLayout.frame(
+        size: deckSize,
+        anchorRect: nil,
+        cursorPoint: CGPoint(x: 1430, y: 10),
+        visibleFrame: deckVisible
+    )
+    check(deckInset.contains(frame), "cursor-anchored deck clamps inside the visible frame")
+}
+
+do {
+    let preferred = CGPoint(x: 200, y: 300)
+    let fallback = CGRect(x: 100, y: 200, width: 360, height: 300)
+    let size = CGSize(width: 340, height: 300)
+    let reused = StickyNotesDeckLayout.pinnedOrigin(
+        preferred: preferred,
+        size: size,
+        fallbackDeckFrame: fallback,
+        existingFrames: [],
+        visibleFrame: deckVisible
+    )
+    check(reused == preferred, "pinned panel reuses an on-screen remembered origin")
+
+    let offscreen = StickyNotesDeckLayout.pinnedOrigin(
+        preferred: CGPoint(x: 5000, y: 5000),
+        size: size,
+        fallbackDeckFrame: fallback,
+        existingFrames: [],
+        visibleFrame: deckVisible
+    )
+    check(offscreen == fallback.origin, "pinned panel falls back to the deck origin when remembered position is gone")
+
+    let cascaded = StickyNotesDeckLayout.pinnedOrigin(
+        preferred: preferred,
+        size: size,
+        fallbackDeckFrame: fallback,
+        existingFrames: [CGRect(origin: preferred, size: size)],
+        visibleFrame: deckVisible
+    )
+    check(cascaded == CGPoint(x: preferred.x + 24, y: preferred.y - 24), "pinned panels cascade by 24 pt")
+}
+
 if failures > 0 {
     print("\(failures) failure(s)")
     exit(1)

@@ -1,0 +1,442 @@
+import AppKit
+import SwiftUI
+import Combine
+
+// Portions adapted from Noty (https://github.com/aimen08/noty),
+// Copyright (c) 2026 Aymen Hamza, MIT License. See THIRD_PARTY_NOTICES.md.
+
+/// The on-demand Sticky Notes tool. Nothing is on screen at rest: the deck is
+/// summoned beside the rail button or the cursor and dismissed by outside
+/// click, Esc, or a second activation. Pinned cards last only for this run.
+@available(macOS 15.0, *)
+final class StickyNotesTool: NSObject, KuroTool, KuroToolType {
+    static let typeID = "stickyNotes"
+
+    let id: String
+    let title: String
+    let iconKey: String
+    let order: Int
+    let isEnabled: Bool
+    let options: StickyNotesOptions
+
+    var onToast: ((String) -> Void)?
+
+    private var store: StickyNotesStore?
+    private var deckPanel: StickyNotesDeckPanel?
+    private var deckModel: StickyNotesDeckModel?
+    private var previousApp: NSRunningApplication?
+    private var monitors: [Any] = []
+    private var resignObserver: NSObjectProtocol?
+    private var cancellables = Set<AnyCancellable>()
+    private var isClosing = false
+
+    lazy var pinnedManager = PinnedNoteManager.shared(for: options.storageDir)
+
+    var settingsFolderURL: URL? { options.storageDir }
+    var openFolderMenuTitle: String {
+        L("打开便签文件夹", "Open Notes Folder", "Открыть папку заметок")
+    }
+    var isOverlayOpen: Bool { deckPanel != nil }
+    var pinnedCount: Int { pinnedManager.pinnedCount }
+
+    init(config: ToolConfig) throws {
+        let parsed = try StickyNotesOptions.parse(config)
+        let preferences = ToolPreferences.shared
+        let storedColor = preferences.defaultNoteColor(
+            for: config.id,
+            fallback: parsed.defaultColorKey
+        )
+        options = StickyNotesOptions(
+            storageDir: parsed.storageDir,
+            defaultColorKey: StickyNoteColor.index(forKey: storedColor) == nil
+                ? parsed.defaultColorKey
+                : storedColor.lowercased(),
+            defaultColorIndex: StickyNoteColor.index(forKey: storedColor)
+                ?? parsed.defaultColorIndex,
+            maxVisibleTabs: parsed.maxVisibleTabs
+        )
+        id = config.id
+        title = config.title
+        iconKey = config.iconKey
+        order = config.order
+        isEnabled = config.enabled
+        super.init()
+    }
+
+    static func make(config: ToolConfig) throws -> any KuroTool {
+        try StickyNotesTool(config: config)
+    }
+
+    // MARK: Activation
+
+    func activate(from anchor: ToolAnchor) {
+        if deckPanel != nil {
+            closeDeck(restoreFocus: true)
+        } else {
+            openDeck(from: anchor)
+        }
+    }
+
+    private func openDeck(from anchor: ToolAnchor) {
+        let store = ensureStore()
+        if store.notes.isEmpty {
+            let fresh = store.create(defaultColorIndex: options.defaultColorIndex)
+            store.selectedNoteID = fresh.id
+        } else if let selected = store.selectedNoteID, store.note(id: selected) != nil {
+            // keep selection
+        } else {
+            store.selectedNoteID = store.sortedNotes.first?.id
+        }
+
+        let page = StickyNoteDeckPagination.slice(
+            notes: store.notes,
+            selectedID: store.selectedNoteID,
+            maxVisibleTabs: options.maxVisibleTabs
+        )
+        let size = StickyNotesDeckLayout.panelSize(
+            shingleCount: page.shingleTabs.count,
+            hasOverflow: page.overflowCount > 0
+        )
+        let anchorRect = anchorScreenRect(anchor)
+        let cursor: CGPoint? = {
+            if case .screen(let point) = anchor { return point }
+            return nil
+        }()
+        let screen = targetScreen(anchorRect: anchorRect, cursor: cursor)
+        guard let visibleFrame = screen?.visibleFrame ?? NSScreen.main?.visibleFrame else {
+            return
+        }
+        let frame = StickyNotesDeckLayout.frame(
+            size: size,
+            anchorRect: anchorRect,
+            cursorPoint: cursor,
+            visibleFrame: visibleFrame
+        )
+
+        let model = StickyNotesDeckModel(maxVisibleTabs: options.maxVisibleTabs)
+        let panel = StickyNotesDeckPanel(contentRect: frame)
+        panel.contentView = NSHostingView(rootView: StickyNotesDeckView(
+            store: store,
+            model: model,
+            onPinToggle: { [weak self] noteID in self?.togglePin(noteID: noteID) },
+            onNewNote: { [weak self] in self?.newDeckNote() },
+            onDeleteNote: { [weak self] noteID in self?.deleteNote(noteID: noteID) },
+            onClose: { [weak self] in self?.closeDeck(restoreFocus: true) }
+        ))
+        panel.setFrame(frame, display: true)
+        panel.contentView?.layoutSubtreeIfNeeded()
+
+        previousApp = frontmostOtherApp()
+        activateApplication()
+        ToolOverlayCoordinator.shared.beginPresentation()
+        deckPanel = panel
+        deckModel = model
+        panel.makeKeyAndOrderFront(nil)
+        installMonitors()
+        observeStore(store)
+    }
+
+    // MARK: Deck actions
+
+    private func newDeckNote() {
+        let store = ensureStore()
+        let fresh = store.create(defaultColorIndex: options.defaultColorIndex)
+        store.selectedNoteID = fresh.id
+        resizeDeckIfNeeded()
+    }
+
+    private func deleteNote(noteID: String) {
+        let store = ensureStore()
+        pinnedManager.dismiss(noteID)
+        store.delete(id: noteID)
+        if store.notes.isEmpty {
+            let fresh = store.create(defaultColorIndex: options.defaultColorIndex)
+            store.selectedNoteID = fresh.id
+        }
+        resizeDeckIfNeeded()
+    }
+
+    private func togglePin(noteID: String) {
+        let store = ensureStore()
+        if pinnedManager.hasPanel(noteID) {
+            pinnedManager.dismiss(noteID)
+            return
+        }
+        guard pinnedManager.pinnedCount < PinnedNoteManager.maximumPanels else {
+            onToast?(L(
+                "最多同时钉住 8 张便签",
+                "At most 8 notes can be pinned at once",
+                "Одновременно можно закрепить не более 8 заметок"
+            ))
+            return
+        }
+        guard let note = store.note(id: noteID) else { return }
+
+        let size = CGSize(
+            width: note.pinnedWidth ?? 340,
+            height: note.pinnedHeight ?? 300
+        )
+        let preferred: CGPoint? = {
+            guard let x = note.pinnedX, let y = note.pinnedY else { return nil }
+            return CGPoint(x: x, y: y)
+        }()
+        let deckFrame = deckPanel?.frame ?? CGRect(
+            x: (NSScreen.main?.visibleFrame.midX ?? 0) - size.width / 2,
+            y: (NSScreen.main?.visibleFrame.midY ?? 0) - size.height / 2,
+            width: size.width,
+            height: size.height
+        )
+        let visibleFrame = deckPanel?.screen?.visibleFrame
+            ?? NSScreen.main?.visibleFrame
+            ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let origin = StickyNotesDeckLayout.pinnedOrigin(
+            preferred: preferred,
+            size: size,
+            fallbackDeckFrame: deckFrame,
+            existingFrames: pinnedManager.visibleFrames,
+            visibleFrame: visibleFrame
+        )
+
+        // Peel the card off: the deck must be gone before the .floating panel
+        // appears, or the panel would be born underneath the .popUpMenu deck.
+        closeDeck(restoreFocus: false, keepingNoteID: noteID)
+        presentPinned(noteID: noteID, store: store, origin: origin, size: size)
+    }
+
+    private func presentPinned(
+        noteID: String,
+        store: StickyNotesStore,
+        origin: CGPoint,
+        size: CGSize
+    ) {
+        pinnedManager.present(
+            noteID: noteID,
+            store: store,
+            origin: origin,
+            size: size,
+            onUnpin: { [weak self] in self?.pinnedManager.dismiss(noteID) },
+            onNewNote: { [weak self] in self?.newPinnedNote() },
+            onDelete: { [weak self] in
+                store.delete(id: noteID)
+                self?.pinnedManager.dismiss(noteID)
+            },
+            onClose: { [weak self] in self?.pinnedManager.dismiss(noteID) }
+        )
+    }
+
+    private func newPinnedNote() {
+        let store = ensureStore()
+        let fresh = store.create(defaultColorIndex: options.defaultColorIndex)
+        let size = CGSize(
+            width: fresh.pinnedWidth ?? 340,
+            height: fresh.pinnedHeight ?? 300
+        )
+        let visibleFrame = NSScreen.main?.visibleFrame
+            ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let fallback = CGRect(
+            x: visibleFrame.midX - size.width / 2,
+            y: visibleFrame.midY - size.height / 2,
+            width: size.width,
+            height: size.height
+        )
+        let origin = StickyNotesDeckLayout.pinnedOrigin(
+            preferred: nil,
+            size: size,
+            fallbackDeckFrame: fallback,
+            existingFrames: pinnedManager.visibleFrames,
+            visibleFrame: visibleFrame
+        )
+        presentPinned(noteID: fresh.id, store: store, origin: origin, size: size)
+    }
+
+    // MARK: Environment
+
+    /// OBS capture, fullscreen auto-hide, screen sleep or tools disabled.
+    func setEnvironmentHidden(_ hidden: Bool) {
+        if hidden {
+            closeDeck(restoreFocus: false)
+            pinnedManager.hideAll()
+        } else {
+            pinnedManager.showAll()
+        }
+    }
+
+    func unpinAll() {
+        pinnedManager.unpinAll()
+    }
+
+    func flushAndCloseAll() {
+        closeDeck(restoreFocus: false)
+        pinnedManager.unpinAll()
+        store?.flushAll()
+    }
+
+    // MARK: Closing
+
+    private func closeDeck(restoreFocus: Bool, keepingNoteID: String? = nil) {
+        guard let panel = deckPanel else {
+            if restoreFocus { previousApp = nil }
+            return
+        }
+        guard !isClosing else { return }
+        isClosing = true
+        removeMonitors()
+        cancellables.removeAll()
+
+        let store = self.store
+        deckModel?.isFinding = false
+        store?.flushAll()
+        if let selected = store?.selectedNoteID, selected != keepingNoteID {
+            store?.cleanupUnusedBlankNote(id: selected)
+        }
+
+        panel.orderOut(nil)
+        deckPanel = nil
+        deckModel = nil
+        ToolOverlayCoordinator.shared.endPresentation()
+        isClosing = false
+
+        if restoreFocus, !pinnedManager.hasKeyPanel {
+            restoreFrontmost(previousApp)
+        }
+        previousApp = nil
+    }
+
+    // MARK: Store
+
+    private func ensureStore() -> StickyNotesStore {
+        if let store {
+            store.loadIfNeeded()
+            return store
+        }
+        let created = StickyNotesStore.shared(for: options.storageDir)
+        created.onToast = { [weak self] message in self?.onToast?(message) }
+        created.loadIfNeeded()
+        store = created
+        return created
+    }
+
+    private func observeStore(_ store: StickyNotesStore) {
+        cancellables.removeAll()
+        store.objectWillChange
+            .sink { [weak self] _ in
+                DispatchQueue.main.async { self?.resizeDeckIfNeeded() }
+            }
+            .store(in: &cancellables)
+    }
+
+    private func resizeDeckIfNeeded() {
+        guard let panel = deckPanel, let store, let model = deckModel else { return }
+        let page = StickyNoteDeckPagination.slice(
+            notes: store.notes,
+            selectedID: store.selectedNoteID,
+            maxVisibleTabs: model.maxVisibleTabs
+        )
+        let size = StickyNotesDeckLayout.panelSize(
+            shingleCount: page.shingleTabs.count,
+            hasOverflow: page.overflowCount > 0
+        )
+        guard panel.frame.size != size else { return }
+        let visibleFrame = panel.screen?.visibleFrame
+            ?? NSScreen.main?.visibleFrame
+            ?? panel.frame
+        let bounds = visibleFrame.insetBy(dx: 8, dy: 8)
+        let origin = StickyNotesDeckLayout.clampedOrigin(
+            CGPoint(x: panel.frame.minX, y: panel.frame.maxY - size.height),
+            size: size,
+            in: bounds
+        )
+        panel.setFrame(CGRect(origin: origin, size: size), display: true)
+    }
+
+    // MARK: Monitors
+
+    private func installMonitors() {
+        removeMonitors()
+
+        let esc = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, event.keyCode == 53 else { return event }
+            if let textView = NSApp.keyWindow?.firstResponder as? NSTextView,
+               textView.hasMarkedText() {
+                return event
+            }
+            if self.deckModel?.isFinding == true {
+                self.deckModel?.isFinding = false
+                return nil
+            }
+            self.closeDeck(restoreFocus: true)
+            return nil
+        }
+        if let esc { monitors.append(esc) }
+
+        let outside = NSEvent.addGlobalMonitorForEvents(
+            matching: [.leftMouseDown, .rightMouseDown]
+        ) { [weak self] _ in
+            DispatchQueue.main.async {
+                guard let self,
+                      !self.isClosing,
+                      self.deckPanel?.isVisible == true else { return }
+                let point = NSEvent.mouseLocation
+                if self.pinnedManager.visibleFrames.contains(where: { $0.contains(point) }) {
+                    return
+                }
+                self.closeDeck(restoreFocus: true)
+            }
+        }
+        if let outside { monitors.append(outside) }
+
+        resignObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self, self.deckPanel?.isVisible == true, !self.isClosing else { return }
+            self.closeDeck(restoreFocus: false)
+        }
+    }
+
+    private func removeMonitors() {
+        for monitor in monitors {
+            NSEvent.removeMonitor(monitor)
+        }
+        monitors.removeAll()
+        if let resignObserver {
+            NotificationCenter.default.removeObserver(resignObserver)
+            self.resignObserver = nil
+        }
+    }
+
+    // MARK: Geometry / app focus
+
+    private func anchorScreenRect(_ anchor: ToolAnchor) -> CGRect? {
+        guard case .view(let view) = anchor, let window = view.window else { return nil }
+        return window.convertToScreen(view.convert(view.bounds, to: nil))
+    }
+
+    private func targetScreen(anchorRect: CGRect?, cursor: CGPoint?) -> NSScreen? {
+        let point: CGPoint
+        if let anchorRect {
+            point = CGPoint(x: anchorRect.midX, y: anchorRect.midY)
+        } else if let cursor {
+            point = cursor
+        } else {
+            point = NSEvent.mouseLocation
+        }
+        return NSScreen.screens.first { $0.frame.contains(point) } ?? NSScreen.main
+    }
+
+    private func frontmostOtherApp() -> NSRunningApplication? {
+        guard let app = NSWorkspace.shared.frontmostApplication,
+              app.bundleIdentifier != Bundle.main.bundleIdentifier else { return nil }
+        return app
+    }
+
+    private func activateApplication() {
+        NSApp.activate()
+    }
+
+    private func restoreFrontmost(_ app: NSRunningApplication?) {
+        guard let app, app.bundleIdentifier != Bundle.main.bundleIdentifier else { return }
+        app.activate()
+    }
+}
