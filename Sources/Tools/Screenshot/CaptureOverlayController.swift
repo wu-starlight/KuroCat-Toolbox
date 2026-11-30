@@ -241,7 +241,7 @@ final class CaptureOverlayController: NSObject {
         let selectedObject = session.document.selectedObjectID
             .flatMap { session.document.object(id: $0) }
         let displayStyle = selectedObject?.style ?? session.style
-        let displayTool = session.activeTool ?? selectedObject.map { Self.tool(for: $0.kind) }
+        let displayTool = displayTool(for: session)
         toolbar.update(
             activeTool: session.activeTool,
             displayToolForSecondary: displayTool,
@@ -251,6 +251,15 @@ final class CaptureOverlayController: NSObject {
             secondaryVisible: secondaryVisible
         )
         _ = canvas
+    }
+
+    private func displayTool(for session: CaptureSessionState) -> AnnotationTool? {
+        if let tool = session.activeTool { return tool }
+        if let id = session.document.selectedObjectID,
+           let object = session.document.object(id: id) {
+            return Self.tool(for: object.kind)
+        }
+        return nil
     }
 
     private static func tool(for kind: AnnotationKind) -> AnnotationTool {
@@ -271,6 +280,9 @@ final class CaptureOverlayController: NSObject {
         switch action {
         case .selectTool(let tool):
             session.activeTool = tool
+            if let tool {
+                session.style = AnnotationStyle.defaults(for: tool)
+            }
             session.model.setAnnotating(tool != nil)
             if tool == nil {
                 session.document.select(id: nil)
@@ -305,7 +317,7 @@ final class CaptureOverlayController: NSObject {
         refreshAll()
         toolbar?.update(
             activeTool: session.activeTool,
-            displayToolForSecondary: session.activeTool,
+            displayToolForSecondary: displayTool(for: session),
             style: style,
             canUndo: session.document.canUndo,
             canRedo: session.document.canRedo,
@@ -441,6 +453,7 @@ extension CaptureOverlayController: CaptureCanvasDelegate {
     func canvasDidActivateScreen(_ canvas: CaptureCanvasView, screenIndex: Int) {
         guard panels.indices.contains(screenIndex) else { return }
         activeScreenIndex = screenIndex
+        session?.model.activateScreen(screenIndex)
         let panel = panels[screenIndex]
         panel.makeKeyAndOrderFront(nil)
         if let canvas = panel.contentView as? CaptureCanvasView {

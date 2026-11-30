@@ -259,6 +259,15 @@ struct CaptureSessionModel: Equatable {
         moveSelection(by: CGSize(width: dx, height: dy))
     }
 
+    /// Makes `index` the screen that pointer drags and clamping target.
+    mutating func activateScreen(_ index: Int) {
+        guard screens.indices.contains(index) else { return }
+        activeScreenIndex = index
+        if phase == .detecting {
+            highlightedFrame = screens[index].frame
+        }
+    }
+
     mutating func setAnnotating(_ on: Bool) {
         activeHandle = nil
         isMoving = false

@@ -940,6 +940,24 @@ check(CaptureExport.pixelRect(for: CGRect(x: 10, y: 20, width: 100, height: 50),
 check(AnnotationRenderer.intensityRange(for: .pixelate) == 6...32, "pixelate intensity range")
 check(AnnotationRenderer.intensityRange(for: .blur) == 4...24, "blur intensity range")
 
+// MARK: - Final review regressions
+
+// Switching the active screen lets a new drag clamp to that screen (not the start screen).
+do {
+    let screenB = CaptureScreenGeometry(
+        frame: CGRect(x: 1000, y: 0, width: 1000, height: 800),
+        scale: 2,
+        windows: []
+    )
+    var multi = CaptureSessionModel(screens: [screenA, screenB], cursor: CGPoint(x: 200, y: 200))
+    multi.activateScreen(1)
+    multi.pointerDown(at: CGPoint(x: 1500, y: 100))
+    multi.pointerDragged(to: CGPoint(x: 1700, y: 200))
+    multi.pointerUp(at: CGPoint(x: 1700, y: 200))
+    check(multi.selection == CGRect(x: 1500, y: 100, width: 200, height: 100),
+          "drag clamps to the activated screen")
+}
+
 if failures > 0 {
     print("\(failures) failure(s)")
     exit(1)

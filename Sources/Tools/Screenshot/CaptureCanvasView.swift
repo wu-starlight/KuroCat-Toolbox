@@ -898,7 +898,7 @@ final class CaptureCanvasView: NSView {
         guard !eraserPoints.isEmpty else { return }
         if eraserPoints.count == 1 ||
             distance(eraserPoints.first!, point) <= CaptureSessionModel.clickTolerance {
-            if let id = session.document.eraseClick(at: point) {
+            if let id = session.document.eraseClick(at: localSelectionPoint(point)) {
                 _ = id
                 delegate?.canvasDidChange(self)
             }

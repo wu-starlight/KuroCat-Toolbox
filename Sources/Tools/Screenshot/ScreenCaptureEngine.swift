@@ -41,6 +41,7 @@ enum ScreenCaptureEngine {
 
     /// On-screen windows in front-to-back order, converted to AppKit global
     /// coordinates and filtered by the KuroCat exclusion rules.
+    @MainActor
     static func windowInfos(
         keepingWindowNumbers: Set<CGWindowID>,
         includeKuroCat: Bool,
@@ -96,6 +97,7 @@ enum ScreenCaptureEngine {
 
     // MARK: Capture
 
+    @MainActor
     static func capture(
         keepingWindowNumbers: Set<CGWindowID>,
         includeKuroCat: Bool,
@@ -190,7 +192,7 @@ enum ScreenCaptureEngine {
 
     // MARK: Private
 
-    private static func captureImage(
+    nonisolated private static func captureImage(
         display: SCDisplay,
         excluding windows: [SCWindow],
         frame: CGRect,

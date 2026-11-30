@@ -11,6 +11,7 @@ enum CaptureToolbarAction {
 
 private final class ToolbarButton: NSButton {
     var onPress: (() -> Void)?
+    var swatchColor: RGBAColor?
 
     init(symbol: String?, title: String?, tooltip: String) {
         super.init(frame: .zero)
@@ -61,6 +62,7 @@ final class CaptureToolbarView: NSView {
 
     private var currentStyle = AnnotationStyle.defaults(for: .rectangle)
     private var currentTool: AnnotationTool?
+    private var currentDisplayTool: AnnotationTool?
 
     private static let palette: [RGBAColor] = [
         .red, .orange, .yellow, .green, .cyan, .purple, .black, .white
@@ -248,8 +250,27 @@ final class CaptureToolbarView: NSView {
         }
         undoButton?.isEnabled = canUndo
         redoButton?.isEnabled = canRedo
-        rebuildSecondary(tool: displayToolForSecondary, style: style)
+        if displayToolForSecondary != currentDisplayTool {
+            currentDisplayTool = displayToolForSecondary
+            rebuildSecondary(tool: displayToolForSecondary, style: style)
+        } else {
+            refreshSecondarySelection(style: style)
+        }
         secondaryBar.isHidden = !secondaryVisible
+    }
+
+    /// The secondary row can sit outside this view's bounds (below/above the
+    /// main row), so hit-test it explicitly — the default NSView hit-test only
+    /// looks at subviews when the point is inside `bounds`.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard !isHidden, alphaValue > 0 else { return nil }
+        if !secondaryBar.isHidden, let superview {
+            let local = secondaryBar.convert(point, from: superview)
+            if let hit = secondaryBar.hitTest(local) {
+                return hit
+            }
+        }
+        return super.hitTest(point)
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -349,6 +370,7 @@ final class CaptureToolbarView: NSView {
             button.layer?.borderColor = colorsEqual(color, selected)
                 ? NSColor.systemBlue.cgColor
                 : NSColor.separatorColor.cgColor
+            button.swatchColor = color
             button.onPress = { [weak self] in
                 guard let self else { return }
                 self.currentStyle.color = color
@@ -444,6 +466,29 @@ final class CaptureToolbarView: NSView {
 
     private func emitStyle() {
         onStyleChanged?(currentStyle)
+    }
+
+    /// Updates selection indicators without tearing down controls (which would
+    /// interrupt an in-progress slider drag).
+    private func refreshSecondarySelection(style: AnnotationStyle) {
+        for button in swatchButtons {
+            guard let color = button.swatchColor else { continue }
+            let selected = colorsEqual(color, style.color)
+            button.layer?.borderWidth = selected ? 2 : 1
+            button.layer?.borderColor = selected
+                ? NSColor.systemBlue.cgColor
+                : NSColor.separatorColor.cgColor
+        }
+        filledControl?.selectedSegment = style.filled ? 1 : 0
+        if let currentDisplayTool {
+            regionControl?.selectedSegment = style.mosaicRegion == .brush ? 0 : 1
+            modeControl?.selectedSegment = style.mosaicMode == .pixelate ? 0 : 1
+            if currentDisplayTool == .mosaic {
+                let range = AnnotationRenderer.intensityRange(for: style.mosaicMode)
+                intensitySlider?.minValue = Double(range.lowerBound)
+                intensitySlider?.maxValue = Double(range.upperBound)
+            }
+        }
     }
 
     private func colorsEqual(_ a: RGBAColor, _ b: RGBAColor) -> Bool {
