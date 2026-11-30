@@ -176,6 +176,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         outsideClickMonitors.removeAll()
         // Quitting during launch because a newer copy is running: leave its stats alone.
         if isHandingOverToNewerCopy { return }
+        if #available(macOS 15.0, *) {
+            for case let tool as StickyNotesTool in ToolRegistry.shared.tools {
+                tool.flushAndCloseAll()
+            }
+        }
         renderTimer?.invalidate()
         renderTimer = nil
         renderCadence = .paused
@@ -281,12 +286,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         screensAsleep = true
         overlayWindow.catView.physics.gamepad = GamepadPose()
         configureRenderTimer(for: .paused)
+        syncStickyNotesVisibility()
     }
 
     @objc private func handleScreenOrSystemWake() {
         screensAsleep = false
         lastFrameTime = CACurrentMediaTime()
         wakeToActive(immediateRedraw: true)
+        syncStickyNotesVisibility()
     }
 
     private func startRenderLoop() {
@@ -328,6 +335,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 overlayWindow.alphaValue = 1.0
                 lastFrameTime = now
                 overlayWindow.catView.needsDisplay = true
+                syncStickyNotesVisibility()
             }
             return false
         }
@@ -353,6 +361,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         self.lastFrameTime = CACurrentMediaTime()
                         self.overlayWindow.catView.needsDisplay = true
                     }
+                    self.syncStickyNotesVisibility()
                 }
             }
         }
@@ -734,6 +743,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         openQuickAccessItem.target = self
         toolsMenu.addItem(openQuickAccessItem)
 
+        if #available(macOS 15.0, *) {
+            let openNotesItem = NSMenuItem(
+                title: tr("打开便签文件夹", "Open Notes Folder", "Открыть папку заметок"),
+                action: #selector(openNotesDirectory),
+                keyEquivalent: ""
+            )
+            openNotesItem.target = self
+            toolsMenu.addItem(openNotesItem)
+        }
+
         if !ToolRegistry.shared.issues.isEmpty {
             toolsMenu.addItem(.separator())
             for issue in ToolRegistry.shared.issues.prefix(5) {
@@ -969,6 +988,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func setupTools() {
         ToolConfigLoader.ensureDefaultConfigIfNeeded()
         ToolRegistry.shared.register(FileMenuTool.self)
+        if #available(macOS 15.0, *) {
+            ToolConfigLoader.ensureDefaultStickyNotesIfNeeded()
+            ToolRegistry.shared.register(StickyNotesTool.self)
+        } else {
+            // Configs synced from a newer Mac must not surface as load errors.
+            ToolRegistry.shared.ignoreUnsupportedType("stickyNotes")
+        }
         ToolRegistry.shared.onChange = { [weak self] in
             guard let self else { return }
             self.installToolToastHandlers()
@@ -996,14 +1022,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         HotKeyManager.shared.onTrigger = { [weak self] id in
             self?.activateTool(id: id, anchor: .screen(NSEvent.mouseLocation))
         }
-        toolRail.onOpenSettings = { [weak self] in
-            self?.showSettingsWindow(tab: 3)
+        toolRail.onOpenSettings = { [weak self] toolID in
+            self?.showSettingsWindow(tab: 3, selectedToolID: toolID)
         }
         toolRail.onPreferencesChanged = { [weak self] in
             DispatchQueue.main.async { self?.reloadTools() }
         }
         NotificationCenter.default.addObserver(
-            forName: ToolMenuPresenter.didBegin,
+            forName: ToolOverlayCoordinator.didBegin,
             object: nil,
             queue: .main
         ) { [weak self] _ in
@@ -1014,7 +1040,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
         NotificationCenter.default.addObserver(
-            forName: ToolMenuPresenter.didClose,
+            forName: ToolOverlayCoordinator.didClose,
             object: nil,
             queue: .main
         ) { [weak self] _ in
@@ -1023,6 +1049,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         reloadTools()
         startToolsWatcher()
+        syncStickyNotesVisibility()
+    }
+
+    private func syncStickyNotesVisibility() {
+        guard #available(macOS 15.0, *) else { return }
+        let settings = CatSettings.shared
+        let hidden = settings.obsCaptureMode != 0
+            || hiddenByFullscreen
+            || screensAsleep
+            || !settings.toolsEnabled
+        for case let tool as StickyNotesTool in ToolRegistry.shared.tools {
+            tool.setEnvironmentHidden(hidden)
+        }
     }
 
     private func reloadTools() {
@@ -1033,9 +1072,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func installToolToastHandlers() {
+        let handler: (String) -> Void = { [weak self] text in
+            self?.overlayWindow.catView.showToast(text: text)
+        }
         for case let tool as FileMenuTool in ToolRegistry.shared.tools {
-            tool.onToast = { [weak self] text in
-                self?.overlayWindow.catView.showToast(text: text)
+            tool.onToast = handler
+        }
+        if #available(macOS 15.0, *) {
+            for case let tool as StickyNotesTool in ToolRegistry.shared.tools {
+                tool.onToast = handler
             }
         }
     }
@@ -1048,6 +1093,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         let firstFileMenu = ToolRegistry.shared.activeTools.first { $0 is FileMenuTool }?.id
         HotKeyStore.shared.seedDefaultIfNeeded(firstFileMenuID: firstFileMenu)
+
+        if #available(macOS 15.0, *) {
+            let firstStickyNotes = ToolRegistry.shared.activeTools
+                .first { $0 is StickyNotesTool }?.id
+            HotKeyStore.shared.seedDefaultStickyNotesIfNeeded(firstStickyNotesID: firstStickyNotes)
+        }
 
         var bindings: [String: KeyCombo] = [:]
         for tool in ToolRegistry.shared.activeTools where !ToolPreferences.shared.isHidden(tool.id) {
@@ -1077,6 +1128,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             HotKeyManager.shared.unregisterAll()
             toolRail?.hideNow()
         }
+        syncStickyNotesVisibility()
         settingsWindow?.refresh()
     }
 
@@ -1092,6 +1144,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func openQuickAccessDirectory() {
         let directory = ToolConfigLoader.quickAccessDirectory()
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(directory)
+    }
+
+    @objc private func openNotesDirectory() {
+        guard #available(macOS 15.0, *) else { return }
+        let sticky = ToolRegistry.shared.tools
+            .compactMap { $0 as? StickyNotesTool }
+            .first
+        let directory = sticky?.options.storageDir ?? ToolConfigLoader.notesDirectory()
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         NSWorkspace.shared.open(directory)
     }
@@ -1192,6 +1254,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             ctrl.onApplyOBSMode = { [weak self] in
                 self?.overlayWindow.applyOBSMode()
                 self?.wakeToActive(immediateRedraw: true)
+                self?.syncStickyNotesVisibility()
             }
             ctrl.onAutoHideChanged = { [weak self] in
                 guard let self else { return }
@@ -1199,6 +1262,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self.hiddenByFullscreen = false
                     self.overlayWindow.alphaValue = 1.0
                     self.wakeToActive(immediateRedraw: true)
+                    self.syncStickyNotesVisibility()
                 }
             }
             ctrl.getAutoStart = { [weak self] in
@@ -1227,6 +1291,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     HotKeyManager.shared.unregisterAll()
                     self.toolRail?.hideNow()
                 }
+                self.syncStickyNotesVisibility()
             }
             releaseOnClose(ctrl.window) { [weak self] in self?.settingsWindow = nil }
             settingsWindow = ctrl
@@ -1234,9 +1299,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         settingsWindow?.present()
     }
 
-    private func showSettingsWindow(tab: Int) {
+    private func showSettingsWindow(tab: Int, selectedToolID: String? = nil) {
         openSettingsWindow()
-        settingsWindow?.show(tab: tab)
+        settingsWindow?.show(tab: tab, selectedToolID: selectedToolID)
     }
 
     private func releaseOnClose(_ window: NSWindow?, clear: @escaping () -> Void) {

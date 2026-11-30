@@ -92,7 +92,7 @@ final class ToolRailController {
     var isPetVisibleProvider: (() -> Bool)?
     var isDraggingProvider: (() -> Bool)?
     var isUIActiveProvider: (() -> Bool)?
-    var onOpenSettings: (() -> Void)?
+    var onOpenSettings: ((String?) -> Void)?
     var onPreferencesChanged: (() -> Void)?
 
     private var visibleTools: [any KuroTool] {
@@ -162,7 +162,9 @@ final class ToolRailController {
         let baseLevel: NSWindow.Level = CatSettings.shared.fullScreenOverlay
             ? NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.popUpMenuWindow)) + 1)
             : .floating
-        let level = ToolMenuPresenter.isTracking
+        let isPresenting = ToolMenuPresenter.isTracking
+            || ToolOverlayCoordinator.shared.isPresenting
+        let level = isPresenting
             ? NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.popUpMenuWindow)) - 1)
             : baseLevel
         if panel.level != level {
@@ -170,6 +172,14 @@ final class ToolRailController {
         }
 
         if ToolMenuPresenter.isTracking {
+            applyVisibility(stateMachine.isVisible)
+            return
+        }
+
+        // A tool-owned panel (the Sticky Notes deck) keeps the rail available so
+        // a second click on the same button can toggle the deck closed. The rail
+        // sits one level below the deck and never overlaps its anchor button.
+        if ToolOverlayCoordinator.shared.isPresenting {
             applyVisibility(stateMachine.isVisible)
             return
         }
@@ -237,21 +247,24 @@ final class ToolRailController {
         guard let tool = registry.tools.first(where: { $0.id == button.toolID }) else { return }
         let menu = NSMenu()
 
-        let open = NSMenuItem(
-            title: L("打开配置文件夹", "Open Config Folder", "Открыть папку настроек"),
-            action: #selector(contextOpenFolder(_:)),
-            keyEquivalent: ""
-        )
-        open.target = self
-        open.representedObject = tool.id
-        menu.addItem(open)
+        if tool.settingsFolderURL != nil {
+            let open = NSMenuItem(
+                title: tool.openFolderMenuTitle,
+                action: #selector(contextOpenFolder(_:)),
+                keyEquivalent: ""
+            )
+            open.target = self
+            open.representedObject = tool.id
+            menu.addItem(open)
+        }
 
         let settings = NSMenuItem(
             title: L("设置…", "Settings…", "Настройки…"),
-            action: #selector(contextOpenSettings),
+            action: #selector(contextOpenSettings(_:)),
             keyEquivalent: ","
         )
         settings.target = self
+        settings.representedObject = tool.id
         menu.addItem(settings)
 
         menu.addItem(.separator())
@@ -275,12 +288,16 @@ final class ToolRailController {
         NSWorkspace.shared.open(url)
     }
 
-    @objc private func contextOpenSettings() {
-        onOpenSettings?()
+    @objc private func contextOpenSettings(_ sender: NSMenuItem) {
+        onOpenSettings?(sender.representedObject as? String)
     }
 
     @objc private func contextHideTool(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? String else { return }
+        if #available(macOS 15.0, *),
+           let noteTool = registry.tools.first(where: { $0.id == id }) as? StickyNotesTool {
+            noteTool.flushAndCloseAll()
+        }
         ToolPreferences.shared.setHidden(true, for: id)
         reloadTools()
         onPreferencesChanged?()

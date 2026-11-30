@@ -1562,6 +1562,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private var shortcutRecorders: [(id: String, view: ShortcutRecorderView, status: NSTextField)] = []
     private var selectedToolID: String?
     private var toolPickerIDs: [String] = []
+    private var noteColorPopup: NSPopUpButton?
     private var toolEnabledSwitch: KuroSwitchControl?
     private var showHiddenSwitch: KuroSwitchControl?
     private var iconSizeSeg: NSSegmentedControl?
@@ -1643,6 +1644,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         obsPopup = nil; langSeg = nil
         terminalPopup = nil; toolsEnabledSwitch = nil; shortcutRecorders = []
         toolPickerIDs = []; toolEnabledSwitch = nil; showHiddenSwitch = nil
+        noteColorPopup = nil
         iconSizeSeg = nil; sortSeg = nil
         globalHotkeyRecorder = nil; hotkeyStatusLabel = nil
         copyPathRecorder = nil; terminalModifierRecorder = nil
@@ -1736,7 +1738,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             tr("外观", "Appearance", "Внешний вид"),
             tr("互动", "Interaction", "Взаимодействие"),
             tr("系统", "System", "Система"),
-            tr("SuperMenu", "SuperMenu", "SuperMenu")
+            tr("工具", "Tools", "Инструменты")
         ]
         tabBar.selectedIndex = activeTab
         tabBar.onSelect = { [weak self] idx in
@@ -2103,21 +2105,21 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                 card.addSubview(lgSeg); langSeg = lgSeg
             }
         } else {
-            let fileTools = ToolRegistry.shared.tools.compactMap { $0 as? FileMenuTool }
-            if selectedToolID == nil || !fileTools.contains(where: { $0.id == selectedToolID }) {
-                selectedToolID = fileTools.first?.id
+            let tools = ToolRegistry.shared.tools
+            if selectedToolID == nil || !tools.contains(where: { $0.id == selectedToolID }) {
+                selectedToolID = tools.first?.id
             }
 
-            if let selected = fileTools.first(where: { $0.id == selectedToolID }) {
+            if let selected = tools.first(where: { $0.id == selectedToolID }) {
                 let preferences = ToolPreferences.shared
                 let toolID = selected.id
 
-                if fileTools.count > 1 {
-                    toolPickerIDs = fileTools.map(\.id)
+                if tools.count > 1 {
+                    toolPickerIDs = tools.map(\.id)
                     addCard(rows: 1) { card, _ in
                         card.addSubview(makeLabel(tr("工具", "Tool", "Инструмент"), yPos: 3, width: 120))
                         let picker = NSPopUpButton(frame: NSRect(x: 144, y: 11, width: 320, height: 24), pullsDown: false)
-                        picker.addItems(withTitles: fileTools.map(\.title))
+                        picker.addItems(withTitles: tools.map(\.title))
                         if let index = toolPickerIDs.firstIndex(of: toolID) {
                             picker.selectItem(at: index)
                         }
@@ -2127,142 +2129,237 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                     }
                 }
 
-                addCard(rows: 5) { card, rh in
-                    let r0: CGFloat = 3
-                    card.addSubview(makeLabel(tr("启用", "Enable", "Включить"), yPos: r0, width: 120))
-                    let enableSw = makeSwitch(!preferences.isHidden(toolID) && selected.isEnabled, action: #selector(onToggleToolEnabled), yPos: r0)
-                    enableSw.isEnabled = selected.isEnabled
-                    card.addSubview(enableSw); toolEnabledSwitch = enableSw
-                    addRowDivider(card, yPos: r0 + rh)
+                if let fileTool = selected as? FileMenuTool {
+                    addCard(rows: 5) { card, rh in
+                        let r0: CGFloat = 3
+                        card.addSubview(makeLabel(tr("启用", "Enable", "Включить"), yPos: r0, width: 120))
+                        let enableSw = makeSwitch(!preferences.isHidden(toolID) && fileTool.isEnabled, action: #selector(onToggleToolEnabled), yPos: r0)
+                        enableSw.isEnabled = fileTool.isEnabled
+                        card.addSubview(enableSw); toolEnabledSwitch = enableSw
+                        addRowDivider(card, yPos: r0 + rh)
 
-                    let r1 = r0 + rh
-                    card.addSubview(makeLabel(tr("显示隐藏文件", "Show Hidden Files", "Показывать скрытые файлы"), yPos: r1, width: 360))
-                    let hiddenSw = makeSwitch(
-                        preferences.showHidden(for: toolID, fallback: selected.options.showHidden),
-                        action: #selector(onToggleShowHidden),
-                        yPos: r1
-                    )
-                    card.addSubview(hiddenSw); showHiddenSwitch = hiddenSw
-                    addRowDivider(card, yPos: r1 + rh)
+                        let r1 = r0 + rh
+                        card.addSubview(makeLabel(tr("显示隐藏文件", "Show Hidden Files", "Показывать скрытые файлы"), yPos: r1, width: 360))
+                        let hiddenSw = makeSwitch(
+                            preferences.showHidden(for: toolID, fallback: fileTool.options.showHidden),
+                            action: #selector(onToggleShowHidden),
+                            yPos: r1
+                        )
+                        card.addSubview(hiddenSw); showHiddenSwitch = hiddenSw
+                        addRowDivider(card, yPos: r1 + rh)
 
-                    let r2 = r1 + rh
-                    card.addSubview(makeLabel(tr("图标大小", "Icon Size", "Размер значков"), yPos: r2, width: 120))
-                    let iconSeg = NSSegmentedControl(
-                        labels: [tr("小 (16 pt)", "Small (16 pt)", "Малый (16 pt)"), tr("大 (32 pt)", "Large (32 pt)", "Большой (32 pt)")],
-                        trackingMode: .selectOne,
-                        target: self,
-                        action: #selector(onIconSizeChanged)
-                    )
-                    iconSeg.selectedSegment = preferences.iconSize >= 24 ? 1 : 0
-                    iconSeg.frame = NSRect(x: 144, y: r2 + 8, width: 320, height: 24)
-                    card.addSubview(iconSeg); iconSizeSeg = iconSeg
-                    addRowDivider(card, yPos: r2 + rh)
+                        let r2 = r1 + rh
+                        card.addSubview(makeLabel(tr("图标大小", "Icon Size", "Размер значков"), yPos: r2, width: 120))
+                        let iconSeg = NSSegmentedControl(
+                            labels: [tr("小 (16 pt)", "Small (16 pt)", "Малый (16 pt)"), tr("大 (32 pt)", "Large (32 pt)", "Большой (32 pt)")],
+                            trackingMode: .selectOne,
+                            target: self,
+                            action: #selector(onIconSizeChanged)
+                        )
+                        iconSeg.selectedSegment = preferences.iconSize >= 24 ? 1 : 0
+                        iconSeg.frame = NSRect(x: 144, y: r2 + 8, width: 320, height: 24)
+                        card.addSubview(iconSeg); iconSizeSeg = iconSeg
+                        addRowDivider(card, yPos: r2 + rh)
 
-                    let r3 = r2 + rh
-                    card.addSubview(makeLabel(tr("排序", "Sort", "Сортировка"), yPos: r3, width: 120))
-                    let sortControl = NSSegmentedControl(
-                        labels: [tr("文件夹在前", "Folders First", "Папки сначала"), tr("文件夹在后", "Folders Last", "Папки в конце"), tr("仅按名称", "Name Only", "Только имя")],
-                        trackingMode: .selectOne,
-                        target: self,
-                        action: #selector(onSortChanged)
-                    )
-                    switch selected.options.sort {
-                    case .foldersFirst: sortControl.selectedSegment = 0
-                    case .foldersLast: sortControl.selectedSegment = 1
-                    case .name: sortControl.selectedSegment = 2
+                        let r3 = r2 + rh
+                        card.addSubview(makeLabel(tr("排序", "Sort", "Сортировка"), yPos: r3, width: 120))
+                        let sortControl = NSSegmentedControl(
+                            labels: [tr("文件夹在前", "Folders First", "Папки сначала"), tr("文件夹在后", "Folders Last", "Папки в конце"), tr("仅按名称", "Name Only", "Только имя")],
+                            trackingMode: .selectOne,
+                            target: self,
+                            action: #selector(onSortChanged)
+                        )
+                        switch fileTool.options.sort {
+                        case .foldersFirst: sortControl.selectedSegment = 0
+                        case .foldersLast: sortControl.selectedSegment = 1
+                        case .name: sortControl.selectedSegment = 2
+                        }
+                        sortControl.frame = NSRect(x: 144, y: r3 + 8, width: 320, height: 24)
+                        card.addSubview(sortControl); sortSeg = sortControl
+                        addRowDivider(card, yPos: r3 + rh)
+
+                        let r4 = r3 + rh
+                        card.addSubview(makeLabel(tr("终端", "Terminal", "Терминал"), yPos: r4, width: 120))
+                        let termP = NSPopUpButton(frame: NSRect(x: 144, y: r4 + 8, width: 320, height: 24), pullsDown: false)
+                        termP.addItems(withTitles: ["Terminal", "iTerm", tr("自定义…", "Custom…", "Другой…")])
+                        let termRaw = UserDefaults.standard.object(forKey: "KuroCat.TerminalApp") as? Int ?? 0
+                        termP.selectItem(at: max(0, min(2, termRaw)))
+                        termP.target = self
+                        termP.action = #selector(onTerminalSelected(_:))
+                        card.addSubview(termP); terminalPopup = termP
                     }
-                    sortControl.frame = NSRect(x: 144, y: r3 + 8, width: 320, height: 24)
-                    card.addSubview(sortControl); sortSeg = sortControl
-                    addRowDivider(card, yPos: r3 + rh)
 
-                    let r4 = r3 + rh
-                    card.addSubview(makeLabel(tr("终端", "Terminal", "Терминал"), yPos: r4, width: 120))
-                    let termP = NSPopUpButton(frame: NSRect(x: 144, y: r4 + 8, width: 320, height: 24), pullsDown: false)
-                    termP.addItems(withTitles: ["Terminal", "iTerm", tr("自定义…", "Custom…", "Другой…")])
-                    let termRaw = UserDefaults.standard.object(forKey: "KuroCat.TerminalApp") as? Int ?? 0
-                    termP.selectItem(at: max(0, min(2, termRaw)))
-                    termP.target = self
-                    termP.action = #selector(onTerminalSelected(_:))
-                    card.addSubview(termP); terminalPopup = termP
-                }
+                    addCard(rows: 6) { card, rh in
+                        let r0: CGFloat = 3
+                        card.addSubview(makeLabel(tr("显示菜单（全局快捷键）", "Show Menu (Global Shortcut)", "Показать меню (глобальное сочетание)"), yPos: r0, width: 200))
+                        let recorder = ShortcutRecorderView(frame: NSRect(x: 220, y: r0 + 8, width: 150, height: 26))
+                        recorder.combo = HotKeyStore.shared.binding(for: toolID)?.combo
+                        card.addSubview(recorder); globalHotkeyRecorder = recorder
+                        let reset = makeBtn(
+                            tr("恢复默认", "Reset", "Сброс"),
+                            variant: .secondary,
+                            action: #selector(onRestoreDefaultHotkey),
+                            frame: NSRect(x: 380, y: r0 + 8, width: 84, height: 26),
+                            fontSize: 11
+                        )
+                        card.addSubview(reset)
 
-                addCard(rows: 6) { card, rh in
-                    let r0: CGFloat = 3
-                    card.addSubview(makeLabel(tr("显示菜单（全局快捷键）", "Show Menu (Global Shortcut)", "Показать меню (глобальное сочетание)"), yPos: r0, width: 200))
-                    let recorder = ShortcutRecorderView(frame: NSRect(x: 220, y: r0 + 8, width: 150, height: 26))
-                    recorder.combo = HotKeyStore.shared.binding(for: toolID)?.combo
-                    card.addSubview(recorder); globalHotkeyRecorder = recorder
-                    let reset = makeBtn(
-                        tr("恢复默认", "Reset", "Сброс"),
-                        variant: .secondary,
-                        action: #selector(onRestoreDefaultHotkey),
-                        frame: NSRect(x: 380, y: r0 + 8, width: 84, height: 26),
-                        fontSize: 11
-                    )
-                    card.addSubview(reset)
+                        let status = NSTextField(labelWithString: "")
+                        status.font = .systemFont(ofSize: 10.5)
+                        status.textColor = .secondaryLabelColor
+                        status.lineBreakMode = .byTruncatingTail
+                        status.frame = NSRect(x: 16, y: r0 + rh + 15, width: 448, height: 14)
+                        card.addSubview(status); hotkeyStatusLabel = status
+                        if let issue = HotKeyManager.shared.lastIssues[toolID] {
+                            status.stringValue = hotKeyIssueText(issue)
+                            status.textColor = .systemRed
+                        } else {
+                            status.stringValue = HotKeyStore.shared.binding(for: toolID) == nil
+                                ? tr("未设置快捷键", "No shortcut set", "Сочетание не задано")
+                                : tr("快捷键已生效", "Shortcut is active", "Сочетание активно")
+                        }
+                        recorder.onRecordingChanged = { recording in
+                            if recording { HotKeyManager.shared.suspend() } else { HotKeyManager.shared.resume() }
+                        }
+                        recorder.onChange = { [weak self, weak recorder, weak status] combo in
+                            guard let self, let recorder, let status else { return }
+                            self.applyShortcut(combo, toolID: toolID, recorder: recorder, status: status)
+                        }
+                        addRowDivider(card, yPos: r0 + rh)
 
-                    let status = NSTextField(labelWithString: "")
-                    status.font = .systemFont(ofSize: 10.5)
-                    status.textColor = .secondaryLabelColor
-                    status.lineBreakMode = .byTruncatingTail
-                    status.frame = NSRect(x: 16, y: r0 + rh + 15, width: 448, height: 14)
-                    card.addSubview(status); hotkeyStatusLabel = status
-                    if let issue = HotKeyManager.shared.lastIssues[toolID] {
-                        status.stringValue = hotKeyIssueText(issue)
-                        status.textColor = .systemRed
-                    } else {
-                        status.stringValue = HotKeyStore.shared.binding(for: toolID) == nil
-                            ? tr("未设置快捷键", "No shortcut set", "Сочетание не задано")
-                            : tr("快捷键已生效", "Shortcut is active", "Сочетание активно")
+                        let r2 = r0 + rh * 2
+                        card.addSubview(makeLabel(tr("复制完整路径", "Copy Full Path", "Копировать полный путь"), yPos: r2, width: 200))
+                        let copyRecorder = ModifierRecorderView(frame: NSRect(x: 220, y: r2 + 8, width: 150, height: 26))
+                        copyRecorder.carbonModifiers = preferences.copyPathModifiers
+                        copyRecorder.onChange = { [weak self] modifiers in self?.onCopyPathModifierChanged(modifiers) }
+                        card.addSubview(copyRecorder); copyPathRecorder = copyRecorder
+                        let copyHelp = NSTextField(labelWithString: tr(
+                            "按住上述修饰键，左键点击菜单项即可复制其完整路径。",
+                            "Hold the modifier above and left-click a menu item to copy its full path.",
+                            "Удерживайте модификатор и щёлкните пункт, чтобы скопировать путь."
+                        ))
+                        copyHelp.font = .systemFont(ofSize: 10.5)
+                        copyHelp.textColor = .secondaryLabelColor
+                        copyHelp.lineBreakMode = .byTruncatingTail
+                        copyHelp.frame = NSRect(x: 16, y: r2 + rh + 15, width: 448, height: 14)
+                        card.addSubview(copyHelp)
+                        addRowDivider(card, yPos: r2 + rh * 2)
+
+                        let r4 = r0 + rh * 4
+                        card.addSubview(makeLabel(tr("在终端中打开", "Open in Terminal", "Открыть в терминале"), yPos: r4, width: 200))
+                        let terminalRecorder = ModifierRecorderView(frame: NSRect(x: 220, y: r4 + 8, width: 150, height: 26))
+                        terminalRecorder.carbonModifiers = preferences.terminalModifiers
+                        terminalRecorder.onChange = { [weak self] modifiers in self?.onTerminalModifierChanged(modifiers) }
+                        card.addSubview(terminalRecorder); terminalModifierRecorder = terminalRecorder
+                        let termHelp = NSTextField(labelWithString: tr(
+                            "按住上述修饰键，左键点击菜单项即可用终端打开其目录。",
+                            "Hold the modifier above and left-click a menu item to open its folder in the terminal.",
+                            "Удерживайте модификатор и щёлкните пункт, чтобы открыть папку в терминале."
+                        ))
+                        termHelp.font = .systemFont(ofSize: 10.5)
+                        termHelp.textColor = .secondaryLabelColor
+                        termHelp.lineBreakMode = .byTruncatingTail
+                        termHelp.frame = NSRect(x: 16, y: r4 + rh + 15, width: 448, height: 14)
+                        card.addSubview(termHelp)
                     }
-                    recorder.onRecordingChanged = { recording in
-                        if recording { HotKeyManager.shared.suspend() } else { HotKeyManager.shared.resume() }
-                    }
-                    recorder.onChange = { [weak self, weak recorder, weak status] combo in
-                        guard let self, let recorder, let status else { return }
-                        self.applyShortcut(combo, toolID: toolID, recorder: recorder, status: status)
-                    }
-                    addRowDivider(card, yPos: r0 + rh)
+                } else if #available(macOS 15.0, *), let noteTool = selected as? StickyNotesTool {
+                    addCard(rows: 4) { card, rh in
+                        let r0: CGFloat = 3
+                        card.addSubview(makeLabel(tr("启用", "Enable", "Включить"), yPos: r0, width: 120))
+                        let enableSw = makeSwitch(
+                            !preferences.isHidden(toolID) && noteTool.isEnabled,
+                            action: #selector(onToggleToolEnabled),
+                            yPos: r0
+                        )
+                        enableSw.isEnabled = noteTool.isEnabled
+                        card.addSubview(enableSw); toolEnabledSwitch = enableSw
+                        addRowDivider(card, yPos: r0 + rh)
 
-                    let r2 = r0 + rh * 2
-                    card.addSubview(makeLabel(tr("复制完整路径", "Copy Full Path", "Копировать полный путь"), yPos: r2, width: 200))
-                    let copyRecorder = ModifierRecorderView(frame: NSRect(x: 220, y: r2 + 8, width: 150, height: 26))
-                    copyRecorder.carbonModifiers = preferences.copyPathModifiers
-                    copyRecorder.onChange = { [weak self] modifiers in self?.onCopyPathModifierChanged(modifiers) }
-                    card.addSubview(copyRecorder); copyPathRecorder = copyRecorder
-                    let copyHelp = NSTextField(labelWithString: tr(
-                        "按住上述修饰键，左键点击菜单项即可复制其完整路径。",
-                        "Hold the modifier above and left-click a menu item to copy its full path.",
-                        "Удерживайте модификатор и щёлкните пункт, чтобы скопировать путь."
-                    ))
-                    copyHelp.font = .systemFont(ofSize: 10.5)
-                    copyHelp.textColor = .secondaryLabelColor
-                    copyHelp.lineBreakMode = .byTruncatingTail
-                    copyHelp.frame = NSRect(x: 16, y: r2 + rh + 15, width: 448, height: 14)
-                    card.addSubview(copyHelp)
-                    addRowDivider(card, yPos: r2 + rh * 2)
+                        let r1 = r0 + rh
+                        card.addSubview(makeLabel(tr("默认便签颜色", "Default Note Color", "Цвет заметки по умолчанию"), yPos: r1, width: 200))
+                        let colorP = NSPopUpButton(frame: NSRect(x: 220, y: r1 + 8, width: 244, height: 24), pullsDown: false)
+                        colorP.addItems(withTitles: StickyNoteColor.all.map(\.localizedName))
+                        let currentKey = preferences.defaultNoteColor(
+                            for: toolID,
+                            fallback: noteTool.options.defaultColorKey
+                        )
+                        colorP.selectItem(at: StickyNoteColor.index(forKey: currentKey) ?? 0)
+                        colorP.target = self
+                        colorP.action = #selector(onNoteColorChanged(_:))
+                        card.addSubview(colorP); noteColorPopup = colorP
+                        addRowDivider(card, yPos: r1 + rh)
 
-                    let r4 = r0 + rh * 4
-                    card.addSubview(makeLabel(tr("在终端中打开", "Open in Terminal", "Открыть в терминале"), yPos: r4, width: 200))
-                    let terminalRecorder = ModifierRecorderView(frame: NSRect(x: 220, y: r4 + 8, width: 150, height: 26))
-                    terminalRecorder.carbonModifiers = preferences.terminalModifiers
-                    terminalRecorder.onChange = { [weak self] modifiers in self?.onTerminalModifierChanged(modifiers) }
-                    card.addSubview(terminalRecorder); terminalModifierRecorder = terminalRecorder
-                    let termHelp = NSTextField(labelWithString: tr(
-                        "按住上述修饰键，左键点击菜单项即可用终端打开其目录。",
-                        "Hold the modifier above and left-click a menu item to open its folder in the terminal.",
-                        "Удерживайте модификатор и щёлкните пункт, чтобы открыть папку в терминале."
-                    ))
-                    termHelp.font = .systemFont(ofSize: 10.5)
-                    termHelp.textColor = .secondaryLabelColor
-                    termHelp.lineBreakMode = .byTruncatingTail
-                    termHelp.frame = NSRect(x: 16, y: r4 + rh + 15, width: 448, height: 14)
-                    card.addSubview(termHelp)
+                        let r2 = r1 + rh
+                        card.addSubview(makeLabel(tr("便签数据", "Notes Data", "Данные заметок"), yPos: r2, width: 120))
+                        card.addSubview(makeBtn(
+                            tr("打开便签文件夹", "Open Notes Folder", "Открыть папку заметок"),
+                            variant: .secondary,
+                            action: #selector(onOpenNotesFolder),
+                            frame: NSRect(x: 144, y: r2 + 8, width: 160, height: 24),
+                            fontSize: 11
+                        ))
+                        let unpin = makeBtn(
+                            tr("取消全部钉住", "Unpin All Notes", "Открепить все заметки"),
+                            variant: .secondary,
+                            action: #selector(onUnpinAllNotes),
+                            frame: NSRect(x: 312, y: r2 + 8, width: 152, height: 24),
+                            fontSize: 11
+                        )
+                        unpin.isEnabled = noteTool.pinnedCount > 0
+                        card.addSubview(unpin)
+                        addRowDivider(card, yPos: r2 + rh)
+                    }
+
+                    addCard(rows: 2) { card, rh in
+                        let r0: CGFloat = 3
+                        card.addSubview(makeLabel(tr("显示便签（全局快捷键）", "Show Notes (Global Shortcut)", "Показать заметки (глобальное сочетание)"), yPos: r0, width: 260))
+                        let recorder = ShortcutRecorderView(frame: NSRect(x: 270, y: r0 + 8, width: 100, height: 26))
+                        recorder.combo = HotKeyStore.shared.binding(for: toolID)?.combo
+                        card.addSubview(recorder); globalHotkeyRecorder = recorder
+                        let reset = makeBtn(
+                            tr("恢复 ⌃⌥N", "Reset ⌃⌥N", "Сброс ⌃⌥N"),
+                            variant: .secondary,
+                            action: #selector(onRestoreDefaultHotkey),
+                            frame: NSRect(x: 380, y: r0 + 8, width: 84, height: 26),
+                            fontSize: 11
+                        )
+                        card.addSubview(reset)
+
+                        let status = NSTextField(labelWithString: "")
+                        status.font = .systemFont(ofSize: 10.5)
+                        status.textColor = .secondaryLabelColor
+                        status.lineBreakMode = .byTruncatingTail
+                        status.frame = NSRect(x: 16, y: r0 + rh + 15, width: 448, height: 14)
+                        card.addSubview(status); hotkeyStatusLabel = status
+                        if let issue = HotKeyManager.shared.lastIssues[toolID] {
+                            status.stringValue = hotKeyIssueText(issue)
+                            status.textColor = .systemRed
+                        } else {
+                            status.stringValue = HotKeyStore.shared.binding(for: toolID) == nil
+                                ? tr("未设置快捷键", "No shortcut set", "Сочетание не задано")
+                                : tr("快捷键已生效", "Shortcut is active", "Сочетание активно")
+                        }
+                        recorder.onRecordingChanged = { recording in
+                            if recording { HotKeyManager.shared.suspend() } else { HotKeyManager.shared.resume() }
+                        }
+                        recorder.onChange = { [weak self, weak recorder, weak status] combo in
+                            guard let self, let recorder, let status else { return }
+                            self.applyShortcut(combo, toolID: toolID, recorder: recorder, status: status)
+                        }
+                    }
+                } else {
+                    addCard(rows: 1) { card, _ in
+                        card.addSubview(makeLabel(
+                            tr("这个工具目前无法配置", "This tool has no settings", "У этого инструмента нет настроек"),
+                            yPos: 3,
+                            width: 400
+                        ))
+                    }
                 }
             } else {
                 addCard(rows: 1) { card, _ in
                     card.addSubview(makeLabel(
-                        tr("还没有可配置的 SuperMenu 工具", "No SuperMenu tools to configure", "Пока нет инструментов SuperMenu"),
+                        tr("还没有可配置的工具", "No tools to configure", "Пока нет инструментов"),
                         yPos: 3,
                         width: 400
                     ))
@@ -2579,15 +2676,18 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         rebuildUI()
     }
 
-    func show(tab: Int) {
+    func show(tab: Int, selectedToolID: String? = nil) {
         activeTab = max(0, min(3, tab))
+        if let selectedToolID { self.selectedToolID = selectedToolID }
         present()
     }
 
+    private var selectedTool: (any KuroTool)? {
+        ToolRegistry.shared.tools.first { $0.id == selectedToolID }
+    }
+
     private var selectedFileMenuTool: FileMenuTool? {
-        ToolRegistry.shared.tools
-            .compactMap { $0 as? FileMenuTool }
-            .first { $0.id == selectedToolID }
+        selectedTool as? FileMenuTool
     }
 
     private func notifyToolPreferencesChanged() {
@@ -2602,9 +2702,36 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     }
 
     @objc private func onToggleToolEnabled() {
-        guard let tool = selectedFileMenuTool else { return }
-        ToolPreferences.shared.setHidden(!(toolEnabledSwitch?.isOn ?? false), for: tool.id)
+        guard let tool = selectedTool else { return }
+        let hidden = !(toolEnabledSwitch?.isOn ?? false)
+        ToolPreferences.shared.setHidden(hidden, for: tool.id)
+        if hidden, #available(macOS 15.0, *), let noteTool = tool as? StickyNotesTool {
+            noteTool.flushAndCloseAll()
+        }
         notifyToolPreferencesChanged()
+    }
+
+    @objc private func onNoteColorChanged(_ sender: NSPopUpButton) {
+        guard let tool = selectedTool else { return }
+        let keys = StickyNoteColor.all.map(\.key)
+        let index = min(max(sender.indexOfSelectedItem, 0), keys.count - 1)
+        ToolPreferences.shared.setDefaultNoteColor(keys[index], for: tool.id)
+        notifyToolPreferencesChanged()
+    }
+
+    @objc private func onOpenNotesFolder() {
+        guard #available(macOS 15.0, *), let tool = selectedTool as? StickyNotesTool else { return }
+        try? FileManager.default.createDirectory(
+            at: tool.options.storageDir,
+            withIntermediateDirectories: true
+        )
+        NSWorkspace.shared.open(tool.options.storageDir)
+    }
+
+    @objc private func onUnpinAllNotes() {
+        guard #available(macOS 15.0, *), let tool = selectedTool as? StickyNotesTool else { return }
+        tool.unpinAll()
+        rebuildUI()
     }
 
     @objc private func onToggleShowHidden() {
@@ -2631,8 +2758,13 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     }
 
     @objc private func onRestoreDefaultHotkey() {
-        guard let tool = selectedFileMenuTool else { return }
-        let combo = KeyComboValidator.defaultCombo
+        guard let tool = selectedTool else { return }
+        let combo: KeyCombo
+        if #available(macOS 15.0, *), tool is StickyNotesTool {
+            combo = KeyComboValidator.defaultStickyNotesCombo
+        } else {
+            combo = KeyComboValidator.defaultCombo
+        }
         HotKeyStore.shared.setBinding(
             HotKeyBinding(
                 keyCode: combo.keyCode,

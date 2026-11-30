@@ -21,6 +21,10 @@ if [ -f "$ROOT/Resources/MenuBarIconTemplate.pdf" ]; then
     cp "$ROOT/Resources/MenuBarIconTemplate.pdf" "$RES_DIR/MenuBarIconTemplate.pdf"
 fi
 
+if [ -f "$ROOT/Resources/NotyIconTemplate.pdf" ]; then
+    cp "$ROOT/Resources/NotyIconTemplate.pdf" "$RES_DIR/NotyIconTemplate.pdf"
+fi
+
 if [ -f "$ROOT/Resources/AppIcon.icns" ]; then
     cp "$ROOT/Resources/AppIcon.icns" "$RES_DIR/AppIcon.icns"
 else
@@ -105,6 +109,11 @@ SWIFT_SOURCES=(
     "$ROOT/Sources/Tools/HotKeyManager.swift"
     "$ROOT/Sources/Tools/ToolRailController.swift"
     "$ROOT/Sources/Tools/ShortcutRecorderView.swift"
+    "$ROOT/Sources/Tools/StickyNotesCore.swift"
+    "$ROOT/Sources/Tools/StickyNotesMarkdown.swift"
+    "$ROOT/Sources/Tools/StickyNotesEditor.swift"
+    "$ROOT/Sources/Tools/StickyNotesUI.swift"
+    "$ROOT/Sources/Tools/StickyNotesTool.swift"
     "$ROOT/Sources/OverlayWindow.swift"
     "$ROOT/Sources/AppDelegate.swift"
     "$ROOT/Sources/main.swift"
@@ -121,6 +130,8 @@ COMMON_FLAGS=(
     -framework GameController
     -framework ApplicationServices
     -framework Carbon
+    -framework SwiftUI
+    -framework Combine
 )
 
 TMP_BIN_DIR="$(mktemp -d)"
