@@ -69,7 +69,7 @@
 | **P2** | ✅ **已纳入 v1.6.2** | **始终保持狩猎姿态**：设置开启后保持捕猎圆眼和低伏姿势，暂停自动睡眠和摇鼠眩晕。 | macOS / Windows / Linux | [#70](https://github.com/chanke17/KuroCat/pull/70) |
 | **P2** | ✅ **已纳入 v1.6.2** | **按键气泡随系统键盘布局**：气泡显示当前布局的基础字符，猫爪和键盘动画仍依据实体键位。 | macOS / Windows / Linux | [#71](https://github.com/chanke17/KuroCat/pull/71) |
 | **P2** | 🟢 已建机制 | **官网桌宠与工坊 `renderer.js` / `spec.js` 保持单源同步**：通过 `scripts/sync-web-renderer.sh` 与 `scripts/sync-web-spec.sh` 由 `check-rig.sh` 自动卡点。 | 官网 / 工坊 | CI 已强制校验 |
-| **P2** | 🟡 macOS 已实现，待移植 | **Tools 工具模块（悬停工具栏 + 文件菜单 + 便签 + 全局快捷键）**：macOS 新增可扩展工具框架与内置「便签」（macOS 15+）；Windows / Linux 需按同一 JSON 协议补齐 rail、文件菜单和快捷键，并按 `notes.json` 格式移植便签。 | macOS / Windows / Linux | 便签改编自 [Noty](https://github.com/aimen08/noty)（MIT），见 [docs/tools-module.md](tools-module.md) |
+| **P2** | 🟡 macOS 已实现 v2，待移植 | **Tools 工具模块（悬停工具栏 + 文件菜单 + 便签 + 全局快捷键）**：macOS 已有可扩展工具框架与「便签 v2」（macOS 15+：归档/全部便签、极速速记、内嵌图片、字体字号、拖拽排序、10 秒撤销）；Windows / Linux 需按同一 JSON 协议补齐 rail、文件菜单和快捷键，并按 `notes.json` + `<storageDir>/images/` 格式移植便签。 | macOS / Windows / Linux | 便签改编自 [Noty](https://github.com/aimen08/noty)（MIT），见 [docs/tools-module.md](tools-module.md) |
 
 ---
 
@@ -103,6 +103,16 @@
 - **单卡临时钉住**：点 `📌` 时叠卡收起、便签原地撕成独立可拖动/缩放浮窗；仅本次运行有效，重启全部收回。OBS / 全屏 / 休眠 / 停用工具时隐藏，恢复后还原。
 - 存储改为原子写入的 `<storageDir>/notes.json`（250ms 防抖、损坏自动备份）；启动期零磁盘 IO，首次唤出才加载。老用户通过一次性标记生成默认 `sticky-notes.json`（`order: 10`），删除/隐藏后不复活。
 - 新增单色模板图标 `Resources/NotyIconTemplate.pdf`（图标键 `noty`）与 `note` → SF Symbol `note.text`；主程序构建目标仍为 macOS 11.0（arm64 + x86_64 Universal），便签全部 `@available(macOS 15.0, *)` 门控，旧系统静默跳过配置。
+
+#### 便签 v2（Noty 能力对齐，macOS 15+）
+- **10 秒撤销删除**：`⌘⌫`、垃圾桶或右键删除后底部居中弹出带环形倒计时的「便签已删除 · 撤销」，撤销恢复原便签并清理删除最后一张卡生成的空白占位卡；提示条层级为 `popUpMenuWindow + 2`，叠卡的外部点击监听会豁免它。
+- **归档 + 全部便签窗口**：`StickyNote.archived` 向后兼容 v1 `notes.json`；叠卡、`+N`、空白卡清理全部改用 `activeNotes`。新增普通 `NSWindow`（不调用 `setActivationPolicy(.regular)`、无 Dock 图标）的「全部便签 / 已归档」管理窗口，支持全文搜索、实时编辑、恢复与永久删除。
+- **极速速记 `⇧⌘Space`**：全局快捷键、右键便签按钮、菜单栏「🧰 工具 → 极速速记…」触发；`popUpMenuWindow + 2` 非激活浮框，`⌘1` 新建、`⌘2–9` 追加，中文输入法组合期间不会误提交。
+- **内嵌图片**：粘贴 / 拖入 / 右键插入 / 等比缩放 / 复制 / 预览 / 删除，文件保存在 `<storageDir>/images/`；图片 token 在 Markdown 开关任何状态下都隐藏且不会被当成链接；损坏回退时绝不清理孤儿图片。
+- **字体 / 字号 / Markdown**：9 种精选字体、`10–24 pt`（`⌃=` / `⌃-`）、Markdown 开关通过共享 `StickyNotesDisplayPrefs` 实时生效，设置页修改不重载工具注册表。
+- **完整快捷键与焦点安全**：`⌘B/I/E/L/T/⌫` 仅在编辑区为第一响应者时生效；`⌘F/./P/N/⇧⌘A/⌥⌘A/⌘W` 精确匹配修饰键；叠卡 `Esc` 严格限定 `deckPanel`，钉住浮窗补齐 `Esc`。
+- **瓦片拖拽排序 + 右键菜单**、悬停预览卡提升到顶层且不拦截点击、顶栏动态「正在保存… / 刚刚保存 / N 分钟前」。
+- **`.accessory` Edit 主菜单**：安装最小 `NSApp.mainMenu` Edit 子菜单（不显示菜单栏），修复全应用 `⌘V`/`⌘C`/`⌘X`/`⌘Z`/`⇧⌘Z`/`⌘A` 派发。
 
 ### `v1.6.2`（2026-11-29）
 

@@ -43,8 +43,10 @@ SOFTWARE.
   - `Sources/Tools/StickyNotesMarkdown.swift` (live Markdown style engine and IME-safe edit accumulator)
   - `Sources/Tools/StickyNotesEditor.swift` (paper card editor, hidden-syntax layout manager, task text view)
   - `Sources/Tools/StickyNotesUI.swift` (shingled deck, preview card, resizable floating note panel)
+  - `Sources/Tools/StickyNotesImages.swift` (image tokens, per-store image files, line-fragment inflation, resize handles and image context menu)
+  - `Sources/Tools/StickyNotesExtras.swift` (undo toast, quick capture, all-notes/archive library window)
   - `Resources/NotyIconTemplate.pdf` (template rail icon derived from Noty's card mark)
-- Adapted, not copied verbatim: KuroCat removes Noty's edge-docking pill, SQLite/AES-GCM storage, iCloud sync, inline images, Sparkle updater and archive/library windows; notes are stored in KuroCat's atomic `notes.json`, strings are localized through `L(zh, en, ru)`, and the deck is summoned on demand from KuroCat's Tools rail.
+- Adapted, not copied verbatim: KuroCat removes Noty's edge-docking pill, SQLite/AES-GCM storage, iCloud sync, image cropping toolbar, Sparkle updater and Dock activation; notes are stored in KuroCat's atomic `notes.json`, images in `<storageDir>/images/`, strings are localized through `L(zh, en, ru)`, and the deck is summoned on demand from KuroCat's Tools rail.
 
 ```
 MIT License
