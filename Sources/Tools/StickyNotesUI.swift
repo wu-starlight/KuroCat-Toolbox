@@ -142,7 +142,7 @@ struct StickyNotesDeckView: View {
     }
 
     var body: some View {
-        VStack(spacing: 2) {
+        VStack(spacing: 0) {
             ForEach(Array(page.shingleTabs.enumerated()), id: \.element.id) { index, note in
                 StickyShingleTab(
                     note: note,
@@ -151,10 +151,12 @@ struct StickyNotesDeckView: View {
                 ) {
                     store.selectedNoteID = note.id
                 }
+                .frame(height: StickyNotesDeckLayout.shingleHeight)
             }
 
             if page.overflowCount > 0 {
                 overflowStrip
+                    .frame(height: StickyNotesDeckLayout.shingleHeight)
             }
 
             if let active = page.active {
@@ -173,6 +175,7 @@ struct StickyNotesDeckView: View {
             }
         }
         .frame(width: StickyNotesDeckLayout.cardWidth)
+        .frame(maxHeight: .infinity, alignment: .top)
         .background(Color.clear)
     }
 
