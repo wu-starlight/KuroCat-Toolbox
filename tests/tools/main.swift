@@ -372,6 +372,40 @@ do {
     check(terminal?.path == "/System/Applications/Utilities/Terminal.app", "system terminal path")
 }
 
+// MARK: - Task 3: FileMenuTool
+
+// CatPhysics.swift is not compiled into this harness, so provide its localizer.
+func L(_ zh: String, _ en: String, _ ru: String) -> String { zh }
+
+do {
+    let config = try parse("""
+    {"schemaVersion":1,"type":"fileMenu","title":"工作","icon":"folder","order":7,"config":{"root":"~"}}
+    """, filename: "file-menu.json", base: optionsBase)
+    let tool = try FileMenuTool.make(config: config)
+    check(tool.id == "file-menu", "FileMenuTool keeps id")
+    check(tool.title == "工作", "FileMenuTool keeps title")
+    check(tool.iconKey == "folder", "FileMenuTool keeps icon")
+    check(tool.order == 7, "FileMenuTool keeps order")
+    check(tool.isEnabled, "FileMenuTool keeps enabled")
+    check(tool is FileMenuTool, "FileMenuTool.make returns FileMenuTool")
+} catch {
+    check(false, "FileMenuTool valid config failed: \(error)")
+}
+
+do {
+    let config = try parse("""
+    {"schemaVersion":1,"type":"fileMenu","config":{"root":"/definitely/missing/kurocat"}}
+    """, filename: "bad-file-menu.json", base: optionsBase)
+    do {
+        _ = try FileMenuTool.make(config: config)
+        check(false, "FileMenuTool missing root should throw")
+    } catch {
+        // expected
+    }
+} catch {
+    check(false, "FileMenuTool invalid config setup failed: \(error)")
+}
+
 if failures > 0 {
     print("\(failures) failure(s)")
     exit(1)

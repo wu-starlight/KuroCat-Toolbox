@@ -1,0 +1,369 @@
+import AppKit
+import Carbon
+
+// Portions adapted from SuperMenu (https://github.com/wu-starlight/SuperMenu)
+// Copyright (c) 2026 wu-starlight, MIT License. See THIRD_PARTY_NOTICES.md.
+
+final class FolderMenu: NSMenu {
+    let folderURL: URL
+
+    init(folderURL: URL) {
+        self.folderURL = folderURL
+        super.init(title: folderURL.lastPathComponent)
+    }
+
+    @available(*, unavailable)
+    required init(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+}
+
+private enum ToolIconLoader {
+    static let cache: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.countLimit = 256
+        return cache
+    }()
+    static let queue = DispatchQueue(label: "KuroCat.Tools.IconLoader", qos: .userInitiated)
+    static let asyncThreshold = 80
+
+    static func icon(for url: URL, side: CGFloat) -> NSImage {
+        let key = "\(url.path)|\(Int(side))" as NSString
+        if let cached = cache.object(forKey: key) { return cached }
+        let image = NSWorkspace.shared.icon(forFile: url.path)
+        image.size = NSSize(width: side, height: side)
+        cache.setObject(image, forKey: key)
+        return image
+    }
+}
+
+enum TerminalLauncher {
+    static func settings(defaults: UserDefaults = .standard) -> TerminalSettings {
+        let raw = defaults.object(forKey: "KuroCat.TerminalApp") as? Int ?? 0
+        let app = TerminalApp(rawValue: raw) ?? .terminal
+        let customPath = defaults.string(forKey: "KuroCat.CustomTerminalPath")
+        return TerminalSettings(app: app, customPath: customPath)
+    }
+
+    static func open(
+        directory: URL,
+        defaults: UserDefaults = .standard,
+        completion: ((Error?) -> Void)? = nil
+    ) {
+        let settings = settings(defaults: defaults)
+        guard let appURL = TerminalResolution.applicationURL(
+            for: settings,
+            fileExists: { FileManager.default.fileExists(atPath: $0) },
+            bundleURL: { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }
+        ) else {
+            completion?(NSError(
+                domain: "KuroCat.Tools",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "Terminal unavailable"]
+            ))
+            return
+        }
+
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = true
+        NSWorkspace.shared.open(
+            [directory],
+            withApplicationAt: appURL,
+            configuration: configuration
+        ) { _, error in
+            completion?(error)
+        }
+    }
+}
+
+enum ToolMenuPresenter {
+    static private(set) var isTracking = false
+    static let didBegin = Notification.Name("KuroCat.ToolMenuDidBegin")
+    static let didClose = Notification.Name("KuroCat.ToolMenuDidClose")
+
+    static func present(_ menu: NSMenu, from anchor: ToolAnchor) {
+        guard let point = screenPoint(for: anchor) else { return }
+        let previous = NSWorkspace.shared.frontmostApplication
+
+        NSApp.activate(ignoringOtherApps: true)
+        isTracking = true
+        NotificationCenter.default.post(name: didBegin, object: nil)
+        menu.popUp(positioning: nil, at: point, in: nil)
+        isTracking = false
+        NotificationCenter.default.post(name: didClose, object: nil)
+
+        restoreFrontmost(previous)
+    }
+
+    private static func screenPoint(for anchor: ToolAnchor) -> CGPoint? {
+        switch anchor {
+        case .screen(let point):
+            return point
+        case .view(let view):
+            guard let window = view.window else { return nil }
+            let rectInWindow = view.convert(view.bounds, to: nil)
+            let rectOnScreen = window.convertToScreen(rectInWindow)
+            return CGPoint(x: rectOnScreen.minX, y: rectOnScreen.minY - 4)
+        }
+    }
+
+    private static func restoreFrontmost(_ app: NSRunningApplication?) {
+        guard let app, app.bundleIdentifier != Bundle.main.bundleIdentifier else { return }
+        if #available(macOS 14.0, *) {
+            app.activate()
+        } else {
+            app.activate(options: [.activateIgnoringOtherApps])
+        }
+    }
+}
+
+final class FileMenuTool: NSObject, KuroTool, NSMenuDelegate {
+    static let typeID = "fileMenu"
+
+    let id: String
+    let title: String
+    let iconKey: String
+    let order: Int
+    let isEnabled: Bool
+    let options: FileMenuOptions
+    var onToast: ((String) -> Void)?
+
+    private struct ItemPayload {
+        let url: URL
+        let isFolder: Bool
+    }
+
+    private var suppressedSubmenus: [(item: NSMenuItem, submenu: NSMenu)] = []
+    private weak var rootMenu: FolderMenu?
+
+    init(config: ToolConfig) throws {
+        options = try FileMenuOptions.parse(config)
+        id = config.id
+        title = config.title
+        iconKey = config.iconKey
+        order = config.order
+        isEnabled = config.enabled
+        super.init()
+    }
+
+    static func make(config: ToolConfig) throws -> any KuroTool {
+        try FileMenuTool(config: config)
+    }
+
+    func activate(from anchor: ToolAnchor) {
+        let menu = FolderMenu(folderURL: options.root)
+        menu.delegate = self
+        rootMenu = menu
+        populate(menu: menu, directory: options.root, isRoot: true)
+        ToolMenuPresenter.present(menu, from: anchor)
+    }
+
+    // MARK: NSMenuDelegate
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        guard let folderMenu = menu as? FolderMenu else { return }
+        let isRoot = folderMenu === rootMenu
+        populate(menu: folderMenu, directory: folderMenu.folderURL, isRoot: isRoot)
+    }
+
+    func menu(_ menu: NSMenu, willHighlight item: NSMenuItem?) {
+        restoreSuppressedSubmenus()
+
+        guard let item,
+              let payload = item.representedObject as? ItemPayload,
+              payload.isFolder,
+              let submenu = item.submenu else {
+            return
+        }
+
+        let flags = NSEvent.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let carbon = Self.carbonModifiers(from: flags)
+        guard FileMenuModifiers.action(for: carbon) != .open else { return }
+
+        suppressedSubmenus.append((item, submenu))
+        item.submenu = nil
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        restoreSuppressedSubmenus()
+    }
+
+    private func restoreSuppressedSubmenus() {
+        for entry in suppressedSubmenus {
+            entry.item.submenu = entry.submenu
+        }
+        suppressedSubmenus.removeAll()
+    }
+
+    // MARK: Menu building
+
+    private func populate(menu: NSMenu, directory: URL, isRoot: Bool) {
+        menu.removeAllItems()
+
+        if isRoot {
+            let openRoot = NSMenuItem(
+                title: L(
+                    "打开「\(title)」文件夹",
+                    "Open \"\(title)\" Folder",
+                    "Открыть папку «\(title)»"
+                ),
+                action: #selector(openRootFolder),
+                keyEquivalent: ""
+            )
+            openRoot.target = self
+            menu.addItem(openRoot)
+            menu.addItem(.separator())
+        }
+
+        let listing = ToolFileList.listing(
+            in: directory,
+            showHidden: options.showHidden,
+            maxItems: options.maxItems
+        )
+
+        if listing.unreadable {
+            menu.addItem(disabledItem(L("无法读取", "Cannot Read", "Нет доступа")))
+            let settings = NSMenuItem(
+                title: L("打开系统设置…", "Open System Settings…", "Открыть настройки системы…"),
+                action: #selector(openPrivacySettings),
+                keyEquivalent: ""
+            )
+            settings.target = self
+            menu.addItem(settings)
+            return
+        }
+
+        guard !listing.entries.isEmpty else {
+            menu.addItem(disabledItem(L("（空文件夹）", "(Empty Folder)", "(Папка пуста)")))
+            return
+        }
+
+        let entries = ToolFileList.sorted(listing.entries, mode: options.sort)
+        let useAsyncIcons = entries.count > ToolIconLoader.asyncThreshold
+        let side: CGFloat = 16
+        var pendingIcons: [(item: NSMenuItem, url: URL)] = []
+
+        for entry in entries {
+            let itemTitle: String
+            if entry.kind == .broken {
+                itemTitle = entry.title + L("（失效）", " (Invalid)", " (недоступно)")
+            } else {
+                itemTitle = entry.title
+            }
+
+            let item = NSMenuItem(
+                title: itemTitle,
+                action: entry.kind == .broken ? nil : #selector(itemClicked(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.isEnabled = entry.kind != .broken
+            item.representedObject = ItemPayload(
+                url: entry.resolvedURL,
+                isFolder: entry.kind == .folder
+            )
+
+            if useAsyncIcons {
+                pendingIcons.append((item, entry.resolvedURL))
+            } else {
+                Self.applyImage(ToolIconLoader.icon(for: entry.resolvedURL, side: side), to: item)
+            }
+
+            if entry.kind == .folder {
+                let submenu = FolderMenu(folderURL: entry.resolvedURL)
+                submenu.delegate = self
+                item.submenu = submenu
+            }
+
+            menu.addItem(item)
+        }
+
+        if listing.overflow > 0 {
+            menu.addItem(disabledItem(L(
+                "还有 \(listing.overflow) 项…",
+                "\(listing.overflow) more…",
+                "Ещё \(listing.overflow)…"
+            )))
+        }
+
+        if !pendingIcons.isEmpty {
+            loadIconsAsync(pendingIcons, side: side)
+        }
+    }
+
+    private func disabledItem(_ title: String) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        item.isEnabled = false
+        return item
+    }
+
+    private func loadIconsAsync(_ requests: [(item: NSMenuItem, url: URL)], side: CGFloat) {
+        ToolIconLoader.queue.async {
+            let loaded = requests.map { request in
+                (request.item, ToolIconLoader.icon(for: request.url, side: side))
+            }
+            DispatchQueue.main.async {
+                for (item, image) in loaded {
+                    Self.applyImage(image, to: item)
+                }
+            }
+        }
+    }
+
+    private static func applyImage(_ image: NSImage, to item: NSMenuItem) {
+        item.image = image
+        if #available(macOS 27.0, *) {
+            item.preferredImageVisibility = .visible
+        }
+    }
+
+    // MARK: Actions
+
+    @objc private func openRootFolder() {
+        NSWorkspace.shared.open(options.root)
+    }
+
+    @objc private func openPrivacySettings() {
+        guard let url = URL(
+            string: "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders"
+        ) else { return }
+        NSWorkspace.shared.open(url)
+    }
+
+    @objc private func itemClicked(_ sender: NSMenuItem) {
+        guard let payload = sender.representedObject as? ItemPayload else { return }
+
+        let flags = NSApp.currentEvent?.modifierFlags
+            .intersection(.deviceIndependentFlagsMask) ?? []
+        let action = FileMenuModifiers.action(for: Self.carbonModifiers(from: flags))
+
+        switch action {
+        case .copyPath:
+            let pasteboard = NSPasteboard.general
+            pasteboard.clearContents()
+            pasteboard.setString(payload.url.path, forType: .string)
+            onToast?(L("已复制路径", "Path Copied", "Путь скопирован"))
+        case .terminal:
+            let directory = payload.isFolder
+                ? payload.url
+                : payload.url.deletingLastPathComponent()
+            TerminalLauncher.open(directory: directory) { [weak self] error in
+                guard error != nil else { return }
+                DispatchQueue.main.async {
+                    self?.onToast?(L("终端不可用", "No Terminal Available", "Терминал недоступен"))
+                }
+            }
+        case .open:
+            NSWorkspace.shared.open(payload.url)
+        }
+    }
+
+    private static func carbonModifiers(from flags: NSEvent.ModifierFlags) -> UInt32 {
+        var modifiers: UInt32 = 0
+        if flags.contains(.control) { modifiers |= UInt32(controlKey) }
+        if flags.contains(.option) { modifiers |= UInt32(optionKey) }
+        if flags.contains(.shift) { modifiers |= UInt32(shiftKey) }
+        if flags.contains(.command) { modifiers |= UInt32(cmdKey) }
+        return modifiers
+    }
+}
