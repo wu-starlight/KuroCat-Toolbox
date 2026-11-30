@@ -1563,6 +1563,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private var selectedToolID: String?
     private var toolPickerIDs: [String] = []
     private var toolEnabledSwitch: KuroSwitchControl?
+    private var screenshotIncludeKuroCatSwitch: KuroSwitchControl?
     private var showHiddenSwitch: KuroSwitchControl?
     private var iconSizeSeg: NSSegmentedControl?
     private var sortSeg: NSSegmentedControl?
@@ -1736,7 +1737,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             tr("外观", "Appearance", "Внешний вид"),
             tr("互动", "Interaction", "Взаимодействие"),
             tr("系统", "System", "Система"),
-            tr("SuperMenu", "SuperMenu", "SuperMenu")
+            tr("工具", "Tools", "Инструменты")
         ]
         tabBar.selectedIndex = activeTab
         tabBar.onSelect = { [weak self] idx in
@@ -2103,29 +2104,29 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                 card.addSubview(lgSeg); langSeg = lgSeg
             }
         } else {
-            let fileTools = ToolRegistry.shared.tools.compactMap { $0 as? FileMenuTool }
-            if selectedToolID == nil || !fileTools.contains(where: { $0.id == selectedToolID }) {
-                selectedToolID = fileTools.first?.id
+            let allTools = ToolRegistry.shared.tools
+            if selectedToolID == nil || !allTools.contains(where: { $0.id == selectedToolID }) {
+                selectedToolID = allTools.first?.id
             }
 
-            if let selected = fileTools.first(where: { $0.id == selectedToolID }) {
+            if allTools.count > 1 {
+                toolPickerIDs = allTools.map(\.id)
+                addCard(rows: 1) { card, _ in
+                    card.addSubview(makeLabel(tr("工具", "Tool", "Инструмент"), yPos: 3, width: 120))
+                    let picker = NSPopUpButton(frame: NSRect(x: 144, y: 11, width: 320, height: 24), pullsDown: false)
+                    picker.addItems(withTitles: allTools.map(\.title))
+                    if let index = toolPickerIDs.firstIndex(of: selectedToolID ?? "") {
+                        picker.selectItem(at: index)
+                    }
+                    picker.target = self
+                    picker.action = #selector(onToolSelected(_:))
+                    card.addSubview(picker)
+                }
+            }
+
+            if let selected = allTools.first(where: { $0.id == selectedToolID }) as? FileMenuTool {
                 let preferences = ToolPreferences.shared
                 let toolID = selected.id
-
-                if fileTools.count > 1 {
-                    toolPickerIDs = fileTools.map(\.id)
-                    addCard(rows: 1) { card, _ in
-                        card.addSubview(makeLabel(tr("工具", "Tool", "Инструмент"), yPos: 3, width: 120))
-                        let picker = NSPopUpButton(frame: NSRect(x: 144, y: 11, width: 320, height: 24), pullsDown: false)
-                        picker.addItems(withTitles: fileTools.map(\.title))
-                        if let index = toolPickerIDs.firstIndex(of: toolID) {
-                            picker.selectItem(at: index)
-                        }
-                        picker.target = self
-                        picker.action = #selector(onToolSelected(_:))
-                        card.addSubview(picker)
-                    }
-                }
 
                 addCard(rows: 5) { card, rh in
                     let r0: CGFloat = 3
@@ -2259,10 +2260,123 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                     termHelp.frame = NSRect(x: 16, y: r4 + rh + 15, width: 448, height: 14)
                     card.addSubview(termHelp)
                 }
+            } else if #available(macOS 14.0, *),
+                      let screenshot = allTools.first(where: { $0.id == selectedToolID }) as? ScreenshotTool {
+                let preferences = ToolPreferences.shared
+                let toolID = screenshot.id
+
+                addCard(rows: 4) { card, rh in
+                    let r0: CGFloat = 3
+                    card.addSubview(makeLabel(tr("启用", "Enable", "Включить"), yPos: r0, width: 120))
+                    let enableSw = makeSwitch(
+                        !preferences.isHidden(toolID) && screenshot.isEnabled,
+                        action: #selector(onToggleToolEnabled),
+                        yPos: r0
+                    )
+                    enableSw.isEnabled = screenshot.isEnabled
+                    card.addSubview(enableSw); toolEnabledSwitch = enableSw
+                    addRowDivider(card, yPos: r0 + rh)
+
+                    let r1 = r0 + rh
+                    card.addSubview(makeLabel(tr("默认保存目录", "Save Folder", "Папка сохранения"), yPos: r1, width: 120))
+                    let pathLabel = NSTextField(labelWithString: screenshot.effectiveSaveDirectory.path)
+                    pathLabel.font = .systemFont(ofSize: 11)
+                    pathLabel.lineBreakMode = .byTruncatingMiddle
+                    pathLabel.frame = NSRect(x: 144, y: r1 + 11, width: 214, height: 16)
+                    card.addSubview(pathLabel)
+                    let choose = makeBtn(
+                        tr("选择目录", "Choose…", "Выбрать…"),
+                        variant: .secondary,
+                        action: #selector(onScreenshotChooseDirectory),
+                        frame: NSRect(x: 364, y: r1 + 6, width: 100, height: 26),
+                        fontSize: 11
+                    )
+                    card.addSubview(choose)
+                    addRowDivider(card, yPos: r1 + rh)
+
+                    let r2 = r1 + rh
+                    card.addSubview(makeLabel(tr("保存格式", "Format", "Формат"), yPos: r2, width: 120))
+                    let formatSeg = NSSegmentedControl(
+                        labels: ["PNG", "JPEG"],
+                        trackingMode: .selectOne,
+                        target: self,
+                        action: #selector(onScreenshotFormatChanged(_:))
+                    )
+                    formatSeg.selectedSegment = screenshot.effectiveImageFormat == .jpeg ? 1 : 0
+                    formatSeg.frame = NSRect(x: 144, y: r2 + 8, width: 200, height: 24)
+                    card.addSubview(formatSeg)
+                    addRowDivider(card, yPos: r2 + rh)
+
+                    let r3 = r2 + rh
+                    card.addSubview(makeLabel(tr("截图时包含桌宠", "Include Pet in Shot", "Включать питомца"), yPos: r3, width: 360))
+                    let includeSw = makeSwitch(
+                        screenshot.effectiveIncludeKuroCat,
+                        action: #selector(onScreenshotIncludeKuroCat),
+                        yPos: r3
+                    )
+                    card.addSubview(includeSw); screenshotIncludeKuroCatSwitch = includeSw
+                }
+
+                addCard(rows: 3) { card, rh in
+                    let r0: CGFloat = 3
+                    card.addSubview(makeLabel(tr("屏幕录制权限", "Screen Recording", "Запись экрана"), yPos: r0, width: 160))
+                    if ScreenCaptureEngine.hasPermission() {
+                        let ok = NSTextField(labelWithString: tr("已授权", "Authorized", "Разрешено"))
+                        ok.font = .systemFont(ofSize: 12, weight: .semibold)
+                        ok.textColor = .systemGreen
+                        ok.frame = NSRect(x: 144, y: r0 + 11, width: 300, height: 16)
+                        card.addSubview(ok)
+                    } else {
+                        let authorize = makeBtn(
+                            tr("前往系统设置授权…", "Open Settings…", "Открыть настройки…"),
+                            variant: .secondary,
+                            action: #selector(onScreenshotPermission),
+                            frame: NSRect(x: 144, y: r0 + 6, width: 180, height: 26),
+                            fontSize: 11
+                        )
+                        card.addSubview(authorize)
+                    }
+                    addRowDivider(card, yPos: r0 + rh)
+
+                    let r1 = r0 + rh
+                    card.addSubview(makeLabel(tr("截图（全局快捷键）", "Screenshot (Global Shortcut)", "Снимок (глобальное сочетание)"), yPos: r1, width: 220))
+                    let recorder = ShortcutRecorderView(frame: NSRect(x: 220, y: r1 + 8, width: 150, height: 26))
+                    recorder.combo = HotKeyStore.shared.binding(for: toolID)?.combo
+                    card.addSubview(recorder); globalHotkeyRecorder = recorder
+                    let reset = makeBtn(
+                        tr("恢复默认", "Reset", "Сброс"),
+                        variant: .secondary,
+                        action: #selector(onRestoreDefaultHotkey),
+                        frame: NSRect(x: 380, y: r1 + 8, width: 84, height: 26),
+                        fontSize: 11
+                    )
+                    card.addSubview(reset)
+                    let status = NSTextField(labelWithString: "")
+                    status.font = .systemFont(ofSize: 10.5)
+                    status.textColor = .secondaryLabelColor
+                    status.lineBreakMode = .byTruncatingTail
+                    status.frame = NSRect(x: 16, y: r1 + rh + 15, width: 448, height: 14)
+                    card.addSubview(status); hotkeyStatusLabel = status
+                    if let issue = HotKeyManager.shared.lastIssues[toolID] {
+                        status.stringValue = hotKeyIssueText(issue)
+                        status.textColor = .systemRed
+                    } else {
+                        status.stringValue = HotKeyStore.shared.binding(for: toolID) == nil
+                            ? tr("未设置快捷键", "No shortcut set", "Сочетание не задано")
+                            : tr("快捷键已生效", "Shortcut is active", "Сочетание активно")
+                    }
+                    recorder.onRecordingChanged = { recording in
+                        if recording { HotKeyManager.shared.suspend() } else { HotKeyManager.shared.resume() }
+                    }
+                    recorder.onChange = { [weak self, weak recorder, weak status] combo in
+                        guard let self, let recorder, let status else { return }
+                        self.applyShortcut(combo, toolID: toolID, recorder: recorder, status: status)
+                    }
+                }
             } else {
                 addCard(rows: 1) { card, _ in
                     card.addSubview(makeLabel(
-                        tr("还没有可配置的 SuperMenu 工具", "No SuperMenu tools to configure", "Пока нет инструментов SuperMenu"),
+                        tr("还没有可配置的工具", "No tools to configure", "Пока нет инструментов"),
                         yPos: 3,
                         width: 400
                     ))
@@ -2579,8 +2693,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         rebuildUI()
     }
 
-    func show(tab: Int) {
+    func show(tab: Int, toolID: String? = nil) {
         activeTab = max(0, min(3, tab))
+        if let toolID {
+            selectedToolID = toolID
+        }
         present()
     }
 
@@ -2602,7 +2719,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     }
 
     @objc private func onToggleToolEnabled() {
-        guard let tool = selectedFileMenuTool else { return }
+        guard let tool = ToolRegistry.shared.tools.first(where: { $0.id == selectedToolID }) else { return }
         ToolPreferences.shared.setHidden(!(toolEnabledSwitch?.isOn ?? false), for: tool.id)
         notifyToolPreferencesChanged()
     }
@@ -2631,8 +2748,13 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     }
 
     @objc private func onRestoreDefaultHotkey() {
-        guard let tool = selectedFileMenuTool else { return }
-        let combo = KeyComboValidator.defaultCombo
+        guard let tool = ToolRegistry.shared.tools.first(where: { $0.id == selectedToolID }) else { return }
+        let combo: KeyCombo
+        if #available(macOS 14.0, *), tool is ScreenshotTool {
+            combo = KeyComboValidator.defaultScreenshotCombo
+        } else {
+            combo = KeyComboValidator.defaultCombo
+        }
         HotKeyStore.shared.setBinding(
             HotKeyBinding(
                 keyCode: combo.keyCode,
@@ -2677,6 +2799,46 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     @objc private func onToggleToolsEnabled() {
         CatSettings.shared.toolsEnabled = (toolsEnabledSwitch?.isOn == true)
         onToolsEnabledChanged?()
+    }
+
+    @objc private func onScreenshotChooseDirectory() {
+        guard let id = selectedToolID else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = ToolPreferences.shared.screenshotSaveDirectory(
+            for: id,
+            fallback: ScreenshotOptions.defaultSaveDirectory
+        )
+        if panel.runModal() == .OK, let url = panel.url {
+            ToolPreferences.shared.setScreenshotSaveDirectory(url, for: id)
+            notifyToolPreferencesChanged()
+            rebuildUI()
+        }
+    }
+
+    @objc private func onScreenshotFormatChanged(_ sender: NSSegmentedControl) {
+        guard let id = selectedToolID else { return }
+        let format: ScreenshotImageFormat = sender.selectedSegment == 1 ? .jpeg : .png
+        ToolPreferences.shared.setScreenshotImageFormat(format, for: id)
+        notifyToolPreferencesChanged()
+    }
+
+    @objc private func onScreenshotIncludeKuroCat() {
+        guard let id = selectedToolID else { return }
+        ToolPreferences.shared.setScreenshotIncludeKuroCat(
+            screenshotIncludeKuroCatSwitch?.isOn ?? false,
+            for: id
+        )
+        notifyToolPreferencesChanged()
+    }
+
+    @objc private func onScreenshotPermission() {
+        if #available(macOS 14.0, *) {
+            _ = ScreenCaptureEngine.requestPermission()
+            ScreenCaptureEngine.openPermissionSettings()
+        }
     }
 
     @objc private func onTerminalSelected(_ sender: NSPopUpButton) {

@@ -1014,8 +1014,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         HotKeyManager.shared.onTrigger = { [weak self] id in
             self?.activateTool(id: id, anchor: .screen(NSEvent.mouseLocation))
         }
-        toolRail.onOpenSettings = { [weak self] _ in
-            self?.showSettingsWindow(tab: 3)
+        toolRail.onOpenSettings = { [weak self] toolID in
+            self?.showSettingsWindow(tab: 3, toolID: toolID)
         }
         toolRail.onPreferencesChanged = { [weak self] in
             DispatchQueue.main.async { self?.reloadTools() }
@@ -1276,9 +1276,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         settingsWindow?.present()
     }
 
-    private func showSettingsWindow(tab: Int) {
+    private func showSettingsWindow(tab: Int, toolID: String? = nil) {
         openSettingsWindow()
-        settingsWindow?.show(tab: tab)
+        settingsWindow?.show(tab: tab, toolID: toolID)
     }
 
     private func releaseOnClose(_ window: NSWindow?, clear: @escaping () -> Void) {
