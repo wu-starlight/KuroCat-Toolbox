@@ -199,7 +199,7 @@ final class ToolRailController {
         }
         buttons = tools.map { tool in
             let iconSide = ToolPreferences.shared.iconSize
-            let displaySide: CGFloat = iconSide >= 24 ? 22 : 16
+            let displaySide: CGFloat = iconSide >= 24 ? 30 : 24
             let image = ToolIconKey.image(for: tool.iconKey, side: displaySide)
             image?.isTemplate = true
             let button = ToolRailButton(toolID: tool.id, tooltip: tool.title, image: image)

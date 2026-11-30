@@ -814,10 +814,13 @@ enum TerminalResolution {
 // MARK: - Rail geometry and hover state
 
 struct ToolRailLayout {
-    static let buttonSize = CGSize(width: 30, height: 30)
-    static let spacing: CGFloat = 4
-    static let padding: CGFloat = 4
-    static let gap: CGFloat = 8
+    static let buttonSize = CGSize(width: 44, height: 44)
+    static let spacing: CGFloat = 6
+    static let padding: CGFloat = 5
+    /// Slight overlap into the cat window's transparent side margin so the
+    /// buttons read as attached to the cat rather than floating far away.
+    static let gap: CGFloat = -6
+    static let edgeInset: CGFloat = 4
     static let maximumTools = 8
 
     static func height(toolCount: Int) -> CGFloat {
@@ -851,8 +854,8 @@ struct ToolRailLayout {
         }
 
         var y = catWindowFrame.midY - height / 2
-        let minY = visibleFrame.minY + gap
-        let maxY = visibleFrame.maxY - height - gap
+        let minY = visibleFrame.minY + edgeInset
+        let maxY = visibleFrame.maxY - height - edgeInset
         if maxY >= minY {
             y = min(max(y, minY), maxY)
         } else {
