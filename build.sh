@@ -108,6 +108,7 @@ SWIFT_SOURCES=(
     "$ROOT/Sources/Tools/Screenshot/ScreenshotCore.swift"
     "$ROOT/Sources/Tools/Screenshot/CaptureSessionModel.swift"
     "$ROOT/Sources/Tools/Screenshot/AnnotationEngine.swift"
+    "$ROOT/Sources/Tools/Screenshot/ScreenCaptureEngine.swift"
     "$ROOT/Sources/OverlayWindow.swift"
     "$ROOT/Sources/AppDelegate.swift"
     "$ROOT/Sources/main.swift"
@@ -118,12 +119,14 @@ COMMON_FLAGS=(
     -Osize
     -framework AppKit
     -framework CoreGraphics
+    -framework CoreImage
     -framework QuartzCore
     -framework IOKit
     -framework CoreAudio
     -framework GameController
     -framework ApplicationServices
     -framework Carbon
+    -Xlinker -weak_framework -Xlinker ScreenCaptureKit
 )
 
 TMP_BIN_DIR="$(mktemp -d)"
