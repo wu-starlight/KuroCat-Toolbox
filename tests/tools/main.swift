@@ -1692,6 +1692,55 @@ check(StickyNoteShortcutAction.togglePin.isEditorOnly == false, "pin is card-lev
 check(StickyNoteShortcutAction.archiveNote.isEditorOnly == false, "archive is card-level")
 check(StickyNoteShortcutAction.openLibrary.isEditorOnly == false, "library is card-level")
 
+// MARK: - Sticky Notes v2 Task 4: library search and preview placement
+
+var searchChinese = StickyNote()
+searchChinese.title = "购物清单"
+searchChinese.body = "牛奶\n☐ Eggs"
+var searchImage = StickyNote()
+searchImage.title = "Image Only"
+searchImage.body = "![image](noty-img://UUID-XYZ)"
+var searchPlain = StickyNote()
+searchPlain.body = "Second note"
+
+let searchable = [searchChinese, searchImage, searchPlain]
+check(
+    StickyNoteSearch.filter(searchable, query: "购物").map(\.id) == [searchChinese.id],
+    "search matches Chinese titles"
+)
+check(
+    StickyNoteSearch.filter(searchable, query: "eggs").map(\.id) == [searchChinese.id],
+    "search matches body case-insensitively"
+)
+check(
+    StickyNoteSearch.filter(searchable, query: "noty-img").isEmpty,
+    "search never matches raw image scheme"
+)
+check(
+    StickyNoteSearch.filter(searchable, query: "UUID-XYZ").isEmpty,
+    "search never matches image UUIDs"
+)
+check(
+    StickyNoteSearch.filter(searchable, query: "   ").count == searchable.count,
+    "whitespace query returns every note"
+)
+
+let previewTop = StickyNotesDeckLayout.previewOffsetY(
+    tabIndex: 0, shingleCount: 5, panelHeight: 300, previewHeight: 100
+)
+let previewBottom = StickyNotesDeckLayout.previewOffsetY(
+    tabIndex: 4, shingleCount: 5, panelHeight: 300, previewHeight: 100
+)
+check(previewTop >= 0 && previewTop <= 200, "top tab preview stays inside the panel")
+check(previewBottom >= 0 && previewBottom <= 200, "bottom tab preview stays inside the panel")
+check(previewBottom >= previewTop, "lower tabs place the preview lower")
+check(
+    StickyNotesDeckLayout.previewOffsetY(
+        tabIndex: 3, shingleCount: 5, panelHeight: 50, previewHeight: 100
+    ) == 0,
+    "preview clamps to zero when it cannot fit"
+)
+
 if failures > 0 {
     print("\(failures) failure(s)")
     exit(1)

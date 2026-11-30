@@ -7,6 +7,21 @@ import Combine
 // DeckViews.swift / FloatingNote.swift were re-arranged for KuroCat's
 // on-demand deck: no edge pill, no idle tucking, and session-only pinning.
 
+// MARK: - Search
+
+enum StickyNoteSearch {
+    /// Case-insensitive match over the display title and the body with image
+    /// tokens stripped, so image UUIDs never leak into search results.
+    static func filter(_ notes: [StickyNote], query: String) -> [StickyNote] {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !needle.isEmpty else { return notes }
+        return notes.filter { note in
+            note.displayTitle.lowercased().contains(needle)
+                || StickyNote.strippingImageTokens(note.body).lowercased().contains(needle)
+        }
+    }
+}
+
 // MARK: - Geometry
 
 enum StickyNotesDeckLayout {
@@ -92,6 +107,19 @@ enum StickyNotesDeckLayout {
         return candidate
     }
 
+    /// A hovered shingle's preview sits just below that tab, clamped inside the
+    /// panel so a bottom tab never spills the preview off-screen.
+    static func previewOffsetY(
+        tabIndex: Int,
+        shingleCount: Int,
+        panelHeight: CGFloat,
+        previewHeight: CGFloat
+    ) -> CGFloat {
+        let maximum = max(0, panelHeight - previewHeight)
+        let anchor = CGFloat(max(0, tabIndex) + 1) * shingleHeight + 2
+        return min(max(0, anchor), maximum)
+    }
+
     static func clampedOrigin(_ origin: CGPoint, size: CGSize, in bounds: CGRect) -> CGPoint {
         let x: CGFloat
         if size.width >= bounds.width {
@@ -132,51 +160,131 @@ struct StickyNotesDeckView: View {
     let onNewNote: () -> Void
     let onDeleteNote: (String) -> Void
     let onClose: () -> Void
+    var onArchive: (String) -> Void = { _ in }
+    var onOpenLibrary: () -> Void = {}
+    var defaultColorIndex: Int = 0
+
+    @State private var previewNoteID: String?
+    @State private var previewWork: DispatchWorkItem?
+    @State private var draggingNoteID: String?
+    @State private var overflowQuery = ""
 
     private var page: (active: StickyNote?, shingleTabs: [StickyNote], overflowCount: Int) {
         StickyNoteDeckPagination.slice(
-            notes: store.notes,
+            notes: store.activeNotes,
             selectedID: store.selectedNoteID,
             maxVisibleTabs: model.maxVisibleTabs
         )
     }
 
+    private var deckHeight: CGFloat {
+        StickyNotesDeckLayout.panelSize(
+            shingleCount: page.shingleTabs.count,
+            hasOverflow: page.overflowCount > 0
+        ).height
+    }
+
     var body: some View {
-        VStack(spacing: 0) {
-            ForEach(Array(page.shingleTabs.enumerated()), id: \.element.id) { index, note in
-                StickyShingleTab(
-                    note: note,
-                    depth: index,
-                    isPinned: store.pinnedIDs.contains(note.id)
-                ) {
-                    store.selectedNoteID = note.id
-                }
-                .frame(height: StickyNotesDeckLayout.shingleHeight)
-            }
-
-            if page.overflowCount > 0 {
-                overflowStrip
+        ZStack(alignment: .topLeading) {
+            VStack(spacing: 0) {
+                ForEach(Array(page.shingleTabs.enumerated()), id: \.element.id) { index, note in
+                    StickyShingleTab(
+                        note: note,
+                        depth: index,
+                        isPinned: store.pinnedIDs.contains(note.id),
+                        isDragging: draggingNoteID == note.id,
+                        onSelect: { store.selectedNoteID = note.id },
+                        onHover: { hovering in
+                            schedulePreview(note.id, hovering: hovering)
+                        },
+                        onDragState: { dragging in
+                            draggingNoteID = dragging ? note.id : nil
+                            if dragging { cancelPreview() }
+                        },
+                        onReorder: { delta in reorder(noteID: note.id, delta: delta) },
+                        onPinToggle: { onPinToggle(note.id) },
+                        onArchive: { onArchive(note.id) },
+                        onColor: { store.setColor(id: note.id, color: $0) },
+                        onDelete: { onDeleteNote(note.id) }
+                    )
                     .frame(height: StickyNotesDeckLayout.shingleHeight)
-            }
+                }
 
-            if let active = page.active {
-                StickyNoteCardView(
-                    noteID: active.id,
-                    store: store,
-                    isFinding: $model.isFinding,
-                    autofocus: true,
-                    onPinToggle: { onPinToggle(active.id) },
-                    onNewNote: onNewNote,
-                    onDeleteNote: { onDeleteNote(active.id) },
-                    onClose: onClose
-                )
-                .frame(width: StickyNotesDeckLayout.cardWidth,
-                       height: StickyNotesDeckLayout.cardHeight)
+                if page.overflowCount > 0 {
+                    overflowStrip
+                        .frame(height: StickyNotesDeckLayout.shingleHeight)
+                }
+
+                if let active = page.active {
+                    StickyNoteCardView(
+                        noteID: active.id,
+                        store: store,
+                        isFinding: $model.isFinding,
+                        autofocus: true,
+                        actions: StickyNoteCardActions(
+                            onPinToggle: { onPinToggle(active.id) },
+                            onArchive: { onArchive(active.id) },
+                            onNewNote: onNewNote,
+                            onDeleteNote: { onDeleteNote(active.id) },
+                            onOpenLibrary: onOpenLibrary,
+                            onClose: onClose
+                        )
+                    )
+                    .frame(width: StickyNotesDeckLayout.cardWidth,
+                           height: StickyNotesDeckLayout.cardHeight)
+                }
+            }
+            .frame(width: StickyNotesDeckLayout.cardWidth)
+            .frame(maxHeight: .infinity, alignment: .top)
+
+            // Rendered last so it is never occluded by tabs or the card, and
+            // non-interactive so it can never steal a click from the deck.
+            if let previewNote = page.shingleTabs.first(where: { $0.id == previewNoteID }),
+               let index = page.shingleTabs.firstIndex(where: { $0.id == previewNoteID }) {
+                StickyNotePreviewCard(note: previewNote)
+                    .allowsHitTesting(false)
+                    .offset(
+                        x: 8,
+                        y: StickyNotesDeckLayout.previewOffsetY(
+                            tabIndex: index,
+                            shingleCount: page.shingleTabs.count,
+                            panelHeight: deckHeight,
+                            previewHeight: 110
+                        )
+                    )
+                    .zIndex(10)
             }
         }
         .frame(width: StickyNotesDeckLayout.cardWidth)
-        .frame(maxHeight: .infinity, alignment: .top)
         .background(Color.clear)
+        .onDisappear { cancelPreview() }
+    }
+
+    private func schedulePreview(_ id: String, hovering: Bool) {
+        guard hovering else {
+            if previewNoteID == id { cancelPreview() }
+            return
+        }
+        guard draggingNoteID == nil else { return }
+        previewWork?.cancel()
+        let work = DispatchWorkItem { previewNoteID = id }
+        previewWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.22, execute: work)
+    }
+
+    private func cancelPreview() {
+        previewWork?.cancel()
+        previewWork = nil
+        previewNoteID = nil
+    }
+
+    private func reorder(noteID: String, delta: Int) {
+        guard delta != 0 else { return }
+        let tabs = page.shingleTabs
+        guard let current = tabs.firstIndex(where: { $0.id == noteID }) else { return }
+        let target = min(max(0, current + delta), tabs.count - 1)
+        guard target != current else { return }
+        store.reorderActive(fromID: noteID, toID: tabs[target].id)
     }
 
     private var overflowStrip: some View {
@@ -208,43 +316,80 @@ struct StickyNotesDeckView: View {
     }
 
     private var overflowPicker: some View {
-        ScrollView(.vertical, showsIndicators: true) {
-            VStack(spacing: 0) {
-                ForEach(store.sortedNotes) { note in
-                    Button {
-                        store.selectedNoteID = note.id
-                        model.showOverflow = false
-                    } label: {
-                        HStack(spacing: 7) {
-                            Circle()
-                                .fill(note.palette.dash)
-                                .frame(width: 7, height: 7)
-                            Text(note.displayTitle)
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(note.palette.ink)
-                                .lineLimit(1)
-                            Spacer(minLength: 4)
-                            if let progress = note.taskProgress {
-                                Text("\(progress.done)/\(progress.total)")
-                                    .font(.system(size: 9, weight: .semibold, design: .monospaced))
-                                    .foregroundStyle(note.palette.ink.opacity(0.6))
+        let results = StickyNoteSearch.filter(store.activeNotes, query: overflowQuery)
+        return VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                TextField(L("搜索便签", "Search Notes", "Поиск заметок"), text: $overflowQuery)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 11))
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 26)
+            .background(RoundedRectangle(cornerRadius: 7).fill(Color.primary.opacity(0.06)))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+
+            Divider()
+
+            ScrollView(.vertical, showsIndicators: true) {
+                VStack(spacing: 0) {
+                    ForEach(results) { note in
+                        Button {
+                            store.selectedNoteID = note.id
+                            model.showOverflow = false
+                        } label: {
+                            HStack(spacing: 7) {
+                                Circle()
+                                    .fill(note.palette.dash)
+                                    .frame(width: 7, height: 7)
+                                Text(note.displayTitle)
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(note.palette.ink)
+                                    .lineLimit(1)
+                                Spacer(minLength: 4)
+                                if let progress = note.taskProgress {
+                                    Text("\(progress.done)/\(progress.total)")
+                                        .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                                        .foregroundStyle(note.palette.ink.opacity(0.6))
+                                }
+                                if store.pinnedIDs.contains(note.id) {
+                                    Image(systemName: "pin.fill")
+                                        .font(.system(size: 8.5))
+                                        .foregroundStyle(note.palette.ink.opacity(0.65))
+                                }
                             }
-                            if store.pinnedIDs.contains(note.id) {
-                                Image(systemName: "pin.fill")
-                                    .font(.system(size: 8.5))
-                                    .foregroundStyle(note.palette.ink.opacity(0.65))
-                            }
+                            .padding(.horizontal, 10)
+                            .frame(height: 26)
+                            .contentShape(Rectangle())
                         }
-                        .padding(.horizontal, 10)
-                        .frame(height: 26)
-                        .contentShape(Rectangle())
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
             }
+            .frame(maxHeight: 8 * 26)
+
+            Divider()
+            Button {
+                model.showOverflow = false
+                onOpenLibrary()
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "rectangle.stack")
+                    Text(L("全部便签与归档…", "All Notes & Archive…", "Все заметки и архив…"))
+                    Spacer(minLength: 0)
+                }
+                .font(.system(size: 10.5))
+                .padding(.horizontal, 12)
+                .frame(height: 28)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
         }
         .frame(width: 260)
-        .frame(maxHeight: 8 * 26)
+        .onAppear { overflowQuery = "" }
     }
 }
 
@@ -253,126 +398,165 @@ private struct StickyShingleTab: View {
     let note: StickyNote
     let depth: Int
     let isPinned: Bool
-    let action: () -> Void
-    @State private var hovering = false
+    let isDragging: Bool
+    let onSelect: () -> Void
+    let onHover: (Bool) -> Void
+    let onDragState: (Bool) -> Void
+    let onReorder: (Int) -> Void
+    let onPinToggle: () -> Void
+    let onArchive: () -> Void
+    let onColor: (Int) -> Void
+    let onDelete: () -> Void
+
+    @State private var dragOffset: CGFloat = 0
 
     var body: some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(note.palette.dash)
-                    .frame(width: 7, height: 7)
-                Text(note.displayTitle)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(note.palette.ink.opacity(0.9))
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                if let progress = note.taskProgress {
-                    Text("\(progress.done)/\(progress.total)")
-                        .font(.system(size: 9, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(note.palette.ink.opacity(0.6))
-                }
-                if isPinned {
-                    Image(systemName: "pin.fill")
-                        .font(.system(size: 8.5))
-                        .foregroundStyle(note.palette.ink.opacity(0.65))
-                }
-            }
-            .padding(.horizontal, 12)
-            .frame(width: StickyNotesDeckLayout.cardWidth - CGFloat(depth) * 10,
-                   height: StickyNotesDeckLayout.shingleHeight - 2)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(note.palette.paper)
-                    .shadow(color: .black.opacity(0.18), radius: 4, y: 1)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(note.palette.ink.opacity(0.10), lineWidth: 0.75)
-            )
+        content
+            .offset(y: dragOffset)
+            .scaleEffect(isDragging ? 1.02 : 1)
+            .shadow(color: isDragging ? .black.opacity(0.3) : .clear, radius: 8, y: 3)
             .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
-        .overlay(alignment: .topLeading) {
-            if hovering {
-                StickyNotePreviewCard(note: note) { action() }
-                    .offset(x: 8, y: StickyNotesDeckLayout.shingleHeight + 2)
-                    .zIndex(10)
+            .onTapGesture { onSelect() }
+            .onHover { onHover($0) }
+            .gesture(
+                DragGesture(minimumDistance: 5)
+                    .onChanged { value in
+                        onDragState(true)
+                        dragOffset = value.translation.height
+                    }
+                    .onEnded { value in
+                        dragOffset = 0
+                        onDragState(false)
+                        let steps = Int(
+                            (value.translation.height
+                                / StickyNotesDeckLayout.shingleHeight).rounded()
+                        )
+                        if steps != 0 { onReorder(steps) }
+                    }
+            )
+            .contextMenu {
+                Button(isPinned
+                       ? L("取消钉住", "Unpin", "Открепить")
+                       : L("钉在屏幕上", "Pin on Screen", "Закрепить на экране")) {
+                    onPinToggle()
+                }
+                if !note.archived {
+                    Button(L("归档", "Archive", "Архивировать")) { onArchive() }
+                }
+                Menu(L("颜色", "Color", "Цвет")) {
+                    ForEach(Array(StickyNoteColor.all.enumerated()), id: \.offset) { index, color in
+                        Button(color.localizedName) { onColor(index) }
+                    }
+                }
+                Divider()
+                Button(L("删除（可撤销）", "Delete (Undoable)", "Удалить (с отменой)")) {
+                    onDelete()
+                }
+            }
+            .help(note.displayTitle)
+    }
+
+    private var content: some View {
+        HStack(spacing: 6) {
+            Circle()
+                .fill(note.palette.dash)
+                .frame(width: 7, height: 7)
+            Text(note.displayTitle)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(note.palette.ink.opacity(0.9))
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            if let progress = note.taskProgress {
+                Text("\(progress.done)/\(progress.total)")
+                    .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(note.palette.ink.opacity(0.6))
+            }
+            if isPinned {
+                Image(systemName: "pin.fill")
+                    .font(.system(size: 8.5))
+                    .foregroundStyle(note.palette.ink.opacity(0.65))
             }
         }
-        .help(note.displayTitle)
+        .padding(.horizontal, 12)
+        .frame(width: StickyNotesDeckLayout.cardWidth - CGFloat(depth) * 10,
+               height: StickyNotesDeckLayout.shingleHeight - 2)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(note.palette.paper)
+                .shadow(color: .black.opacity(0.18), radius: 4, y: 1)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(note.palette.ink.opacity(0.10), lineWidth: 0.75)
+        )
     }
 }
 
 @available(macOS 15.0, *)
 struct StickyNotePreviewCard: View {
     let note: StickyNote
-    let action: () -> Void
 
     var body: some View {
-        Button(action: action) {
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 5) {
-                    Circle().fill(note.palette.dash).frame(width: 7, height: 7)
-                    Text(note.displayTitle)
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(note.palette.ink)
-                        .lineLimit(1)
-                    Spacer(minLength: 0)
-                    if let progress = note.taskProgress {
-                        Text("\(progress.done)/\(progress.total)")
-                            .font(.system(size: 9, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(note.palette.ink.opacity(0.65))
-                    }
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 5) {
+                Circle().fill(note.palette.dash).frame(width: 7, height: 7)
+                Text(note.displayTitle)
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(note.palette.ink)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                if let progress = note.taskProgress {
+                    Text("\(progress.done)/\(progress.total)")
+                        .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(note.palette.ink.opacity(0.65))
                 }
-                let lines = note.body.split(whereSeparator: \.isNewline).map(String.init)
-                    .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
-                let previewLines = Array((note.hasCustomTitle ? lines : Array(lines.dropFirst())).prefix(4))
-                if previewLines.isEmpty {
-                    Text(L("空白便签", "Empty Note", "Пустая заметка"))
-                        .font(.system(size: 10).italic())
-                        .foregroundStyle(note.palette.ink.opacity(0.45))
-                } else {
-                    VStack(alignment: .leading, spacing: 2) {
-                        ForEach(Array(previewLines.enumerated()), id: \.offset) { _, line in
-                            if StickyTasks.isTask(line) {
-                                let done = StickyTasks.marker(of: line) == StickyTasks.done
-                                HStack(spacing: 4) {
-                                    Image(systemName: done ? "checkmark.square.fill" : "square")
-                                        .font(.system(size: 8.5))
-                                        .foregroundStyle(note.palette.ink.opacity(done ? 0.45 : 0.75))
-                                    Text(StickyTasks.stripped(line))
-                                        .font(.system(size: 10))
-                                        .strikethrough(done, color: note.palette.ink.opacity(0.45))
-                                        .foregroundStyle(note.palette.ink.opacity(done ? 0.45 : 0.85))
-                                        .lineLimit(1)
-                                }
-                            } else {
-                                Text(line)
+            }
+            let lines = StickyNote.strippingImageTokens(note.body)
+                .split(whereSeparator: \.isNewline).map(String.init)
+                .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+            let previewLines = Array((note.hasCustomTitle ? lines : Array(lines.dropFirst())).prefix(4))
+            if previewLines.isEmpty {
+                Text(L("空白便签", "Empty Note", "Пустая заметка"))
+                    .font(.system(size: 10).italic())
+                    .foregroundStyle(note.palette.ink.opacity(0.45))
+            } else {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(Array(previewLines.enumerated()), id: \.offset) { _, line in
+                        if StickyTasks.isTask(line) {
+                            let done = StickyTasks.marker(of: line) == StickyTasks.done
+                            HStack(spacing: 4) {
+                                Image(systemName: done ? "checkmark.square.fill" : "square")
+                                    .font(.system(size: 8.5))
+                                    .foregroundStyle(note.palette.ink.opacity(done ? 0.45 : 0.75))
+                                Text(StickyTasks.stripped(line))
                                     .font(.system(size: 10))
-                                    .foregroundStyle(note.palette.ink.opacity(0.8))
+                                    .strikethrough(done, color: note.palette.ink.opacity(0.45))
+                                    .foregroundStyle(note.palette.ink.opacity(done ? 0.45 : 0.85))
                                     .lineLimit(1)
                             }
+                        } else {
+                            Text(line)
+                                .font(.system(size: 10))
+                                .foregroundStyle(note.palette.ink.opacity(0.8))
+                                .lineLimit(1)
                         }
                     }
                 }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .frame(width: 220, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(note.palette.paper)
-                    .shadow(color: .black.opacity(0.28), radius: 9, y: 2)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(note.palette.ink.opacity(0.12), lineWidth: 1)
-            )
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .frame(width: 220, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(note.palette.paper)
+                .shadow(color: .black.opacity(0.28), radius: 9, y: 2)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(note.palette.ink.opacity(0.12), lineWidth: 1)
+        )
+        .contentShape(Rectangle())
     }
 }
 
@@ -404,7 +588,16 @@ final class StickyNotesDeckPanel: NSPanel {
 @available(macOS 15.0, *)
 final class PinnedNotePanel: NSPanel {
     var noteID: String = ""
+    var onEscape: (() -> Void)?
     override var canBecomeKey: Bool { true }
+
+    override func cancelOperation(_ sender: Any?) {
+        if let onEscape {
+            onEscape()
+            return
+        }
+        super.cancelOperation(sender)
+    }
 
     init(contentRect: CGRect) {
         super.init(
@@ -433,6 +626,9 @@ struct PinnedNoteView: View {
     let onNewNote: () -> Void
     let onDelete: () -> Void
     let onClose: () -> Void
+    var onArchive: () -> Void = {}
+    var onOpenLibrary: () -> Void = {}
+    var onModalPanelVisibilityChanged: (Bool) -> Void = { _ in }
 
     @State private var isFinding = false
 
@@ -440,23 +636,27 @@ struct PinnedNoteView: View {
 
     var body: some View {
         if let note {
-            VStack(spacing: 0) {
-                dragBar(note)
-                StickyNoteCardView(
-                    noteID: noteID,
-                    store: store,
-                    isFinding: $isFinding,
-                    autofocus: true,
-                    showsSpine: false,
-                    showsHeader: false,
-                    showsShadow: false,
+            StickyNoteCardView(
+                noteID: noteID,
+                store: store,
+                isFinding: $isFinding,
+                autofocus: true,
+                showsSpine: false,
+                showsHeader: true,
+                showsShadow: false,
+                isDraggableHeader: true,
+                showsCloseButton: true,
+                actions: StickyNoteCardActions(
                     onPinToggle: onUnpin,
+                    onArchive: onArchive,
                     onNewNote: onNewNote,
                     onDeleteNote: onDelete,
-                    onClose: onClose
+                    onOpenLibrary: onOpenLibrary,
+                    onClose: onClose,
+                    onModalPanelVisibilityChanged: onModalPanelVisibilityChanged
                 )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(note.palette.paper)
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay(
@@ -464,42 +664,6 @@ struct PinnedNoteView: View {
                     .strokeBorder(note.palette.ink.opacity(0.14), lineWidth: 1)
             )
         }
-    }
-
-    private func dragBar(_ note: StickyNote) -> some View {
-        HStack(spacing: 7) {
-            Image(systemName: "line.3.horizontal")
-                .font(.system(size: 9, weight: .bold))
-                .foregroundStyle(note.palette.ink.opacity(0.32))
-            Text(note.displayTitle)
-                .font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(note.palette.ink.opacity(0.88))
-                .lineLimit(1)
-            Spacer(minLength: 4)
-            Button(action: onUnpin) {
-                Image(systemName: "pin.fill")
-                    .font(.system(size: 10, weight: .semibold))
-                    .frame(width: 18, height: 18)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(note.palette.ink.opacity(0.7))
-            .help(L("取消钉住", "Unpin", "Открепить"))
-
-            Button(action: onClose) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 9.5, weight: .bold))
-                    .frame(width: 18, height: 18)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(note.palette.ink.opacity(0.5))
-            .help(L("关闭", "Close", "Закрыть"))
-        }
-        .padding(.horizontal, 10)
-        .frame(height: 26)
-        .contentShape(Rectangle())
-        .gesture(WindowDragGesture())
     }
 }
 
@@ -523,6 +687,8 @@ final class PinnedNoteManager: NSObject, NSWindowDelegate {
     private var store: StickyNotesStore?
     private(set) var isHidden = false
     var defaultColorIndex = 0
+    /// Injected by the tool so a pinned card can open the library window.
+    var onOpenLibrary: ((URL) -> Void)?
 
     var pinnedCount: Int { panels.count }
 
@@ -556,16 +722,24 @@ final class PinnedNoteManager: NSObject, NSWindowDelegate {
         let panel = PinnedNotePanel(contentRect: frame)
         panel.noteID = noteID
         panel.delegate = self
+        panel.onEscape = { [weak self] in self?.dismiss(noteID) }
         panel.contentView = NSHostingView(rootView: PinnedNoteView(
             noteID: noteID,
             store: store,
             onUnpin: { [weak self] in self?.dismiss(noteID) },
             onNewNote: { [weak self] in self?.createPinnedNote(store: store) },
             onDelete: { [weak self] in
-                store.delete(id: noteID)
+                store.softDelete(id: noteID)
                 self?.dismiss(noteID)
             },
-            onClose: { [weak self] in self?.dismiss(noteID) }
+            onClose: { [weak self] in self?.dismiss(noteID) },
+            onArchive: { [weak self] in
+                store.setArchived(true, id: noteID)
+                self?.dismiss(noteID)
+            },
+            onOpenLibrary: { [weak self] in
+                self?.onOpenLibrary?(store.storageDir)
+            }
         ))
         panel.contentView?.layoutSubtreeIfNeeded()
         panels[noteID] = panel
