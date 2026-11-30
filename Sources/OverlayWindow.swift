@@ -1543,6 +1543,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     var getAutoStart: (() -> Bool)?
     var setAutoStart: ((Bool) -> Void)?
     var onLanguageChanged: (() -> Void)?
+    var onHotkeysChanged: (() -> Void)?
+    var onToolsEnabledChanged: (() -> Void)?
 
     private var activeTab: Int = 0
     private var skinPopup: NSPopUpButton?
@@ -1554,6 +1556,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private var typingLimbPopup: NSPopUpButton?
     private var obsPopup: NSPopUpButton?
     private var langSeg: NSSegmentedControl?
+    private var terminalPopup: NSPopUpButton?
+    private var toolsEnabledSwitch: KuroSwitchControl?
+    private var shortcutRecorders: [(id: String, view: ShortcutRecorderView, status: NSTextField)] = []
 
     private var whiteOutlineSwitch: KuroSwitchControl?
     private var flipSwitch: KuroSwitchControl?
@@ -1617,6 +1622,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         skinPopup = nil; skinsDirLabel = nil; resetSkinsDirBtn = nil
         kbPopup = nil; eyePopup = nil; tabletPopup = nil; typingLimbPopup = nil
         obsPopup = nil; langSeg = nil
+        terminalPopup = nil; toolsEnabledSwitch = nil; shortcutRecorders = []
         whiteOutlineSwitch = nil; flipSwitch = nil; angerSwitch = nil; dragAnimSwitch = nil
         badgesSwitch = nil; mouseBadgesSwitch = nil; legendsSwitch = nil; marqueeSwitch = nil
         marqueeModePopup = nil
@@ -1704,7 +1710,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         tabBar.titles = [
             tr("外观", "Appearance", "Внешний вид"),
             tr("互动", "Interaction", "Взаимодействие"),
-            tr("系统", "System", "Система")
+            tr("系统", "System", "Система"),
+            tr("快捷键", "Shortcuts", "Горячие клавиши")
         ]
         tabBar.selectedIndex = activeTab
         tabBar.onSelect = { [weak self] idx in
@@ -1998,9 +2005,15 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                 gamepad.target = self
                 gamepad.action = #selector(onGamepadModeSelected(_:))
                 card.addSubview(gamepad)
+
+                addRowDivider(card, yPos: gamepadRow + rh)
+                let r11 = gamepadRow + rh
+                card.addSubview(makeLabel(tr("启用工具（悬停按钮与快捷键）", "Enable Tools (Hover Rail & Shortcuts)", "Включить инструменты (панель и сочетания)"), yPos: r11, width: 360))
+                let toolsSw = makeSwitch(s.toolsEnabled, action: #selector(onToggleToolsEnabled), yPos: r11)
+                card.addSubview(toolsSw); toolsEnabledSwitch = toolsSw
             }
-        } else {
-            addCard(rows: 9) { card, rh in
+        } else if activeTab == 2 {
+            addCard(rows: 10) { card, rh in
                 card.addSubview(makeLabel(tr("全屏应用上方置顶显示", "Always On Top Over Fullscreen", "Поверх полноэкранных приложений"), yPos: 3, width: 360))
                 let fsSw = makeSwitch(s.fullScreenOverlay, action: #selector(onToggleFullscreenOverlay), yPos: 3)
                 card.addSubview(fsSw); fullscreenOverlaySwitch = fsSw
@@ -2063,6 +2076,91 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                 lgSeg.selectedSegment = AppLanguage.allCases.firstIndex(of: s.appLanguage) ?? 0
                 lgSeg.frame = NSRect(x: cardW - 16 - 230, y: r8 + 8, width: 230, height: 24)
                 card.addSubview(lgSeg); langSeg = lgSeg
+
+                addRowDivider(card, yPos: r8 + rh)
+                let r9 = 3 + rh * 9
+                card.addSubview(makeLabel(tr("终端", "Terminal", "Терминал"), yPos: r9, width: 120))
+                let termP = NSPopUpButton(frame: NSRect(x: 144, y: r9 + 8, width: 320, height: 24), pullsDown: false)
+                termP.addItems(withTitles: [
+                    "Terminal",
+                    "iTerm",
+                    tr("自定义…", "Custom…", "Другой…")
+                ])
+                let termRaw = UserDefaults.standard.object(forKey: "KuroCat.TerminalApp") as? Int ?? 0
+                termP.selectItem(at: max(0, min(2, termRaw)))
+                termP.target = self
+                termP.action = #selector(onTerminalSelected(_:))
+                card.addSubview(termP); terminalPopup = termP
+            }
+        } else {
+            let tools = ToolRegistry.shared.tools
+            addCard(rows: max(1, tools.count)) { card, rh in
+                guard !tools.isEmpty else {
+                    card.addSubview(makeLabel(
+                        tr("还没有可设置快捷键的工具", "No tools to configure yet", "Пока нет инструментов"),
+                        yPos: 3,
+                        width: 400
+                    ))
+                    return
+                }
+
+                for (index, tool) in tools.enumerated() {
+                    let y = 3 + rh * CGFloat(index)
+                    if index > 0 {
+                        addRowDivider(card, yPos: y)
+                    }
+
+                    let icon = NSImageView(frame: NSRect(x: 16, y: y + 11, width: 18, height: 18))
+                    icon.image = NSImage(
+                        systemSymbolName: ToolIconKey.sfSymbol(for: tool.iconKey),
+                        accessibilityDescription: tool.title
+                    )
+                    icon.contentTintColor = KuroUITheme.ink
+                    card.addSubview(icon)
+
+                    let name = makeLabel(tool.title, yPos: y, width: 120)
+                    name.frame.origin.x = 40
+                    card.addSubview(name)
+
+                    let recorder = ShortcutRecorderView(frame: NSRect(x: 166, y: y + 8, width: 160, height: 26))
+                    recorder.combo = HotKeyStore.shared.binding(for: tool.id)?.combo
+                    recorder.isEditable = tool.isEnabled
+                    card.addSubview(recorder)
+
+                    let status = NSTextField(labelWithString: "")
+                    status.font = .systemFont(ofSize: 10.5)
+                    status.textColor = .systemRed
+                    status.lineBreakMode = .byTruncatingTail
+                    status.frame = NSRect(x: 386, y: y + 15, width: 90, height: 14)
+                    card.addSubview(status)
+                    if let issue = HotKeyManager.shared.lastIssues[tool.id] {
+                        status.stringValue = self.hotKeyIssueText(issue)
+                    }
+
+                    recorder.onRecordingChanged = { recording in
+                        if recording {
+                            HotKeyManager.shared.suspend()
+                        } else {
+                            HotKeyManager.shared.resume()
+                        }
+                    }
+                    recorder.onChange = { [weak self, weak recorder, weak status] combo in
+                        guard let self, let recorder, let status else { return }
+                        self.applyShortcut(combo, toolID: tool.id, recorder: recorder, status: status)
+                    }
+
+                    let clear = makeBtn(
+                        tr("清除", "Clear", "Сброс"),
+                        variant: .secondary,
+                        action: #selector(onClearShortcut(_:)),
+                        frame: NSRect(x: 332, y: y + 8, width: 48, height: 26),
+                        fontSize: 11
+                    )
+                    clear.tag = index
+                    card.addSubview(clear)
+
+                    shortcutRecorders.append((tool.id, recorder, status))
+                }
             }
         }
 
@@ -2373,6 +2471,97 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         CatSettings.shared.language = langs[min(max(seg.selectedSegment, 0), langs.count - 1)].rawValue
         onLanguageChanged?()
         rebuildUI()
+    }
+
+    @objc private func onToggleToolsEnabled() {
+        CatSettings.shared.toolsEnabled = (toolsEnabledSwitch?.isOn == true)
+        onToolsEnabledChanged?()
+    }
+
+    @objc private func onTerminalSelected(_ sender: NSPopUpButton) {
+        let index = sender.indexOfSelectedItem
+        guard index != 2 else {
+            let panel = NSOpenPanel()
+            panel.canChooseDirectories = false
+            panel.canChooseFiles = true
+            panel.allowsMultipleSelection = false
+            panel.allowedContentTypes = [.application]
+            if panel.runModal() == .OK, let url = panel.url {
+                UserDefaults.standard.set(url.path, forKey: "KuroCat.CustomTerminalPath")
+                UserDefaults.standard.set(TerminalApp.custom.rawValue, forKey: "KuroCat.TerminalApp")
+            } else {
+                let previous = UserDefaults.standard.object(forKey: "KuroCat.TerminalApp") as? Int ?? 0
+                sender.selectItem(at: max(0, min(2, previous)))
+            }
+            return
+        }
+        UserDefaults.standard.set(index, forKey: "KuroCat.TerminalApp")
+    }
+
+    @objc private func onClearShortcut(_ sender: NSButton) {
+        guard shortcutRecorders.indices.contains(sender.tag) else { return }
+        let entry = shortcutRecorders[sender.tag]
+        HotKeyStore.shared.setBinding(nil, for: entry.id)
+        entry.view.combo = nil
+        entry.status.stringValue = ""
+        onHotkeysChanged?()
+    }
+
+    private func applyShortcut(
+        _ combo: KeyCombo?,
+        toolID: String,
+        recorder: ShortcutRecorderView,
+        status: NSTextField
+    ) {
+        let old = HotKeyStore.shared.binding(for: toolID)
+        guard let combo else {
+            HotKeyStore.shared.setBinding(nil, for: toolID)
+            status.stringValue = ""
+            onHotkeysChanged?()
+            return
+        }
+
+        let allIDs = Set(ToolRegistry.shared.tools.map(\.id))
+        if let owner = HotKeyStore.shared.owningID(of: combo, among: allIDs), owner != toolID {
+            status.stringValue = tr("已被其他工具使用", "Used by another tool", "Занято другим инструментом")
+            recorder.combo = old?.combo
+            NSSound.beep()
+            return
+        }
+
+        HotKeyStore.shared.setBinding(
+            HotKeyBinding(
+                keyCode: combo.keyCode,
+                modifiers: combo.carbonModifiers,
+                savedAt: Date().timeIntervalSince1970
+            ),
+            for: toolID
+        )
+        onHotkeysChanged?()
+
+        if let issue = HotKeyManager.shared.lastIssues[toolID] {
+            HotKeyStore.shared.setBinding(old, for: toolID)
+            onHotkeysChanged?()
+            recorder.combo = old?.combo
+            status.stringValue = hotKeyIssueText(issue)
+            NSSound.beep()
+        } else {
+            recorder.combo = combo
+            status.stringValue = ""
+        }
+    }
+
+    private func hotKeyIssueText(_ issue: HotKeyRegistrationIssue) -> String {
+        switch issue {
+        case .occupied:
+            return tr("被其他应用占用", "In use by another app", "Занято другим приложением")
+        case .invalid(.needsTwoModifiers):
+            return tr("需要两个修饰键", "Need two modifiers", "Нужны два модификатора")
+        case .invalid(.needsNonShiftModifier):
+            return tr("不能只有 ⇧", "Shift alone is not enough", "Только ⇧ недостаточно")
+        case .invalid(.reserved):
+            return tr("系统保留组合", "Reserved by macOS", "Зарезервировано macOS")
+        }
     }
 }
 

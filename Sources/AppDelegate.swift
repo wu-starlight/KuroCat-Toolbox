@@ -1171,6 +1171,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             ctrl.onLanguageChanged = { [weak self] in
                 self?.wakeToActive(immediateRedraw: true)
             }
+            ctrl.onHotkeysChanged = { [weak self] in
+                self?.applyToolHotKeys()
+            }
+            ctrl.onToolsEnabledChanged = { [weak self] in
+                guard let self else { return }
+                let enabled = CatSettings.shared.toolsEnabled
+                self.toolRail?.isEnabled = enabled
+                if enabled {
+                    self.applyToolHotKeys()
+                } else {
+                    HotKeyManager.shared.unregisterAll()
+                    self.toolRail?.hideNow()
+                }
+            }
             releaseOnClose(ctrl.window) { [weak self] in self?.settingsWindow = nil }
             settingsWindow = ctrl
         }
