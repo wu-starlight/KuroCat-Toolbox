@@ -283,6 +283,7 @@ final class ClipboardPopupViewModel: ObservableObject {
 
     private let store: ClipboardStore
     private var allModels: [ClipboardItemViewModel] = []
+    private var cancellables = Set<AnyCancellable>()
 
     init(store: ClipboardStore, options: ClipboardOptions) {
         self.store = store
@@ -290,6 +291,11 @@ final class ClipboardPopupViewModel: ObservableObject {
         self.sortBy = options.sortBy
         self.pinTo = options.pinTo
         store.loadIfNeeded()
+        // The slideout is a nested ObservableObject; forward its changes so the
+        // parent SwiftUI view re-renders when preview opens or closes.
+        slideout.objectWillChange
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
         refresh()
     }
 

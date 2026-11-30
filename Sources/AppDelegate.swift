@@ -181,6 +181,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 tool.flushAndCloseAll()
             }
         }
+        if #available(macOS 14.0, *) {
+            for case let tool as ClipboardTool in ToolRegistry.shared.tools {
+                tool.flushAndClose()
+            }
+            ClipboardRuntimeCoordinator.shared.stopAllAndFlush()
+        }
         renderTimer?.invalidate()
         renderTimer = nil
         renderCadence = .paused
@@ -753,6 +759,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             toolsMenu.addItem(openNotesItem)
         }
 
+        if #available(macOS 14.0, *) {
+            let clipboardTool = ToolRegistry.shared.tools
+                .compactMap { $0 as? ClipboardTool }
+                .first
+            if clipboardTool != nil {
+                let openClipboardItem = NSMenuItem(
+                    title: tr("打开剪贴板文件夹", "Open Clipboard Folder", "Открыть папку буфера обмена"),
+                    action: #selector(openClipboardDirectory),
+                    keyEquivalent: ""
+                )
+                openClipboardItem.target = self
+                toolsMenu.addItem(openClipboardItem)
+
+                let pauseItem = NSMenuItem(
+                    title: clipboardTool?.isPaused == true
+                        ? tr("恢复剪贴板记录", "Resume Clipboard Recording", "Возобновить запись буфера")
+                        : tr("暂停剪贴板记录", "Pause Clipboard Recording", "Приостановить запись буфера"),
+                    action: #selector(toggleClipboardPause),
+                    keyEquivalent: ""
+                )
+                pauseItem.target = self
+                toolsMenu.addItem(pauseItem)
+            }
+        }
+
         if !ToolRegistry.shared.issues.isEmpty {
             toolsMenu.addItem(.separator())
             for issue in ToolRegistry.shared.issues.prefix(5) {
@@ -995,12 +1026,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             // Configs synced from a newer Mac must not surface as load errors.
             ToolRegistry.shared.ignoreUnsupportedType("stickyNotes")
         }
+        if #available(macOS 14.0, *) {
+            ToolConfigLoader.ensureDefaultClipboardIfNeeded()
+            ToolRegistry.shared.register(ClipboardTool.self)
+        } else {
+            ToolRegistry.shared.ignoreUnsupportedType("clipboard")
+        }
         ToolRegistry.shared.onChange = { [weak self] in
             guard let self else { return }
             self.installToolToastHandlers()
             self.applyToolHotKeys()
             self.toolRail?.reloadTools()
             self.syncStickyNotesVisibility()
+            self.syncClipboardRuntime()
         }
 
         toolRail = ToolRailController(overlayWindow: overlayWindow, registry: .shared)
@@ -1052,18 +1090,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         reloadTools()
         startToolsWatcher()
         syncStickyNotesVisibility()
+        syncClipboardRuntime()
     }
 
     private func syncStickyNotesVisibility() {
-        guard #available(macOS 15.0, *) else { return }
         let settings = CatSettings.shared
         let hidden = settings.obsCaptureMode != 0
             || hiddenByFullscreen
             || screensAsleep
             || !settings.toolsEnabled
-        for case let tool as StickyNotesTool in ToolRegistry.shared.tools {
-            tool.setEnvironmentHidden(hidden)
+        if #available(macOS 15.0, *) {
+            for case let tool as StickyNotesTool in ToolRegistry.shared.tools {
+                tool.setEnvironmentHidden(hidden)
+            }
         }
+        if #available(macOS 14.0, *) {
+            for case let tool as ClipboardTool in ToolRegistry.shared.tools {
+                tool.setEnvironmentHidden(hidden)
+            }
+        }
+    }
+
+    private func syncClipboardRuntime() {
+        guard #available(macOS 14.0, *) else { return }
+        let tools = ToolRegistry.shared.tools.compactMap { $0 as? ClipboardTool }
+        ClipboardRuntimeCoordinator.shared.sync(
+            tools: tools,
+            toolsEnabled: CatSettings.shared.toolsEnabled
+        )
     }
 
     private func reloadTools() {
@@ -1085,6 +1139,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 tool.onToast = handler
             }
         }
+        if #available(macOS 14.0, *) {
+            for case let tool as ClipboardTool in ToolRegistry.shared.tools {
+                tool.onToast = handler
+                tool.onOpenSettings = { [weak self] id in
+                    self?.showSettingsWindow(tab: 3, selectedToolID: id)
+                }
+                tool.onPauseStateChanged = { [weak self] in
+                    self?.settingsWindow?.refresh()
+                }
+            }
+        }
     }
 
     private func applyToolHotKeys() {
@@ -1100,6 +1165,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let firstStickyNotes = ToolRegistry.shared.activeTools
                 .first { $0 is StickyNotesTool }?.id
             HotKeyStore.shared.seedDefaultStickyNotesIfNeeded(firstStickyNotesID: firstStickyNotes)
+        }
+        if #available(macOS 14.0, *) {
+            let firstClipboard = ToolRegistry.shared.activeTools
+                .first { $0 is ClipboardTool }?.id
+            HotKeyStore.shared.seedDefaultClipboardIfNeeded(firstClipboardID: firstClipboard)
         }
 
         var bindings: [String: KeyCombo] = [:]
@@ -1131,6 +1201,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             toolRail?.hideNow()
         }
         syncStickyNotesVisibility()
+        syncClipboardRuntime()
         settingsWindow?.refresh()
     }
 
@@ -1158,6 +1229,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let directory = sticky?.options.storageDir ?? ToolConfigLoader.notesDirectory()
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         NSWorkspace.shared.open(directory)
+    }
+
+    @objc private func openClipboardDirectory() {
+        guard #available(macOS 14.0, *) else { return }
+        let clipboard = ToolRegistry.shared.tools
+            .compactMap { $0 as? ClipboardTool }
+            .first
+        let directory = clipboard?.options.storageDir ?? ToolConfigLoader.clipboardDirectory()
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(directory)
+    }
+
+    @objc private func toggleClipboardPause() {
+        guard #available(macOS 14.0, *) else { return }
+        guard let tool = ToolRegistry.shared.tools
+            .compactMap({ $0 as? ClipboardTool })
+            .first else { return }
+        tool.togglePaused()
+        settingsWindow?.refresh()
     }
 
     private func startToolsWatcher() {

@@ -35,6 +35,41 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## Maccy
+
+- Project: https://github.com/p0deje/Maccy
+- Used in:
+  - `Sources/Tools/ClipboardCore.swift` (history item model, content records, title/OCR, search modes, sorting, pasteboard color parsing)
+  - `Sources/Tools/ClipboardMonitor.swift` (pasteboard polling, privacy type filtering, multi-item merge, write-back, clear-formatting, `⌘V` auto-paste)
+  - `Sources/Tools/ClipboardState.swift` (action matrix, key chords, slideout controller, popup navigation, application icon cache)
+  - `Sources/Tools/ClipboardUI.swift` (frosted floating panel layout, search header, history/pin list, row rendering, slideout preview, footer)
+  - `Resources/MaccyIconTemplate.pdf` (template rail icon derived from Maccy's clipboard mark)
+- Adapted, not copied verbatim: KuroCat replaces SwiftData with atomic `history.json` + SHA-256 `blobs/`, `@Observable` with `ObservableObject`/`@Published`, Fuse with a zero-dependency weighted subsequence matcher, SwiftHEXColors with a native parser, and the SPM packages (`Defaults`, `Sauce`, `KeyboardShortcuts`, `Settings`, `Sparkle`, `Logging`) with KuroCat's own preferences and Carbon hotkey store. Paste Stack, App Intents, inline item editing, menu-bar status item, App Store review and `NSGlassEffectView` are removed. Strings are localized through `L(zh, en, ru)`.
+
+```
+MIT License
+
+Copyright (c) 2025 Alex Rodionov
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ## Noty
 
 - Project: https://github.com/aimen08/noty

@@ -2355,6 +2355,172 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                             self.applyShortcut(combo, toolID: toolID, recorder: recorder, status: status)
                         }
                     }
+                } else if #available(macOS 14.0, *), let clipTool = selected as? ClipboardTool {
+                    let pasteByDefault = preferences.pasteByDefault(
+                        for: toolID,
+                        fallback: clipTool.options.pasteByDefault
+                    )
+                    addCard(rows: 6) { card, rh in
+                        let r0: CGFloat = 3
+                        card.addSubview(makeLabel(tr("启用", "Enable", "Включить"), yPos: r0, width: 120))
+                        let enableSw = makeSwitch(
+                            !preferences.isHidden(toolID) && clipTool.isEnabled,
+                            action: #selector(onToggleToolEnabled),
+                            yPos: r0
+                        )
+                        enableSw.isEnabled = clipTool.isEnabled
+                        card.addSubview(enableSw); toolEnabledSwitch = enableSw
+                        addRowDivider(card, yPos: r0 + rh)
+
+                        let r1 = r0 + rh
+                        card.addSubview(makeLabel(
+                            tr("选中后自动粘贴", "Auto-Paste on Select", "Автовставка при выборе"),
+                            yPos: r1,
+                            width: 260
+                        ))
+                        let pasteSw = makeSwitch(
+                            pasteByDefault,
+                            action: #selector(onToggleClipboardAutoPaste(_:)),
+                            yPos: r1
+                        )
+                        card.addSubview(pasteSw)
+                        addRowDivider(card, yPos: r1 + rh)
+
+                        let r2 = r1 + rh
+                        if pasteByDefault {
+                            if ClipboardAccessibility.isTrusted {
+                                card.addSubview(makeLabel(
+                                    tr("已获得辅助功能权限，选中后将自动粘贴。",
+                                       "Accessibility is granted; selections paste automatically.",
+                                       "Доступ разрешён: выбранное вставляется автоматически."),
+                                    yPos: r2,
+                                    width: 440
+                                ))
+                            } else {
+                                card.addSubview(makeLabel(
+                                    tr("未授予辅助功能权限，将仅复制到剪贴板。",
+                                       "Accessibility is not granted; KuroCat will only copy.",
+                                       "Нет доступа «Универсальный доступ»: только копирование."),
+                                    yPos: r2,
+                                    width: 300
+                                ))
+                                card.addSubview(makeBtn(
+                                    tr("打开系统设置…", "Open System Settings…", "Открыть настройки…"),
+                                    variant: .secondary,
+                                    action: #selector(onOpenAccessibilitySettings),
+                                    frame: NSRect(x: 324, y: r2 + 8, width: 140, height: 24),
+                                    fontSize: 11
+                                ))
+                            }
+                        } else {
+                            card.addSubview(makeLabel(
+                                tr("关闭时仅写回剪贴板，不会请求任何新权限。",
+                                   "When off, KuroCat only copies and never asks for new permissions.",
+                                   "Когда выключено, KuroCat только копирует и не запрашивает доступ."),
+                                yPos: r2,
+                                width: 440
+                            ))
+                        }
+                        addRowDivider(card, yPos: r2 + rh)
+
+                        let r3 = r2 + rh
+                        card.addSubview(makeLabel(tr("历史上限", "History Limit", "Лимит истории"), yPos: r3, width: 120))
+                        let limitP = NSPopUpButton(
+                            frame: NSRect(x: 144, y: r3 + 8, width: 320, height: 24),
+                            pullsDown: false
+                        )
+                        let limits = [50, 100, 200, 500]
+                        let currentLimit = preferences.clipboardMaxItems(
+                            for: toolID,
+                            fallback: clipTool.options.maxItems
+                        )
+                        limitP.addItems(withTitles: limits.map(String.init))
+                        if let index = limits.firstIndex(of: currentLimit) {
+                            limitP.selectItem(at: index)
+                        } else if let nearest = limits.enumerated().min(by: {
+                            abs($0.element - currentLimit) < abs($1.element - currentLimit)
+                        }) {
+                            limitP.selectItem(at: nearest.offset)
+                        }
+                        limitP.target = self
+                        limitP.action = #selector(onClipboardLimitChanged(_:))
+                        card.addSubview(limitP)
+                        addRowDivider(card, yPos: r3 + rh)
+
+                        let r4 = r3 + rh
+                        card.addSubview(makeLabel(tr("搜索模式", "Search Mode", "Режим поиска"), yPos: r4, width: 120))
+                        let modeP = NSPopUpButton(
+                            frame: NSRect(x: 144, y: r4 + 8, width: 320, height: 24),
+                            pullsDown: false
+                        )
+                        modeP.addItems(withTitles: ClipboardSearchMode.allCases.map(\.localizedName))
+                        modeP.selectItem(at: ClipboardSearchMode.allCases.firstIndex(
+                            of: clipTool.effectiveSearchMode
+                        ) ?? 0)
+                        modeP.target = self
+                        modeP.action = #selector(onClipboardSearchModeChanged(_:))
+                        card.addSubview(modeP)
+                        addRowDivider(card, yPos: r4 + rh)
+
+                        let r5 = r4 + rh
+                        card.addSubview(makeLabel(tr("剪贴板数据", "Clipboard Data", "Данные буфера"), yPos: r5, width: 120))
+                        card.addSubview(makeBtn(
+                            tr("打开文件夹", "Open Folder", "Открыть папку"),
+                            variant: .secondary,
+                            action: #selector(onOpenClipboardFolder),
+                            frame: NSRect(x: 144, y: r5 + 8, width: 160, height: 24),
+                            fontSize: 11
+                        ))
+                        card.addSubview(makeBtn(
+                            tr("清空未置顶", "Clear Unpinned", "Очистить незакреплённое"),
+                            variant: .secondary,
+                            action: #selector(onClearClipboardUnpinned),
+                            frame: NSRect(x: 312, y: r5 + 8, width: 152, height: 24),
+                            fontSize: 11
+                        ))
+                    }
+
+                    addCard(rows: 2) { card, rh in
+                        let r0: CGFloat = 3
+                        card.addSubview(makeLabel(
+                            tr("显示剪贴板（全局快捷键）", "Show Clipboard (Global Shortcut)", "Показать буфер (глобальное сочетание)"),
+                            yPos: r0,
+                            width: 260
+                        ))
+                        let recorder = ShortcutRecorderView(frame: NSRect(x: 270, y: r0 + 8, width: 100, height: 26))
+                        recorder.combo = HotKeyStore.shared.binding(for: toolID)?.combo
+                        card.addSubview(recorder); globalHotkeyRecorder = recorder
+                        let reset = makeBtn(
+                            tr("恢复 ⌃⌥V", "Reset ⌃⌥V", "Сброс ⌃⌥V"),
+                            variant: .secondary,
+                            action: #selector(onRestoreDefaultHotkey),
+                            frame: NSRect(x: 380, y: r0 + 8, width: 84, height: 26),
+                            fontSize: 11
+                        )
+                        card.addSubview(reset)
+
+                        let status = NSTextField(labelWithString: "")
+                        status.font = .systemFont(ofSize: 10.5)
+                        status.textColor = .secondaryLabelColor
+                        status.lineBreakMode = .byTruncatingTail
+                        status.frame = NSRect(x: 16, y: r0 + rh + 15, width: 448, height: 14)
+                        card.addSubview(status); hotkeyStatusLabel = status
+                        if let issue = HotKeyManager.shared.lastIssues[toolID] {
+                            status.stringValue = hotKeyIssueText(issue)
+                            status.textColor = .systemRed
+                        } else {
+                            status.stringValue = HotKeyStore.shared.binding(for: toolID) == nil
+                                ? tr("未设置快捷键", "No shortcut set", "Сочетание не задано")
+                                : tr("快捷键已生效", "Shortcut is active", "Сочетание активно")
+                        }
+                        recorder.onRecordingChanged = { recording in
+                            if recording { HotKeyManager.shared.suspend() } else { HotKeyManager.shared.resume() }
+                        }
+                        recorder.onChange = { [weak self, weak recorder, weak status] combo in
+                            guard let self, let recorder, let status else { return }
+                            self.applyShortcut(combo, toolID: toolID, recorder: recorder, status: status)
+                        }
+                    }
                 } else {
                     addCard(rows: 1) { card, _ in
                         card.addSubview(makeLabel(
@@ -2716,7 +2882,57 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         if hidden, #available(macOS 15.0, *), let noteTool = tool as? StickyNotesTool {
             noteTool.flushAndCloseAll()
         }
+        if hidden, #available(macOS 14.0, *), let clipTool = tool as? ClipboardTool {
+            clipTool.flushAndClose()
+        }
         notifyToolPreferencesChanged()
+    }
+
+    @objc private func onToggleClipboardAutoPaste(_ sender: KuroSwitchControl) {
+        guard #available(macOS 14.0, *), let tool = selectedTool as? ClipboardTool else { return }
+        let enabled = sender.isOn
+        ToolPreferences.shared.setPasteByDefault(enabled, for: tool.id)
+        if enabled && !ClipboardAccessibility.isTrusted {
+            ClipboardAccessibility.promptIfNeeded()
+        }
+        notifyToolPreferencesChanged()
+        rebuildUI()
+    }
+
+    @objc private func onOpenAccessibilitySettings() {
+        guard #available(macOS 14.0, *) else { return }
+        ClipboardAccessibility.openSettings()
+    }
+
+    @objc private func onClipboardLimitChanged(_ sender: NSPopUpButton) {
+        guard #available(macOS 14.0, *), let tool = selectedTool as? ClipboardTool else { return }
+        let limits = [50, 100, 200, 500]
+        let index = min(max(sender.indexOfSelectedItem, 0), limits.count - 1)
+        ToolPreferences.shared.setClipboardMaxItems(limits[index], for: tool.id)
+        notifyToolPreferencesChanged()
+    }
+
+    @objc private func onClipboardSearchModeChanged(_ sender: NSPopUpButton) {
+        guard #available(macOS 14.0, *), let tool = selectedTool as? ClipboardTool else { return }
+        let modes = ClipboardSearchMode.allCases
+        let index = min(max(sender.indexOfSelectedItem, 0), modes.count - 1)
+        ToolPreferences.shared.setClipboardSearchMode(modes[index].rawValue, for: tool.id)
+        notifyToolPreferencesChanged()
+    }
+
+    @objc private func onOpenClipboardFolder() {
+        guard #available(macOS 14.0, *), let tool = selectedTool as? ClipboardTool else { return }
+        try? FileManager.default.createDirectory(
+            at: tool.options.storageDir,
+            withIntermediateDirectories: true
+        )
+        NSWorkspace.shared.open(tool.options.storageDir)
+    }
+
+    @objc private func onClearClipboardUnpinned() {
+        guard #available(macOS 14.0, *), let tool = selectedTool as? ClipboardTool else { return }
+        tool.clearUnpinnedHistory()
+        rebuildUI()
     }
 
     @objc private func onNoteColorChanged(_ sender: NSPopUpButton) {
@@ -2768,7 +2984,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     @objc private func onRestoreDefaultHotkey() {
         guard let tool = selectedTool else { return }
         let combo: KeyCombo
-        if #available(macOS 15.0, *), tool is StickyNotesTool {
+        if #available(macOS 14.0, *), tool is ClipboardTool {
+            combo = KeyComboValidator.defaultClipboardCombo
+        } else if #available(macOS 15.0, *), tool is StickyNotesTool {
             combo = KeyComboValidator.defaultStickyNotesCombo
         } else {
             combo = KeyComboValidator.defaultCombo

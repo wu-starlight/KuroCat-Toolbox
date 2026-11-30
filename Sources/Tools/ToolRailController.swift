@@ -298,6 +298,10 @@ final class ToolRailController {
            let noteTool = registry.tools.first(where: { $0.id == id }) as? StickyNotesTool {
             noteTool.flushAndCloseAll()
         }
+        if #available(macOS 14.0, *),
+           let clipboardTool = registry.tools.first(where: { $0.id == id }) as? ClipboardTool {
+            clipboardTool.flushAndClose()
+        }
         ToolPreferences.shared.setHidden(true, for: id)
         reloadTools()
         onPreferencesChanged?()

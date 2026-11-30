@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import Combine
 
 // Portions adapted from Maccy (https://github.com/p0deje/Maccy),
 // Copyright (c) 2025 Alex Rodionov, MIT License. See THIRD_PARTY_NOTICES.md.
@@ -21,6 +22,7 @@ final class ClipboardFloatingPanel: NSPanel, NSWindowDelegate {
             defer: false
         )
         animationBehavior = .none
+        isReleasedWhenClosed = false
         isFloatingPanel = true
         level = .popUpMenu
         collectionBehavior = [.auxiliary, .stationary, .moveToActiveSpace, .fullScreenAuxiliary]
@@ -186,6 +188,7 @@ final class ClipboardTool: NSObject, KuroTool, KuroToolType {
     private var panel: ClipboardFloatingPanel?
     private var model: ClipboardPopupViewModel?
     private var monitors: [Any] = []
+    private var cancellables = Set<AnyCancellable>()
     private var anchorScreenRect: CGRect?
     private var isClosing = false
     private var environmentHidden = false
@@ -317,6 +320,16 @@ final class ClipboardTool: NSObject, KuroTool, KuroToolType {
         self.model = model
         self.panel = panel
         self.anchorScreenRect = anchorRect
+
+        // Keep the open popup in sync while copies keep arriving in the
+        // background (the monitor writes to the same store).
+        cancellables.removeAll()
+        store.objectWillChange
+            .sink { [weak model] _ in
+                DispatchQueue.main.async { model?.refresh() }
+            }
+            .store(in: &cancellables)
+
         ToolOverlayCoordinator.shared.beginPresentation()
         panel.orderFrontRegardless()
         panel.makeKey()
@@ -387,6 +400,7 @@ final class ClipboardTool: NSObject, KuroTool, KuroToolType {
         guard !isClosing else { return }
         isClosing = true
         removeMonitors()
+        cancellables.removeAll()
 
         model?.slideout.cancelAutoOpen()
         panel.delegate = nil
