@@ -211,7 +211,7 @@ final class CaptureOverlayController: NSObject {
     // MARK: Toolbar
 
     private func updateToolbar() {
-        guard let session, let toolbar, let canvas = activeCanvas else { return }
+        guard let session, let toolbar else { return }
         let selection = session.model.selection
         guard !selection.isEmpty, let result = activeScreenResult else {
             toolbar.isHidden = true
@@ -220,24 +220,6 @@ final class CaptureOverlayController: NSObject {
         toolbar.isHidden = false
 
         let secondaryVisible = session.activeTool != nil || session.document.selectedObjectID != nil
-        let layout = CaptureToolbarLayout.frames(
-            selection: selection,
-            screen: result.screenFrame,
-            secondaryVisible: secondaryVisible
-        )
-        let origin = result.screenFrame.origin
-        toolbar.frame = layout.main.offsetBy(dx: -origin.x, dy: -origin.y)
-        if let secondary = layout.secondary {
-            toolbar.setSecondaryFrame(CGRect(
-                x: secondary.minX - layout.main.minX,
-                y: secondary.minY - layout.main.minY,
-                width: secondary.width,
-                height: secondary.height
-            ))
-        } else {
-            toolbar.setSecondaryFrame(nil)
-        }
-
         let selectedObject = session.document.selectedObjectID
             .flatMap { session.document.object(id: $0) }
         let displayStyle = selectedObject?.style ?? session.style
@@ -250,7 +232,36 @@ final class CaptureOverlayController: NSObject {
             canRedo: session.document.canRedo,
             secondaryVisible: secondaryVisible
         )
-        _ = canvas
+
+        let layout = CaptureToolbarLayout.frames(
+            selection: selection,
+            screen: result.screenFrame,
+            secondaryVisible: secondaryVisible
+        )
+        let origin = result.screenFrame.origin
+        let screenWidth = result.screenFrame.width
+        let screenHeight = result.screenFrame.height
+
+        // Hug the actual content width while keeping the right edge aligned.
+        let mainWidth = min(toolbar.mainContentWidth, screenWidth)
+        let mainHeight = CaptureToolbarLayout.mainSize.height
+        var mainX = layout.main.maxX - origin.x - mainWidth
+        mainX = max(0, min(mainX, screenWidth - mainWidth))
+        var mainY = layout.main.minY - origin.y
+        mainY = max(0, min(mainY, screenHeight - mainHeight))
+        let mainLocal = CGRect(x: mainX, y: mainY, width: mainWidth, height: mainHeight)
+
+        var secondaryLocal: CGRect?
+        if secondaryVisible, let secondary = layout.secondary {
+            let width = min(toolbar.secondaryContentWidth, screenWidth)
+            let height = CaptureToolbarLayout.secondarySize.height
+            var x = secondary.maxX - origin.x - width
+            x = max(0, min(x, screenWidth - width))
+            var y = secondary.minY - origin.y
+            y = max(0, min(y, screenHeight - height))
+            secondaryLocal = CGRect(x: x, y: y, width: width, height: height)
+        }
+        toolbar.layout(main: mainLocal, secondary: secondaryLocal)
     }
 
     private func displayTool(for session: CaptureSessionState) -> AnnotationTool? {

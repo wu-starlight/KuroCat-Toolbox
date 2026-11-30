@@ -10,8 +10,15 @@ enum CaptureToolbarAction {
 }
 
 private final class ToolbarButton: NSButton {
+    enum NumericKind {
+        case lineWidth
+        case fontSize
+    }
+
     var onPress: (() -> Void)?
     var swatchColor: RGBAColor?
+    var numericValue: CGFloat?
+    var numericKind: NumericKind?
     /// Color swatches paint their own background; skip the state chrome.
     var managesBackground = true
     var isActive = false {
@@ -25,7 +32,7 @@ private final class ToolbarButton: NSButton {
         super.init(frame: .zero)
         self.title = title ?? ""
         if let symbol {
-            let configuration = NSImage.SymbolConfiguration(pointSize: 15, weight: .regular)
+            let configuration = NSImage.SymbolConfiguration(pointSize: 11, weight: .regular)
             image = NSImage(
                 systemSymbolName: symbol,
                 accessibilityDescription: tooltip
@@ -103,9 +110,31 @@ private final class ToolbarButton: NSButton {
     }
 }
 
-private final class ToolbarSecondaryBar: NSView {
+private final class ToolbarBarView: NSView {
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.cornerRadius = 6
+        layer?.backgroundColor = NSColor.windowBackgroundColor.withAlphaComponent(0.98).cgColor
+        layer?.borderColor = NSColor.separatorColor.cgColor
+        layer?.borderWidth = 1
+        layer?.shadowColor = NSColor.black.cgColor
+        layer?.shadowOpacity = 0.22
+        layer?.shadowRadius = 8
+        layer?.shadowOffset = CGSize(width: 0, height: -2)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
     override func resetCursorRects() {
         addCursorRect(bounds, cursor: .arrow)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        // Swallow background clicks so they never reach the canvas.
     }
 }
 
@@ -113,8 +142,9 @@ final class CaptureToolbarView: NSView {
     var onAction: ((CaptureToolbarAction) -> Void)?
     var onStyleChanged: ((AnnotationStyle) -> Void)?
 
+    private let mainBar = ToolbarBarView()
     private let mainStack = NSStackView()
-    private let secondaryBar = ToolbarSecondaryBar()
+    private let secondaryBar = ToolbarBarView()
     private let secondaryStack = NSStackView()
 
     private var toolButtons: [AnnotationTool: ToolbarButton] = [:]
@@ -125,6 +155,7 @@ final class CaptureToolbarView: NSView {
     private var modeControl: NSSegmentedControl?
     private var intensitySlider: NSSlider?
     private var swatchButtons: [ToolbarButton] = []
+    private var valueButtons: [ToolbarButton] = []
 
     private var currentStyle = AnnotationStyle.defaults(for: .rectangle)
     private var currentTool: AnnotationTool?
@@ -160,34 +191,27 @@ final class CaptureToolbarView: NSView {
 
     private func setup() {
         wantsLayer = true
-        layer?.cornerRadius = 6
-        layer?.backgroundColor = NSColor.windowBackgroundColor.withAlphaComponent(0.98).cgColor
-        layer?.borderColor = NSColor.separatorColor.cgColor
-        layer?.borderWidth = 1
-        layer?.shadowColor = NSColor.black.cgColor
-        layer?.shadowOpacity = 0.22
-        layer?.shadowRadius = 8
-        layer?.shadowOffset = CGSize(width: 0, height: -2)
         layer?.masksToBounds = false
+
+        // The container is a transparent union of the two bars, so every
+        // control (and the secondary row) lives inside the container's bounds.
+        // That keeps default hit-testing, tracking areas and cursor rects
+        // working without special cases.
+        addSubview(mainBar)
 
         mainStack.orientation = .horizontal
         mainStack.alignment = .centerY
         mainStack.distribution = .fill
         mainStack.spacing = 3
         mainStack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(mainStack)
+        mainBar.addSubview(mainStack)
         NSLayoutConstraint.activate([
-            mainStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
-            mainStack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -6),
-            mainStack.centerYAnchor.constraint(equalTo: centerYAnchor),
+            mainStack.leadingAnchor.constraint(equalTo: mainBar.leadingAnchor, constant: 6),
+            mainStack.trailingAnchor.constraint(lessThanOrEqualTo: mainBar.trailingAnchor, constant: -6),
+            mainStack.centerYAnchor.constraint(equalTo: mainBar.centerYAnchor),
             mainStack.heightAnchor.constraint(equalToConstant: 30)
         ])
 
-        secondaryBar.wantsLayer = true
-        secondaryBar.layer?.cornerRadius = 6
-        secondaryBar.layer?.backgroundColor = NSColor.windowBackgroundColor.withAlphaComponent(0.98).cgColor
-        secondaryBar.layer?.borderColor = NSColor.separatorColor.cgColor
-        secondaryBar.layer?.borderWidth = 1
         secondaryBar.isHidden = true
         secondaryBar.frame = .zero
         addSubview(secondaryBar)
@@ -289,12 +313,28 @@ final class CaptureToolbarView: NSView {
 
     // MARK: Public
 
-    func setSecondaryFrame(_ rect: CGRect?) {
-        guard let rect else {
+    var mainContentWidth: CGFloat {
+        mainStack.layoutSubtreeIfNeeded()
+        return max(120, mainStack.fittingSize.width + 12)
+    }
+
+    var secondaryContentWidth: CGFloat {
+        secondaryStack.layoutSubtreeIfNeeded()
+        return max(120, secondaryStack.fittingSize.width + 12)
+    }
+
+    /// Lays the container out as the union of the two bars. `main` and
+    /// `secondary` are in the canvas' coordinate system.
+    func layout(main: CGRect, secondary: CGRect?) {
+        let union = secondary.map { main.union($0) } ?? main
+        frame = union
+        mainBar.frame = main.offsetBy(dx: -union.minX, dy: -union.minY)
+        if let secondary {
+            secondaryBar.isHidden = false
+            secondaryBar.frame = secondary.offsetBy(dx: -union.minX, dy: -union.minY)
+        } else {
             secondaryBar.isHidden = true
-            return
         }
-        secondaryBar.frame = rect
     }
 
     func update(
@@ -315,26 +355,9 @@ final class CaptureToolbarView: NSView {
         if displayToolForSecondary != currentDisplayTool {
             currentDisplayTool = displayToolForSecondary
             rebuildSecondary(tool: displayToolForSecondary, style: style)
-        } else {
-            refreshSecondarySelection(style: style)
         }
+        refreshSecondarySelection(style: style)
         secondaryBar.isHidden = !secondaryVisible
-    }
-
-    /// The secondary row can sit outside this view's bounds (below/above the
-    /// main row), so hit-test it explicitly — the default NSView hit-test only
-    /// looks at subviews when the point is inside `bounds`.
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        guard !isHidden, alphaValue > 0 else { return nil }
-        if !secondaryBar.isHidden, let superview {
-            // `point` is in this view's superview coordinates; secondaryBar's
-            // superview is this view, so convert exactly one level into self.
-            let inToolbar = convert(point, from: superview)
-            if let hit = secondaryBar.hitTest(inToolbar) {
-                return hit
-            }
-        }
-        return super.hitTest(point)
     }
 
     override func resetCursorRects() {
@@ -349,6 +372,7 @@ final class CaptureToolbarView: NSView {
 
     private func rebuildSecondary(tool: AnnotationTool?, style: AnnotationStyle) {
         swatchButtons.removeAll()
+        valueButtons.removeAll()
         filledControl = nil
         regionControl = nil
         modeControl = nil
@@ -389,12 +413,15 @@ final class CaptureToolbarView: NSView {
                 symbol: nil,
                 title: "\(Int(width))",
                 tooltip: "\(Int(width)) pt",
-                width: 26
+                width: 28
             ) { [weak self] in
                 guard let self else { return }
                 self.currentStyle.lineWidth = width
                 self.emitStyle()
             }
+            button.numericValue = width
+            button.numericKind = .lineWidth
+            valueButtons.append(button)
             secondaryStack.addArrangedSubview(button)
         }
     }
@@ -405,12 +432,15 @@ final class CaptureToolbarView: NSView {
                 symbol: nil,
                 title: "\(Int(size))",
                 tooltip: "\(Int(size)) pt",
-                width: 26
+                width: 28
             ) { [weak self] in
                 guard let self else { return }
                 self.currentStyle.fontSize = size
                 self.emitStyle()
             }
+            button.numericValue = size
+            button.numericKind = .fontSize
+            valueButtons.append(button)
             secondaryStack.addArrangedSubview(button)
         }
     }
@@ -540,6 +570,15 @@ final class CaptureToolbarView: NSView {
     /// Updates selection indicators without tearing down controls (which would
     /// interrupt an in-progress slider drag).
     private func refreshSecondarySelection(style: AnnotationStyle) {
+        for button in valueButtons {
+            guard let value = button.numericValue, let kind = button.numericKind else { continue }
+            switch kind {
+            case .lineWidth:
+                button.isActive = abs(style.lineWidth - value) < 0.01
+            case .fontSize:
+                button.isActive = abs(style.fontSize - value) < 0.01
+            }
+        }
         for button in swatchButtons {
             guard let color = button.swatchColor else { continue }
             let selected = colorsEqual(color, style.color)
