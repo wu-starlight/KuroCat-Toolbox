@@ -328,10 +328,14 @@ final class FileMenuTool: NSObject, KuroTool, KuroToolType, NSMenuDelegate {
         }
     }
 
+    private static let setPreferredImageVisibilitySelector = NSSelectorFromString("setPreferredImageVisibility:")
+
     private static func applyImage(_ image: NSImage, to item: NSMenuItem) {
         item.image = image
-        if #available(macOS 27.0, *) {
-            item.preferredImageVisibility = .visible
+        // macOS 27+ hides menu item images unless preferredImageVisibility = .visible (1).
+        // Use runtime dispatch so builds on older Xcode SDKs (e.g. GitHub Actions macos-latest) still compile.
+        if item.responds(to: setPreferredImageVisibilitySelector) {
+            item.setValue(1, forKey: "preferredImageVisibility")
         }
     }
 

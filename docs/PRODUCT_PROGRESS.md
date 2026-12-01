@@ -88,7 +88,7 @@
 #### 独立项目重塑（`KuroCat-Toolbox`）
 - 仓库与独立品牌迁移至 `wu-starlight/KuroCat-Toolbox`，按 MIT 协议保留原作者版权声明（`LICENSE` 保留 `Copyright (c) 2026 chanke17` 并追加 `wu-starlight`）并在多语言 README 标注致谢溯源。
 - **三端应用标识与自动更新**：macOS App 改为 `KuroCat-Toolbox.app` / Bundle ID `com.wu-starlight.kurocat-toolbox`（继续兼容 `~/Library/Application Support/KuroCat` 数据目录）、LaunchAgent 改为 `com.wu-starlight.kurocat-toolbox.plist`；Windows `app.manifest` / `resource.rc` 与 Linux `build_deb.sh` / `kurocat.desktop` 同步改名；三端自动更新与 `shared/UpdateVerify.hpp` 指向 `wu-starlight/KuroCat-Toolbox` 并移除原作者 WorkBuddy 镜像与 `kurocat.cc` 官网入口，保留社区皮肤工坊（`workshop.kurocat.cc`）兼容。
-- **CI 与清理**：`.github/workflows/build.yml` 发布产物改为 `KuroCat-Toolbox-*`；停用并移除原作者 `.github/workflows/pages.yml`、`scripts/homepage/` 及 `homepage/` 官网静态资源（保留 `homepage/pet/renderer.js` 与 `homepage/pet/spec.js` 以维持 `check-rig.sh` 校验）。
+- **CI 与清理**：`.github/workflows/build.yml` 发布产物改为 `KuroCat-Toolbox-*`；停用并移除原作者 `.github/workflows/pages.yml`、`scripts/homepage/` 及 `homepage/` 官网静态资源（保留 `homepage/pet/renderer.js` 与 `homepage/pet/spec.js` 以维持 `check-rig.sh` 校验）；`FileMenuTool.swift` 改用运行时 KVC 设置 `preferredImageVisibility`，修复旧版 Xcode SDK（如 GitHub Actions `macos-latest`）编译失败问题。
 
 #### 可扩展工具框架
 - 新增 `Sources/Tools/`：配置模型与注册表、原生文件菜单、悬停工具 rail、Carbon 全局快捷键、快捷键录制控件。
