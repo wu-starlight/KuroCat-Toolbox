@@ -33,6 +33,10 @@ if [ -f "$ROOT/Resources/crop_image_icon.pdf" ]; then
     cp "$ROOT/Resources/crop_image_icon.pdf" "$RES_DIR/crop_image_icon.pdf"
 fi
 
+if [ -f "$ROOT/Resources/ImageProcessorIconTemplate.pdf" ]; then
+    cp "$ROOT/Resources/ImageProcessorIconTemplate.pdf" "$RES_DIR/ImageProcessorIconTemplate.pdf"
+fi
+
 if [ -f "$ROOT/Resources/AppIcon.icns" ]; then
     cp "$ROOT/Resources/AppIcon.icns" "$RES_DIR/AppIcon.icns"
 else

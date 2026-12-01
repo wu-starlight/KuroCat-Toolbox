@@ -180,7 +180,7 @@ Windows / Linux 将按同一配置协议后续移植；图片处理的 `shared/i
 | `link` | `link` |
 | `grid` | `square.grid.2x2` |
 | `terminal` | `terminal` |
-| `image` | `photo` |
+| `image` | 内置模板图标 `ImageProcessorIconTemplate.pdf`（找不到时回退 SF Symbol `photo`） |
 | `music` | `music.note` |
 | `code` | `curlybraces` |
 | `download` | `arrow.down.circle` |

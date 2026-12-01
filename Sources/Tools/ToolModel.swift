@@ -627,6 +627,7 @@ enum ToolIconKey {
         case "supermenu": bundledTemplate = "MenuBarIconTemplate"
         case "noty": bundledTemplate = "NotyIconTemplate"
         case "maccy": bundledTemplate = "MaccyIconTemplate"
+        case "image": bundledTemplate = "ImageProcessorIconTemplate"
         default: bundledTemplate = nil
         }
         if let bundledTemplate,
