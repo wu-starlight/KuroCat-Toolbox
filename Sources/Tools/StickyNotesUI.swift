@@ -280,12 +280,16 @@ enum StickyNotesDeckLayout {
 
 @available(macOS 15.0, *)
 final class StickyNotesDeckModel: ObservableObject {
+    @Published var expandedNoteID: String?
     @Published var isFinding = false
     @Published var showOverflow = false
     let maxVisibleTabs: Int
+    let initialExpandedID: String?
 
-    init(maxVisibleTabs: Int) {
+    init(maxVisibleTabs: Int, initialExpandedID: String? = nil) {
         self.maxVisibleTabs = maxVisibleTabs
+        self.initialExpandedID = initialExpandedID
+        self.expandedNoteID = initialExpandedID
     }
 }
 
@@ -303,157 +307,236 @@ struct StickyNotesDeckView: View {
     var onOpenLibrary: () -> Void = {}
     var defaultColorIndex: Int = 0
     var onModalPanelVisibilityChanged: (Bool) -> Void = { _ in }
+    var onSelectRow: (String) -> Void = { _ in }
+    var onCollapse: () -> Void = {}
+    var onHoverRow: ((note: StickyNote, rowIndex: Int, visibleCount: Int, expandedIndex: Int?)?) -> Void = { _ in }
 
-    @State private var previewNoteID: String?
-    @State private var previewWork: DispatchWorkItem?
+    @State private var appeared = false
     @State private var draggingNoteID: String?
+    @State private var hoveredNoteID: String?
+    @State private var hoverWork: DispatchWorkItem?
     @State private var overflowQuery = ""
 
-    private var page: (active: StickyNote?, shingleTabs: [StickyNote], overflowCount: Int) {
-        StickyNoteDeckPagination.slice(
+    private var slice: (visibleNotes: [StickyNote], overflowCount: Int) {
+        StickyNoteDeckPagination.accordionSlice(
             notes: store.activeNotes,
-            selectedID: store.selectedNoteID,
+            expandedID: model.expandedNoteID,
             maxVisibleTabs: model.maxVisibleTabs
         )
     }
 
-    private var deckHeight: CGFloat {
-        StickyNotesDeckLayout.panelSize(
-            shingleCount: page.shingleTabs.count,
-            hasOverflow: page.overflowCount > 0
-        ).height
+    private var expandedIndex: Int? {
+        guard let id = model.expandedNoteID else { return nil }
+        return slice.visibleNotes.firstIndex(where: { $0.id == id })
+    }
+
+    private var contentWidth: CGFloat {
+        expandedIndex != nil
+            ? StickyNotesDeckLayout.cardWidth
+            : StickyNotesDeckLayout.narrowWidth
+    }
+
+    private var reduceMotion: Bool {
+        NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
     }
 
     var body: some View {
-        ZStack(alignment: .topLeading) {
-            VStack(spacing: 0) {
-                ForEach(Array(page.shingleTabs.enumerated()), id: \.element.id) { index, note in
-                    StickyShingleTab(
-                        note: note,
-                        depth: index,
-                        isPinned: store.pinnedIDs.contains(note.id),
-                        isDragging: draggingNoteID == note.id,
-                        onSelect: { store.selectedNoteID = note.id },
-                        onHover: { hovering in
-                            schedulePreview(note.id, hovering: hovering)
-                        },
-                        onDragState: { dragging in
-                            draggingNoteID = dragging ? note.id : nil
-                            if dragging { cancelPreview() }
-                        },
-                        onReorder: { delta in reorder(noteID: note.id, delta: delta) },
-                        onPinToggle: { onPinToggle(note.id) },
-                        onArchive: { onArchive(note.id) },
-                        onColor: { store.setColor(id: note.id, color: $0) },
-                        onDelete: { onDeleteNote(note.id) }
+        let visible = slice.visibleNotes
+        VStack(alignment: .leading, spacing: StickyNotesDeckLayout.rowSpacing) {
+            ForEach(Array(visible.enumerated()), id: \.element.id) { index, note in
+                rowView(note: note, index: index, visibleCount: visible.count)
+                    .opacity(appeared ? 1 : 0)
+                    .offset(y: appeared ? 0 : -10)
+                    .scaleEffect(appeared ? 1 : 0.97, anchor: .topLeading)
+                    .animation(
+                        reduceMotion
+                            ? nil
+                            : .spring(response: 0.34, dampingFraction: 0.84)
+                                .delay(Double(index) * 0.045),
+                        value: appeared
                     )
-                    .frame(height: StickyNotesDeckLayout.shingleHeight)
-                }
-
-                if page.overflowCount > 0 {
-                    overflowStrip
-                        .frame(height: StickyNotesDeckLayout.shingleHeight)
-                }
-
-                if let active = page.active {
-                    StickyNoteCardView(
-                        noteID: active.id,
-                        store: store,
-                        isFinding: $model.isFinding,
-                        autofocus: true,
-                        actions: StickyNoteCardActions(
-                            onPinToggle: { onPinToggle(active.id) },
-                            onArchive: { onArchive(active.id) },
-                            onNewNote: onNewNote,
-                            onDeleteNote: { onDeleteNote(active.id) },
-                            onOpenLibrary: onOpenLibrary,
-                            onClose: onClose,
-                            onModalPanelVisibilityChanged: onModalPanelVisibilityChanged
-                        )
-                    )
-                    .frame(width: StickyNotesDeckLayout.cardWidth,
-                           height: StickyNotesDeckLayout.cardHeight)
-                }
             }
-            .frame(width: StickyNotesDeckLayout.cardWidth)
-            .frame(maxHeight: .infinity, alignment: .top)
 
-            // Rendered last so it is never occluded by tabs or the card, and
-            // non-interactive so it can never steal a click from the deck.
-            if let previewNote = page.shingleTabs.first(where: { $0.id == previewNoteID }),
-               let index = page.shingleTabs.firstIndex(where: { $0.id == previewNoteID }) {
-                StickyNotePreviewCard(note: previewNote)
-                    .allowsHitTesting(false)
-                    .offset(
-                        x: 8,
-                        y: StickyNotesDeckLayout.previewOffsetY(
-                            tabIndex: index,
-                            shingleCount: page.shingleTabs.count,
-                            panelHeight: deckHeight,
-                            previewHeight: 110
-                        )
-                    )
-                    .zIndex(10)
-            }
+            footer(overflowCount: slice.overflowCount)
+                .opacity(appeared ? 1 : 0)
+                .offset(y: appeared ? 0 : -10)
+                .scaleEffect(appeared ? 1 : 0.97, anchor: .topLeading)
+                .animation(
+                    reduceMotion
+                        ? nil
+                        : .spring(response: 0.34, dampingFraction: 0.84)
+                            .delay(Double(visible.count) * 0.045),
+                    value: appeared
+                )
         }
-        .frame(width: StickyNotesDeckLayout.cardWidth)
+        .frame(width: contentWidth, alignment: .leading)
+        .animation(
+            reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.86),
+            value: expandedIndex
+        )
+        .padding(EdgeInsets(
+            top: StickyNotesDeckLayout.shadowInset.top,
+            leading: StickyNotesDeckLayout.shadowInset.left,
+            bottom: StickyNotesDeckLayout.shadowInset.bottom,
+            trailing: StickyNotesDeckLayout.shadowInset.right
+        ))
         .background(Color.clear)
-        .onDisappear { cancelPreview() }
-    }
-
-    private func schedulePreview(_ id: String, hovering: Bool) {
-        guard hovering else {
-            if previewNoteID == id { cancelPreview() }
-            return
-        }
-        guard draggingNoteID == nil else { return }
-        previewWork?.cancel()
-        let work = DispatchWorkItem { previewNoteID = id }
-        previewWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.22, execute: work)
-    }
-
-    private func cancelPreview() {
-        previewWork?.cancel()
-        previewWork = nil
-        previewNoteID = nil
-    }
-
-    private func reorder(noteID: String, delta: Int) {
-        guard delta != 0 else { return }
-        let tabs = page.shingleTabs
-        guard let current = tabs.firstIndex(where: { $0.id == noteID }) else { return }
-        let target = min(max(0, current + delta), tabs.count - 1)
-        guard target != current else { return }
-        store.reorderActive(fromID: noteID, toID: tabs[target].id)
-    }
-
-    private var overflowStrip: some View {
-        Button {
-            model.showOverflow.toggle()
-        } label: {
-            HStack(spacing: 6) {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 10, weight: .semibold))
-                Text("+\(page.overflowCount)")
-                    .font(.system(size: 11, weight: .semibold))
-                Spacer(minLength: 0)
+        .onAppear {
+            if reduceMotion || model.initialExpandedID != nil {
+                appeared = true
+            } else {
+                DispatchQueue.main.async { appeared = true }
             }
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 12)
-            .frame(width: StickyNotesDeckLayout.cardWidth - 24,
-                   height: StickyNotesDeckLayout.shingleHeight - 2)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(.regularMaterial)
+        }
+        .onDisappear { cancelHover() }
+    }
+
+    @ViewBuilder
+    private func rowView(note: StickyNote, index: Int, visibleCount: Int) -> some View {
+        if note.id == model.expandedNoteID {
+            StickyNoteCardView(
+                noteID: note.id,
+                store: store,
+                isFinding: $model.isFinding,
+                autofocus: true,
+                actions: StickyNoteCardActions(
+                    onPinToggle: { onPinToggle(note.id) },
+                    onArchive: { onArchive(note.id) },
+                    onNewNote: onNewNote,
+                    onDeleteNote: { onDeleteNote(note.id) },
+                    onOpenLibrary: onOpenLibrary,
+                    onClose: onClose,
+                    onModalPanelVisibilityChanged: onModalPanelVisibilityChanged,
+                    onCollapse: onCollapse
+                )
             )
-            .contentShape(Rectangle())
+            .frame(width: StickyNotesDeckLayout.cardWidth,
+                   height: StickyNotesDeckLayout.cardHeight)
+            .padding(.top, index > 0 ? StickyNotesDeckLayout.expandedExtraSpacing : 0)
+            .padding(.bottom, StickyNotesDeckLayout.expandedExtraSpacing)
+            .transition(
+                .asymmetric(
+                    insertion: .opacity.combined(
+                        with: .scale(scale: 0.96, anchor: .topLeading)
+                    ),
+                    removal: .opacity
+                )
+            )
+        } else {
+            StickyAccordionRow(
+                note: note,
+                isPinned: store.pinnedIDs.contains(note.id),
+                isDragging: draggingNoteID == note.id,
+                onSelect: {
+                    cancelHover()
+                    onSelectRow(note.id)
+                },
+                onHover: { hovering in
+                    handleHover(
+                        note: note,
+                        index: index,
+                        visibleCount: visibleCount,
+                        hovering: hovering
+                    )
+                },
+                onDragState: { dragging in
+                    draggingNoteID = dragging ? note.id : nil
+                    if dragging { cancelHover() }
+                },
+                onReorder: { delta in reorder(noteID: note.id, delta: delta) },
+                onPinToggle: { onPinToggle(note.id) },
+                onArchive: { onArchive(note.id) },
+                onColor: { store.setColor(id: note.id, color: $0) },
+                onDelete: { onDeleteNote(note.id) }
+            )
         }
-        .buttonStyle(.plain)
-        .popover(isPresented: $model.showOverflow, arrowEdge: .top) {
-            overflowPicker
+    }
+
+    private func footer(overflowCount: Int) -> some View {
+        HStack(spacing: 8) {
+            Button {
+                cancelHover()
+                onNewNote()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "plus")
+                        .font(.system(size: 10, weight: .semibold))
+                    Text(L("新建", "New", "Новая"))
+                        .font(.system(size: 11, weight: .semibold))
+                }
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 9)
+                .frame(height: 22)
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(Color.primary.opacity(0.07))
+                )
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(L("新建便签", "New Note", "Новая заметка"))
+
+            Spacer(minLength: 0)
+
+            if overflowCount > 0 {
+                Button {
+                    cancelHover()
+                    model.showOverflow.toggle()
+                } label: {
+                    Text("+\(overflowCount)")
+                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 7)
+                        .frame(height: 22)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(Color.primary.opacity(0.07))
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .popover(isPresented: $model.showOverflow, arrowEdge: .top) {
+                    overflowPicker
+                }
+                .help(L("显示其余便签", "Show Remaining Notes", "Показать остальные заметки"))
+            }
+
+            Button {
+                cancelHover()
+                onOpenLibrary()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "rectangle.stack")
+                        .font(.system(size: 10, weight: .semibold))
+                    if overflowCount == 0 {
+                        Text(L("全部", "All", "Все"))
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                }
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 8)
+                .frame(height: 22)
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(Color.primary.opacity(0.07))
+                )
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(L("全部便签与归档…", "All Notes & Archive…", "Все заметки и архив…"))
         }
-        .help(L("显示其余便签", "Show Remaining Notes", "Показать остальные заметки"))
+        .padding(.horizontal, 6)
+        .frame(width: StickyNotesDeckLayout.narrowWidth,
+               height: StickyNotesDeckLayout.footerHeight)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(.regularMaterial)
+                .shadow(color: .black.opacity(0.14), radius: 4, y: 1)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
+        )
     }
 
     private var overflowPicker: some View {
@@ -479,8 +562,9 @@ struct StickyNotesDeckView: View {
                 VStack(spacing: 0) {
                     ForEach(results) { note in
                         Button {
-                            store.selectedNoteID = note.id
+                            cancelHover()
                             model.showOverflow = false
+                            onSelectRow(note.id)
                         } label: {
                             HStack(spacing: 7) {
                                 Circle()
@@ -514,6 +598,7 @@ struct StickyNotesDeckView: View {
 
             Divider()
             Button {
+                cancelHover()
                 model.showOverflow = false
                 onOpenLibrary()
             } label: {
@@ -532,12 +617,51 @@ struct StickyNotesDeckView: View {
         .frame(width: 260)
         .onAppear { overflowQuery = "" }
     }
+
+    private func handleHover(
+        note: StickyNote,
+        index: Int,
+        visibleCount: Int,
+        hovering: Bool
+    ) {
+        guard hovering, draggingNoteID == nil, !model.showOverflow else {
+            if hoveredNoteID == note.id { cancelHover() }
+            return
+        }
+        hoveredNoteID = note.id
+        hoverWork?.cancel()
+        let payload = (
+            note: note,
+            rowIndex: index,
+            visibleCount: visibleCount,
+            expandedIndex: expandedIndex
+        )
+        let work = DispatchWorkItem { onHoverRow(payload) }
+        hoverWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: work)
+    }
+
+    private func cancelHover() {
+        hoverWork?.cancel()
+        hoverWork = nil
+        guard hoveredNoteID != nil else { return }
+        hoveredNoteID = nil
+        onHoverRow(nil)
+    }
+
+    private func reorder(noteID: String, delta: Int) {
+        guard delta != 0 else { return }
+        let tabs = slice.visibleNotes
+        guard let current = tabs.firstIndex(where: { $0.id == noteID }) else { return }
+        let target = min(max(0, current + delta), tabs.count - 1)
+        guard target != current else { return }
+        store.reorderActive(fromID: noteID, toID: tabs[target].id)
+    }
 }
 
 @available(macOS 15.0, *)
-private struct StickyShingleTab: View {
+private struct StickyAccordionRow: View {
     let note: StickyNote
-    let depth: Int
     let isPinned: Bool
     let isDragging: Bool
     let onSelect: () -> Void
@@ -549,16 +673,21 @@ private struct StickyShingleTab: View {
     let onColor: (Int) -> Void
     let onDelete: () -> Void
 
+    @State private var isHovered = false
     @State private var dragOffset: CGFloat = 0
 
     var body: some View {
         content
+            .offset(x: isHovered && !isDragging ? 2 : 0)
             .offset(y: dragOffset)
             .scaleEffect(isDragging ? 1.02 : 1)
             .shadow(color: isDragging ? .black.opacity(0.3) : .clear, radius: 8, y: 3)
             .contentShape(Rectangle())
             .onTapGesture { onSelect() }
-            .onHover { onHover($0) }
+            .onHover { hovering in
+                isHovered = hovering
+                onHover(hovering)
+            }
             .gesture(
                 DragGesture(minimumDistance: 5)
                     .onChanged { value in
@@ -570,7 +699,7 @@ private struct StickyShingleTab: View {
                         onDragState(false)
                         let steps = Int(
                             (value.translation.height
-                                / StickyNotesDeckLayout.shingleHeight).rounded()
+                                / StickyNotesDeckLayout.rowHeight).rounded()
                         )
                         if steps != 0 { onReorder(steps) }
                     }
@@ -618,9 +747,9 @@ private struct StickyShingleTab: View {
                     .foregroundStyle(note.palette.ink.opacity(0.65))
             }
         }
-        .padding(.horizontal, 12)
-        .frame(width: StickyNotesDeckLayout.cardWidth - CGFloat(depth) * 10,
-               height: StickyNotesDeckLayout.shingleHeight - 2)
+        .padding(.horizontal, 10)
+        .frame(width: StickyNotesDeckLayout.narrowWidth,
+               height: StickyNotesDeckLayout.rowHeight)
         .background(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(note.palette.paper)
@@ -701,6 +830,100 @@ struct StickyNotePreviewCard: View {
     }
 }
 
+// MARK: - Hover preview panel
+
+/// Independent click-through panel for the collapsed-row hover preview. It
+/// lives beside the deck so the narrow list never has to reserve transparent
+/// width (which would steal clicks from windows underneath).
+@available(macOS 15.0, *)
+final class StickyPreviewPanelController {
+    private var panel: NSPanel?
+
+    var isVisible: Bool { panel?.isVisible == true }
+
+    func show(
+        note: StickyNote,
+        rowScreenFrame: CGRect,
+        visibleFrame: CGRect,
+        relativeTo parentWindow: NSWindow?
+    ) {
+        let width = StickyNotesDeckLayout.previewWidth
+        let host = NSHostingView(rootView: StickyNotePreviewCard(note: note))
+        host.frame = NSRect(x: 0, y: 0, width: width, height: 120)
+        host.layoutSubtreeIfNeeded()
+        let measured = host.fittingSize.height
+        let height = min(160, max(72, measured))
+        let size = CGSize(width: width, height: height)
+        let placement = StickyNotesDeckLayout.previewFrame(
+            rowScreenFrame: rowScreenFrame,
+            previewSize: size,
+            visibleFrame: visibleFrame
+        )
+
+        let panel = ensurePanel()
+        host.frame = NSRect(origin: .zero, size: size)
+        panel.contentView = host
+        panel.setFrame(placement.frame, display: true)
+
+        if let parentWindow {
+            panel.order(.above, relativeTo: parentWindow.windowNumber)
+        } else {
+            panel.orderFrontRegardless()
+        }
+
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            panel.alphaValue = 1
+            panel.setFrame(placement.frame, display: true)
+        } else {
+            let start = placement.frame.offsetBy(dx: placement.onLeft ? 6 : -6, dy: 0)
+            panel.alphaValue = 0
+            panel.setFrame(start, display: true)
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.14
+                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                panel.animator().alphaValue = 1
+                panel.animator().setFrame(placement.frame, display: true)
+            }
+        }
+    }
+
+    func hide() {
+        panel?.orderOut(nil)
+    }
+
+    private func ensurePanel() -> NSPanel {
+        if let panel { return panel }
+        let panel = NSPanel(
+            contentRect: NSRect(
+                x: 0,
+                y: 0,
+                width: StickyNotesDeckLayout.previewWidth,
+                height: 120
+            ),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.ignoresMouseEvents = true
+        panel.isReleasedWhenClosed = false
+        panel.isMovable = false
+        panel.hidesOnDeactivate = false
+        panel.becomesKeyOnlyIfNeeded = false
+        panel.level = .popUpMenu
+        panel.collectionBehavior = [
+            .canJoinAllSpaces,
+            .fullScreenAuxiliary,
+            .stationary,
+            .ignoresCycle
+        ]
+        self.panel = panel
+        return panel
+    }
+}
+
 // MARK: - Panels
 
 @available(macOS 15.0, *)
@@ -716,7 +939,9 @@ final class StickyNotesDeckPanel: NSPanel {
         )
         isOpaque = false
         backgroundColor = .clear
-        hasShadow = true
+        // SwiftUI renders per-card shadows inside `shadowInset`; a window
+        // shadow would be clipped while the accordion resizes.
+        hasShadow = false
         hidesOnDeactivate = false
         becomesKeyOnlyIfNeeded = false
         isMovable = false

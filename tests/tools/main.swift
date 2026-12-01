@@ -1407,6 +1407,26 @@ do {
     check(bottom.frame.minY >= 8, "preview clamps above the bottom inset")
 }
 
+if #available(macOS 15.0, *) {
+    // Accordion deck model and card actions.
+    do {
+        let model = StickyNotesDeckModel(maxVisibleTabs: 5)
+        check(model.expandedNoteID == nil, "deck model starts collapsed")
+        check(model.isFinding == false, "deck model starts without the find bar")
+        check(model.showOverflow == false, "deck model starts without the overflow picker")
+
+        let prefilled = StickyNotesDeckModel(maxVisibleTabs: 5, initialExpandedID: "n1")
+        check(prefilled.expandedNoteID == "n1", "deck model can start with an expanded note")
+
+        let actions = StickyNoteCardActions()
+        check(actions.onCollapse == nil, "card actions have no collapse closure by default")
+        var collapsed = false
+        let withCollapse = StickyNoteCardActions(onCollapse: { collapsed = true })
+        withCollapse.onCollapse?()
+        check(collapsed, "card actions accept a collapse closure")
+    }
+}
+
 do {
     let preferred = CGPoint(x: 200, y: 300)
     let fallback = CGRect(x: 100, y: 200, width: 360, height: 300)

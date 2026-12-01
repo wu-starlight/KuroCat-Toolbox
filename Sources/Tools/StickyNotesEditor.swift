@@ -112,6 +112,9 @@ struct StickyNoteCardActions {
     var onOpenLibrary: () -> Void = {}
     var onClose: () -> Void = {}
     var onModalPanelVisibilityChanged: (Bool) -> Void = { _ in }
+    /// Accordion decks pass a collapse closure; pinned and standalone cards
+    /// leave it nil so no collapse button is shown.
+    var onCollapse: (() -> Void)? = nil
 }
 
 // MARK: - Pure task input rules
@@ -1369,6 +1372,14 @@ struct StickyNoteCardView: View {
                     else { bridge.focusText() }
                 }
             )
+            if let onCollapse = resolvedActions.onCollapse {
+                iconButton(
+                    note.palette.ink,
+                    symbol: "chevron.up",
+                    help: L("收起回列表", "Collapse to List", "Свернуть в список"),
+                    action: onCollapse
+                )
+            }
         }
         .padding(.horizontal, 12)
         .frame(height: 32)
