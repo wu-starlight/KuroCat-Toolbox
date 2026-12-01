@@ -22,6 +22,18 @@ private final class ToolRailPanel: NSPanel {
     }
 }
 
+private enum ToolRailButtonPalette {
+    static let cream = NSColor(srgbRed: 1.00, green: 0.94, blue: 0.88, alpha: 1)
+
+    // Same black as the classic black cat (`CatRenderer.catBlack`).
+    static let baseFill = NSColor(calibratedRed: 0.085, green: 0.085, blue: 0.095, alpha: 1)
+    static let baseBorder = NSColor(srgbRed: 1.00, green: 0.80, blue: 0.66, alpha: 0.18)
+    static let hoverFill = NSColor(calibratedRed: 0.125, green: 0.125, blue: 0.14, alpha: 1)
+    static let hoverBorder = NSColor(srgbRed: 1.00, green: 0.82, blue: 0.68, alpha: 0.32)
+    static let pressFill = NSColor(calibratedRed: 0.045, green: 0.045, blue: 0.055, alpha: 1)
+    static let paw = NSColor(srgbRed: 1.00, green: 0.85, blue: 0.72, alpha: 0.85)
+}
+
 private final class ToolRailButton: NSButton {
     let toolID: String
     var onRightClick: (() -> Void)?
@@ -30,6 +42,7 @@ private final class ToolRailButton: NSButton {
     private var hoverArea: NSTrackingArea?
     private var acceptsFileDrops = false
     private var isDragActive = false
+    private let pawView = NSImageView()
 
     init(toolID: String, tooltip: String, image: NSImage?) {
         self.toolID = toolID
@@ -43,8 +56,28 @@ private final class ToolRailButton: NSButton {
         self.toolTip = tooltip
         setAccessibilityLabel(tooltip)
         wantsLayer = true
-        layer?.cornerRadius = 7
-        layer?.backgroundColor = NSColor.clear.cgColor
+        layer?.cornerRadius = 11
+        layer?.cornerCurve = .continuous
+        layer?.borderWidth = 1
+        layer?.shadowColor = NSColor.black.cgColor
+        layer?.shadowOpacity = 0.22
+        layer?.shadowRadius = 5
+        layer?.shadowOffset = CGSize(width: 0, height: -1)
+        contentTintColor = ToolRailButtonPalette.cream
+
+        pawView.image = NSImage(
+            systemSymbolName: "pawprint.fill",
+            accessibilityDescription: nil
+        )?.withSymbolConfiguration(
+            NSImage.SymbolConfiguration(pointSize: 9, weight: .semibold)
+        )
+        pawView.imageScaling = .scaleProportionallyDown
+        pawView.contentTintColor = ToolRailButtonPalette.paw
+        pawView.alphaValue = 0
+        pawView.setAccessibilityElement(false)
+        addSubview(pawView)
+
+        applyAppearance(hovered: false)
     }
 
     @available(*, unavailable)
@@ -115,14 +148,55 @@ private final class ToolRailButton: NSButton {
     private func setDragActive(_ active: Bool) {
         guard isDragActive != active else { return }
         isDragActive = active
-        layer?.borderWidth = active ? 2 : 0
-        layer?.borderColor = active ? NSColor.controlAccentColor.cgColor : nil
-        if active {
-            layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.16).cgColor
-        } else if !isMouseInside {
-            layer?.backgroundColor = NSColor.clear.cgColor
-        }
+        applyAppearance(hovered: isMouseInside)
         onDragActiveChanged?(active)
+    }
+
+    /// Applies the black-cat plate. The rail floats over the desktop with no
+    /// panel behind it, so the fill is opaque instead of relying on a dark
+    /// material underneath; the warm border and cream glyphs keep it legible.
+    private func applyAppearance(hovered: Bool) {
+        guard let layer else { return }
+        if isDragActive {
+            layer.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.26).cgColor
+            layer.borderWidth = 2
+            layer.borderColor = NSColor.controlAccentColor.cgColor
+            setPawVisible(false)
+            return
+        }
+
+        layer.borderWidth = 1
+        layer.backgroundColor = (hovered
+            ? ToolRailButtonPalette.hoverFill
+            : ToolRailButtonPalette.baseFill).cgColor
+        layer.borderColor = (hovered
+            ? ToolRailButtonPalette.hoverBorder
+            : ToolRailButtonPalette.baseBorder).cgColor
+        setPawVisible(hovered)
+    }
+
+    private func setPawVisible(_ visible: Bool) {
+        let target: CGFloat = visible ? 1 : 0
+        guard pawView.alphaValue != target else { return }
+        pawView.animator().alphaValue = target
+    }
+
+    override func layout() {
+        super.layout()
+        pawView.frame = NSRect(
+            x: bounds.maxX - 13,
+            y: bounds.maxY - 12,
+            width: 10,
+            height: 10
+        )
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        if !isDragActive {
+            layer?.backgroundColor = ToolRailButtonPalette.pressFill.cgColor
+        }
+        super.mouseDown(with: event)
+        applyAppearance(hovered: isMouseInside)
     }
 
     /// Clears the drag highlight from a single teardown path (hide / rebuild)
@@ -150,11 +224,11 @@ private final class ToolRailButton: NSButton {
     }
 
     override func mouseEntered(with event: NSEvent) {
-        layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.16).cgColor
+        applyAppearance(hovered: true)
     }
 
     override func mouseExited(with event: NSEvent) {
-        layer?.backgroundColor = NSColor.clear.cgColor
+        applyAppearance(hovered: false)
     }
 
     override func rightMouseDown(with event: NSEvent) {
