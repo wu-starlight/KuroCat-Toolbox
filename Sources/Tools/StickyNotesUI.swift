@@ -43,11 +43,130 @@ enum StickyNoteSearch {
 // MARK: - Geometry
 
 enum StickyNotesDeckLayout {
+    static let narrowWidth: CGFloat = 212
     static let cardWidth: CGFloat = 360
     static let cardHeight: CGFloat = 300
+    static let rowHeight: CGFloat = 32
+    static let rowSpacing: CGFloat = 5
+    static let footerHeight: CGFloat = 30
+    static let expandedExtraSpacing: CGFloat = 4
+    static let shadowInset = NSEdgeInsets(top: 10, left: 12, bottom: 16, right: 12)
+    static let previewWidth: CGFloat = 224
+    static let previewGap: CGFloat = 10
+    // Legacy shingle geometry, removed in Task 3 once all callers migrate.
     static let shingleHeight: CGFloat = 28
     static let screenInset: CGFloat = 8
     static let cascadeStep: CGFloat = 24
+
+    /// Height an expanded row reserves above itself when it is not the first
+    /// row. The card itself always adds `expandedExtraSpacing` below.
+    private static func expandedTopSpacing(expandedIndex: Int?) -> CGFloat {
+        guard let expandedIndex, expandedIndex > 0 else { return 0 }
+        return expandedExtraSpacing
+    }
+
+    static func panelSize(visibleCount: Int, expandedIndex: Int?) -> CGSize {
+        let count = max(0, visibleCount)
+        let width = (expandedIndex != nil ? cardWidth : narrowWidth)
+            + shadowInset.left + shadowInset.right
+
+        var contentHeight: CGFloat = 0
+        for index in 0..<count {
+            contentHeight += index == expandedIndex ? cardHeight : rowHeight
+        }
+        if count > 1 {
+            contentHeight += rowSpacing * CGFloat(count - 1)
+        }
+        if expandedIndex != nil {
+            contentHeight += expandedTopSpacing(expandedIndex: expandedIndex)
+            contentHeight += expandedExtraSpacing
+        }
+        contentHeight += rowSpacing
+        contentHeight += footerHeight
+        return CGSize(
+            width: width,
+            height: contentHeight + shadowInset.top + shadowInset.bottom
+        )
+    }
+
+    /// Screen-space frame of a collapsed row inside the deck panel. AppKit's
+    /// origin is bottom-left, so the top row sits just below `panelFrame.maxY`.
+    static func rowScreenFrame(
+        rowIndex: Int,
+        visibleCount: Int,
+        expandedIndex: Int?,
+        panelFrame: CGRect
+    ) -> CGRect {
+        let count = max(0, visibleCount)
+        let index = min(max(0, rowIndex), max(0, count - 1))
+
+        var topFromTop = shadowInset.top
+        for earlier in 0..<max(0, index) {
+            if earlier == expandedIndex {
+                topFromTop += cardHeight
+                    + expandedTopSpacing(expandedIndex: earlier)
+                    + expandedExtraSpacing
+            } else {
+                topFromTop += rowHeight
+            }
+            topFromTop += rowSpacing
+        }
+        if index == expandedIndex {
+            topFromTop += expandedTopSpacing(expandedIndex: index)
+        }
+
+        let maxY = panelFrame.maxY - topFromTop
+        return CGRect(
+            x: panelFrame.minX + shadowInset.left,
+            y: maxY - rowHeight,
+            width: narrowWidth,
+            height: rowHeight
+        )
+    }
+
+    /// Resize the panel during an accordion transition. The top-left corner
+    /// stays put so rows above the expanded card never jump; only a bottom-edge
+    /// collision clamps the whole frame inside `visibleFrame`.
+    static func anchoredResizeFrame(
+        currentFrame: CGRect,
+        newSize: CGSize,
+        visibleFrame: CGRect
+    ) -> CGRect {
+        let bounds = visibleFrame.insetBy(dx: screenInset, dy: screenInset)
+        let origin = CGPoint(
+            x: currentFrame.minX,
+            y: currentFrame.maxY - newSize.height
+        )
+        return CGRect(
+            origin: clampedOrigin(origin, size: newSize, in: bounds),
+            size: newSize
+        )
+    }
+
+    /// Place the hover preview beside a collapsed row. It prefers the right,
+    /// flips to the left near the right edge, and always clamps inside the
+    /// inset visible frame.
+    static func previewFrame(
+        rowScreenFrame: CGRect,
+        previewSize: CGSize,
+        visibleFrame: CGRect
+    ) -> (frame: CGRect, onLeft: Bool) {
+        let bounds = visibleFrame.insetBy(dx: screenInset, dy: screenInset)
+        let preferredX = rowScreenFrame.maxX + previewGap
+        let onLeft = preferredX + previewSize.width > bounds.maxX
+        let proposedX = onLeft
+            ? rowScreenFrame.minX - previewGap - previewSize.width
+            : preferredX
+        let origin = clampedOrigin(
+            CGPoint(
+                x: proposedX,
+                y: rowScreenFrame.maxY - previewSize.height
+            ),
+            size: previewSize,
+            in: bounds
+        )
+        return (CGRect(origin: origin, size: previewSize), onLeft)
+    }
 
     static func panelSize(shingleCount: Int, hasOverflow: Bool) -> CGSize {
         let count = max(0, shingleCount)
@@ -71,10 +190,12 @@ enum StickyNotesDeckLayout {
         var origin: CGPoint
         if let anchorRect {
             let gap: CGFloat = screenInset
-            if anchorRect.maxX + gap + size.width <= bounds.maxX {
-                origin = CGPoint(x: anchorRect.maxX + gap, y: anchorRect.midY - size.height / 2)
-            } else if anchorRect.minX - gap - size.width >= bounds.minX {
-                origin = CGPoint(x: anchorRect.minX - gap - size.width, y: anchorRect.midY - size.height / 2)
+            let rightOriginX = anchorRect.maxX + gap - shadowInset.left
+            let leftOriginX = anchorRect.minX - gap - size.width + shadowInset.right
+            if rightOriginX + size.width <= bounds.maxX {
+                origin = CGPoint(x: rightOriginX, y: anchorRect.midY - size.height / 2)
+            } else if leftOriginX >= bounds.minX {
+                origin = CGPoint(x: leftOriginX, y: anchorRect.midY - size.height / 2)
             } else {
                 origin = CGPoint(x: anchorRect.midX - size.width / 2, y: anchorRect.midY - size.height / 2)
             }

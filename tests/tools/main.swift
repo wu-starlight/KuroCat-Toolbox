@@ -948,26 +948,50 @@ func stickyNotes(count: Int) -> [StickyNote] {
 
 do {
     let notes = stickyNotes(count: 5)
-    let page = StickyNoteDeckPagination.slice(
+    let page = StickyNoteDeckPagination.accordionSlice(
         notes: notes,
-        selectedID: "note-0",
+        expandedID: nil,
         maxVisibleTabs: 5
     )
+    check(
+        page.visibleNotes.map(\.id) == ["note-0", "note-1", "note-2", "note-3", "note-4"],
+        "accordion list keeps natural note order"
+    )
     check(page.overflowCount == 0, "five notes fit without overflow")
-    check(page.shingleTabs.count == 4, "five notes show four shingles")
-    check(page.shingleTabs.contains(where: { $0.id == "note-0" }) == false, "active note is not repeated as a shingle")
+}
+do {
+    let notes = stickyNotes(count: 5)
+    let page = StickyNoteDeckPagination.accordionSlice(
+        notes: notes,
+        expandedID: "note-2",
+        maxVisibleTabs: 5
+    )
+    check(
+        page.visibleNotes.map(\.id) == ["note-0", "note-1", "note-2", "note-3", "note-4"],
+        "expanded note stays at its natural index instead of moving to the end"
+    )
+    check(page.overflowCount == 0, "expanding a visible note does not create overflow")
 }
 do {
     let notes = stickyNotes(count: 8)
-    let page = StickyNoteDeckPagination.slice(
+    let page = StickyNoteDeckPagination.accordionSlice(
         notes: notes,
-        selectedID: "note-6",
+        expandedID: "note-6",
         maxVisibleTabs: 5
     )
-    check(page.active?.id == "note-6", "deep active note is kept")
-    check(page.shingleTabs.count == 4, "eight notes show four shingles")
+    check(page.visibleNotes.count == 5, "deep expanded note keeps the slice at max visible")
+    check(page.visibleNotes.last?.id == "note-6", "deep expanded note stays visible in the slice")
+    check(Set(page.visibleNotes.map(\.id)).count == 5, "deep expanded slice never duplicates a note")
     check(page.overflowCount == 3, "eight notes overflow by three")
-    check(page.shingleTabs.contains(where: { $0.id == "note-6" }) == false, "deep active note is excluded from shingles")
+}
+do {
+    let page = StickyNoteDeckPagination.accordionSlice(
+        notes: [],
+        expandedID: nil,
+        maxVisibleTabs: 5
+    )
+    check(page.visibleNotes.isEmpty, "empty store has no visible rows")
+    check(page.overflowCount == 0, "empty store has no overflow")
 }
 
 if #available(macOS 15.0, *) {
@@ -1254,43 +1278,133 @@ if #available(macOS 15.0, *) {
     }
 }
 
-// MARK: - Sticky Notes Task 5: deck geometry
+// MARK: - Sticky Notes accordion Task 1: deck geometry
 
+check(StickyNotesDeckLayout.narrowWidth == 212, "accordion narrow width")
 check(StickyNotesDeckLayout.cardWidth == 360, "deck card width")
 check(StickyNotesDeckLayout.cardHeight == 300, "deck card height")
-check(StickyNotesDeckLayout.shingleHeight == 28, "deck shingle height")
+check(StickyNotesDeckLayout.rowHeight == 32, "accordion row height")
+check(StickyNotesDeckLayout.rowSpacing == 5, "accordion row spacing")
+check(StickyNotesDeckLayout.footerHeight == 30, "accordion footer height")
+check(StickyNotesDeckLayout.expandedExtraSpacing == 4, "expanded card breathing space")
+check(StickyNotesDeckLayout.previewWidth == 224, "hover preview width")
+check(StickyNotesDeckLayout.previewGap == 10, "hover preview gap")
 
 do {
-    let plain = StickyNotesDeckLayout.panelSize(shingleCount: 2, hasOverflow: false)
-    check(plain.width == 360, "deck panel width")
-    check(plain.height == 356, "deck panel height for two shingles")
-    let overflow = StickyNotesDeckLayout.panelSize(shingleCount: 2, hasOverflow: true)
-    check(overflow.height == 384, "deck panel adds an overflow strip")
+    let plain = StickyNotesDeckLayout.panelSize(visibleCount: 4, expandedIndex: nil)
+    check(plain.width == 236, "collapsed deck panel width includes shadow insets")
+    check(plain.height == 204, "collapsed deck panel height for four rows")
+    let middle = StickyNotesDeckLayout.panelSize(visibleCount: 4, expandedIndex: 1)
+    check(middle.width == 384, "expanded deck panel width includes shadow insets")
+    check(middle.height == 480, "middle expansion adds card, gaps and both breathing margins")
+    let top = StickyNotesDeckLayout.panelSize(visibleCount: 4, expandedIndex: 0)
+    check(top.height == 476, "top expansion omits the upper breathing margin")
 }
 
 let deckVisible = CGRect(x: 0, y: 0, width: 1440, height: 900)
 let deckInset = deckVisible.insetBy(dx: 8, dy: 8)
-let deckSize = CGSize(width: 360, height: 356)
 
 do {
-    let anchor = CGRect(x: 1300, y: 400, width: 44, height: 44)
+    let narrow = CGSize(width: 236, height: 204)
+    let anchor = CGRect(x: 300, y: 400, width: 44, height: 44)
     let frame = StickyNotesDeckLayout.frame(
-        size: deckSize,
+        size: narrow,
         anchorRect: anchor,
         cursorPoint: nil,
         visibleFrame: deckVisible
     )
-    check(deckInset.contains(frame), "deck stays inside the inset visible frame")
-    check(frame.maxX <= anchor.minX, "deck flips to the left of a right-edge button")
-}
-do {
-    let frame = StickyNotesDeckLayout.frame(
-        size: deckSize,
+    check(
+        frame.minX == anchor.maxX + 8 - StickyNotesDeckLayout.shadowInset.left,
+        "narrow deck visible edge sits 8pt right of the anchor"
+    )
+    check(deckInset.contains(frame), "narrow deck stays inside the inset visible frame")
+
+    let rightAnchor = CGRect(x: 1300, y: 400, width: 44, height: 44)
+    let flipped = StickyNotesDeckLayout.frame(
+        size: narrow,
+        anchorRect: rightAnchor,
+        cursorPoint: nil,
+        visibleFrame: deckVisible
+    )
+    check(
+        flipped.maxX - StickyNotesDeckLayout.shadowInset.right
+            <= rightAnchor.minX - 8 + 0.5,
+        "narrow deck flips left of a right-edge button"
+    )
+    check(deckInset.contains(flipped), "flipped narrow deck stays inside the inset frame")
+
+    let cursorFrame = StickyNotesDeckLayout.frame(
+        size: narrow,
         anchorRect: nil,
         cursorPoint: CGPoint(x: 1430, y: 10),
         visibleFrame: deckVisible
     )
-    check(deckInset.contains(frame), "cursor-anchored deck clamps inside the visible frame")
+    check(deckInset.contains(cursorFrame), "cursor-anchored deck clamps inside the visible frame")
+}
+
+do {
+    let current = CGRect(x: 100, y: 500, width: 236, height: 204)
+    let resized = StickyNotesDeckLayout.anchoredResizeFrame(
+        currentFrame: current,
+        newSize: CGSize(width: 384, height: 480),
+        visibleFrame: deckVisible
+    )
+    check(resized.maxY == 704, "expanding keeps the deck top edge fixed")
+    check(resized.minX == 100, "expanding keeps the deck left edge fixed")
+    check(resized.origin.y == 224, "expanding grows downward from the fixed top edge")
+
+    let nearBottom = CGRect(x: 100, y: 50, width: 236, height: 204)
+    let clamped = StickyNotesDeckLayout.anchoredResizeFrame(
+        currentFrame: nearBottom,
+        newSize: CGSize(width: 384, height: 480),
+        visibleFrame: deckVisible
+    )
+    check(clamped.minY >= 8, "anchored resize clamps above the bottom inset")
+}
+
+do {
+    let collapsedPanel = CGRect(x: 640, y: 100, width: 236, height: 204)
+    let row0 = StickyNotesDeckLayout.rowScreenFrame(
+        rowIndex: 0, visibleCount: 4, expandedIndex: nil, panelFrame: collapsedPanel
+    )
+    check(row0.width == 212 && row0.height == 32, "collapsed row is a narrow 32pt rect")
+    check(row0.minX == 652, "collapsed row is inset by the left shadow")
+    check(row0.maxY == 294, "top row starts below the top shadow inset")
+    let row1 = StickyNotesDeckLayout.rowScreenFrame(
+        rowIndex: 1, visibleCount: 4, expandedIndex: nil, panelFrame: collapsedPanel
+    )
+    check(row1.maxY == 257, "collapsed rows step down by row height and spacing")
+
+    let expandedPanel = CGRect(x: 640, y: 100, width: 384, height: 480)
+    let shifted = StickyNotesDeckLayout.rowScreenFrame(
+        rowIndex: 2, visibleCount: 4, expandedIndex: 1, panelFrame: expandedPanel
+    )
+    check(shifted.maxY == 220, "rows below an expanded middle row shift down by the card")
+}
+
+do {
+    let row = CGRect(x: 200, y: 500, width: 212, height: 32)
+    let preview = CGSize(width: 224, height: 120)
+    let right = StickyNotesDeckLayout.previewFrame(
+        rowScreenFrame: row, previewSize: preview, visibleFrame: deckVisible
+    )
+    check(right.onLeft == false, "preview defaults to the right of the row")
+    check(right.frame.minX == 422, "right preview starts 10pt after the row")
+    check(right.frame.maxY == row.maxY, "right preview is top-aligned with the row")
+
+    let edgeRow = CGRect(x: 1180, y: 500, width: 212, height: 32)
+    let flipped = StickyNotesDeckLayout.previewFrame(
+        rowScreenFrame: edgeRow, previewSize: preview, visibleFrame: deckVisible
+    )
+    check(flipped.onLeft == true, "preview flips left near the right screen edge")
+    check(flipped.frame.maxX == 1170, "flipped preview ends 10pt before the row")
+    check(deckInset.contains(flipped.frame), "flipped preview stays inside the inset frame")
+
+    let bottomRow = CGRect(x: 200, y: 20, width: 212, height: 32)
+    let bottom = StickyNotesDeckLayout.previewFrame(
+        rowScreenFrame: bottomRow, previewSize: preview, visibleFrame: deckVisible
+    )
+    check(bottom.frame.minY >= 8, "preview clamps above the bottom inset")
 }
 
 do {
@@ -1724,22 +1838,6 @@ check(
 check(
     StickyNoteSearch.filter(searchable, query: "   ").count == searchable.count,
     "whitespace query returns every note"
-)
-
-let previewTop = StickyNotesDeckLayout.previewOffsetY(
-    tabIndex: 0, shingleCount: 5, panelHeight: 300, previewHeight: 100
-)
-let previewBottom = StickyNotesDeckLayout.previewOffsetY(
-    tabIndex: 4, shingleCount: 5, panelHeight: 300, previewHeight: 100
-)
-check(previewTop >= 0 && previewTop <= 200, "top tab preview stays inside the panel")
-check(previewBottom >= 0 && previewBottom <= 200, "bottom tab preview stays inside the panel")
-check(previewBottom >= previewTop, "lower tabs place the preview lower")
-check(
-    StickyNotesDeckLayout.previewOffsetY(
-        tabIndex: 3, shingleCount: 5, panelHeight: 50, previewHeight: 100
-    ) == 0,
-    "preview clamps to zero when it cannot fit"
 )
 
 // MARK: - Sticky Notes v2 Task 5: Quick Capture routing logic

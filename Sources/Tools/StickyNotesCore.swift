@@ -533,6 +533,38 @@ struct StickyNotesOptions: Equatable {
 // MARK: - Deck pagination
 
 enum StickyNoteDeckPagination {
+    private static func sorted(_ notes: [StickyNote]) -> [StickyNote] {
+        notes.sorted {
+            if $0.order != $1.order { return $0.order < $1.order }
+            return $0.modified > $1.modified
+        }
+    }
+
+    /// Order-preserving accordion slice. The expanded note keeps its natural
+    /// position; when it sits beyond `maxVisibleTabs` (picked from `+N`) it is
+    /// appended to the last visible slot so it stays on screen without
+    /// duplicating a row or exceeding the tab budget.
+    static func accordionSlice(
+        notes: [StickyNote],
+        expandedID: String?,
+        maxVisibleTabs: Int
+    ) -> (visibleNotes: [StickyNote], overflowCount: Int) {
+        let ordered = sorted(notes)
+        let limit = max(0, maxVisibleTabs)
+        guard !ordered.isEmpty, limit > 0 else {
+            return ([], max(0, ordered.count))
+        }
+        let visible: [StickyNote]
+        if let expandedID,
+           let expanded = ordered.first(where: { $0.id == expandedID }),
+           !ordered.prefix(limit).contains(where: { $0.id == expandedID }) {
+            visible = Array(ordered.prefix(limit - 1)) + [expanded]
+        } else {
+            visible = Array(ordered.prefix(limit))
+        }
+        return (visible, max(0, ordered.count - visible.count))
+    }
+
     /// Active + at most `maxVisibleTabs - 1` shingles, with the overflow count
     /// feeding the `+N` strip. The active note is always included even when it
     /// sits deep in the list.
@@ -541,15 +573,12 @@ enum StickyNoteDeckPagination {
         selectedID: String?,
         maxVisibleTabs: Int
     ) -> (active: StickyNote?, shingleTabs: [StickyNote], overflowCount: Int) {
-        let sorted = notes.sorted {
-            if $0.order != $1.order { return $0.order < $1.order }
-            return $0.modified > $1.modified
-        }
-        guard !sorted.isEmpty else { return (nil, [], 0) }
-        let active = selectedID.flatMap { id in sorted.first { $0.id == id } } ?? sorted.first
-        let others = sorted.filter { $0.id != active?.id }
+        let ordered = sorted(notes)
+        guard !ordered.isEmpty else { return (nil, [], 0) }
+        let active = selectedID.flatMap { id in ordered.first { $0.id == id } } ?? ordered.first
+        let others = ordered.filter { $0.id != active?.id }
         let shingleLimit = max(0, maxVisibleTabs - 1)
-        let overflow = max(0, sorted.count - maxVisibleTabs)
+        let overflow = max(0, ordered.count - maxVisibleTabs)
         return (active, Array(others.prefix(shingleLimit)), overflow)
     }
 }
