@@ -19,5 +19,7 @@ if [ "${1:-}" = "--check" ]; then
     exit 0
 fi
 cp "$SRC" "$DST"
-python3 "$ROOT/scripts/homepage/build.py"
+if [ -f "$ROOT/scripts/homepage/build.py" ]; then
+    python3 "$ROOT/scripts/homepage/build.py"
+fi
 echo "synced $DST"

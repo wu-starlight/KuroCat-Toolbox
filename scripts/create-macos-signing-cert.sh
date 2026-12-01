@@ -15,8 +15,8 @@
 #   - 如果用 GitHub Actions 打包，把脚本最后打印的两项填进仓库 Secrets
 set -euo pipefail
 
-NAME="KuroCat Code Signing"
-OUT_DIR="${1:-$HOME/KuroCat-signing}"
+NAME="KuroCat-Toolbox Code Signing"
+OUT_DIR="${1:-$HOME/KuroCat-Toolbox-signing}"
 KEYCHAIN="$HOME/Library/Keychains/login.keychain-db"
 OPENSSL=/usr/bin/openssl   # macOS 自带的 LibreSSL，导出的 .p12 能被 security 直接导入
 

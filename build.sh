@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
-APP_NAME="KuroCat"
+APP_NAME="KuroCat-Toolbox"
 APP_BUNDLE="$ROOT/${APP_NAME}.app"
 CONTENTS="$APP_BUNDLE/Contents"
 MACOS_DIR="$CONTENTS/MacOS"
@@ -228,8 +228,10 @@ if [ -z "$SIGN_IDENTITY" ]; then
     SIGN_IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Developer ID Application:/{print $2; exit}')"
 fi
 if [ -z "$SIGN_IDENTITY" ]; then
-    # Prefer the long-lived shared "KuroCat Code Signing" cert (matches CI so permissions survive updates)
-    if security find-identity -p codesigning 2>/dev/null | grep -q '"KuroCat Code Signing"'; then
+    # Prefer the long-lived shared signing cert (matches CI so permissions survive updates)
+    if security find-identity -p codesigning 2>/dev/null | grep -q '"KuroCat-Toolbox Code Signing"'; then
+        SIGN_IDENTITY="KuroCat-Toolbox Code Signing"
+    elif security find-identity -p codesigning 2>/dev/null | grep -q '"KuroCat Code Signing"'; then
         SIGN_IDENTITY="KuroCat Code Signing"
     fi
 fi
@@ -239,7 +241,7 @@ fi
 
 if [ -n "$SIGN_IDENTITY" ]; then
     echo "==> Signing with stable certificate: $SIGN_IDENTITY"
-    codesign --force --deep --sign "$SIGN_IDENTITY" --identifier "com.chanke.kurocat" "$APP_BUNDLE"
+    codesign --force --deep --sign "$SIGN_IDENTITY" --identifier "com.wu-starlight.kurocat-toolbox" "$APP_BUNDLE"
 else
     echo "==> WARNING: no stable signing certificate found — signing ad-hoc." >&2
     echo "    Users will have to re-enable Input Monitoring after EVERY update." >&2
@@ -248,9 +250,9 @@ else
         echo "[ERROR] KUROCAT_REQUIRE_STABLE_SIGNATURE is set: refusing to ship an ad-hoc build." >&2
         exit 1
     fi
-    codesign --force --deep --sign - --identifier "com.chanke.kurocat" "$APP_BUNDLE"
+    codesign --force --deep --sign - --identifier "com.wu-starlight.kurocat-toolbox" "$APP_BUNDLE"
 fi
-echo "==> Designated requirement (what macOS uses to recognise KuroCat across updates):"
+echo "==> Designated requirement (what macOS uses to recognise KuroCat-Toolbox across updates):"
 codesign -d -r- "$APP_BUNDLE" 2>&1 | grep -i designated || true
 
 echo "==> Built successfully: $APP_BUNDLE"

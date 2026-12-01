@@ -1,4 +1,4 @@
-name: Build KuroCat (macOS, Windows & Linux/UOS)
+name: Build KuroCat-Toolbox (macOS, Windows & Linux/UOS)
 
 on:
   push:
@@ -91,7 +91,7 @@ jobs:
       - name: Upload Windows binary artifact
         uses: actions/upload-artifact@v4
         with:
-          name: KuroCat-Windows-x64
+          name: KuroCat-Toolbox-Windows-x64
           path: windows/KuroCat.exe
 
   build-macos:
@@ -170,20 +170,20 @@ jobs:
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KC_PW" "$KC"
           security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
           rm -f "$RUNNER_TEMP/kurocat-signing.p12"
-          echo "KUROCAT_SIGN_IDENTITY=KuroCat Code Signing" >> "$GITHUB_ENV"
+          echo "KUROCAT_SIGN_IDENTITY=KuroCat-Toolbox Code Signing" >> "$GITHUB_ENV"
 
-      - name: Build Universal KuroCat.app (Apple Silicon + Intel)
+      - name: Build Universal KuroCat-Toolbox.app (Apple Silicon + Intel)
         run: |
           chmod +x build.sh
           ./build.sh
-          ditto -c -k --sequesterRsrc --keepParent KuroCat.app KuroCat-macOS-universal.zip
-          ls -lh KuroCat-macOS-universal.zip
+          ditto -c -k --sequesterRsrc --keepParent KuroCat-Toolbox.app KuroCat-Toolbox-macOS-universal.zip
+          ls -lh KuroCat-Toolbox-macOS-universal.zip
 
       - name: Upload macOS universal app artifact
         uses: actions/upload-artifact@v4
         with:
-          name: KuroCat-macOS-universal
-          path: KuroCat-macOS-universal.zip
+          name: KuroCat-Toolbox-macOS-universal
+          path: KuroCat-Toolbox-macOS-universal.zip
 
   build-linux:
     strategy:
@@ -224,19 +224,19 @@ jobs:
               chmod +x build.sh build_deb.sh install.sh uninstall.sh
               ./build.sh
               ./build_deb.sh "$DEB_VER"
-              tar -czf "KuroCat-Linux-${TAR_ARCH}.tar.gz" \
+              tar -czf "KuroCat-Toolbox-Linux-${TAR_ARCH}.tar.gz" \
                 kurocat kurocat.desktop kurocat.svg install.sh uninstall.sh 安装说明.txt INSTALL.en.txt INSTALL.ru.txt
             '
           sudo chown -R "$(id -u):$(id -g)" linux
-          ls -lh "linux/KuroCat-Linux-${{ matrix.arch }}.deb" "linux/KuroCat-Linux-${{ matrix.tar_arch }}.tar.gz"
+          ls -lh "linux/KuroCat-Toolbox-Linux-${{ matrix.arch }}.deb" "linux/KuroCat-Toolbox-Linux-${{ matrix.tar_arch }}.tar.gz"
 
       - name: Upload Linux artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: KuroCat-Linux-${{ matrix.arch }}
+          name: KuroCat-Toolbox-Linux-${{ matrix.arch }}
           path: |
-            linux/KuroCat-Linux-${{ matrix.arch }}.deb
-            linux/KuroCat-Linux-${{ matrix.tar_arch }}.tar.gz
+            linux/KuroCat-Toolbox-Linux-${{ matrix.arch }}.deb
+            linux/KuroCat-Toolbox-Linux-${{ matrix.tar_arch }}.tar.gz
 
   release:
     needs: [ build-windows, build-macos, build-linux ]
@@ -246,24 +246,24 @@ jobs:
       - name: Download release artifacts
         uses: actions/download-artifact@v4
         with:
-          pattern: KuroCat-*
+          pattern: KuroCat-Toolbox-*
           path: dist
           merge-multiple: true
 
       - name: Rename and zip Windows binary
         run: |
-          mv dist/KuroCat.exe dist/KuroCat-Windows-x64.exe
-          (cd dist && zip -q KuroCat-Windows-x64.zip KuroCat-Windows-x64.exe)
+          mv dist/KuroCat.exe dist/KuroCat-Toolbox-Windows-x64.exe
+          (cd dist && zip -q KuroCat-Toolbox-Windows-x64.zip KuroCat-Toolbox-Windows-x64.exe)
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
           files: |
-            dist/KuroCat-macOS-universal.zip
-            dist/KuroCat-Windows-x64.exe
-            dist/KuroCat-Windows-x64.zip
-            dist/KuroCat-Linux-amd64.deb
-            dist/KuroCat-Linux-x86_64.tar.gz
-            dist/KuroCat-Linux-arm64.deb
-            dist/KuroCat-Linux-arm64.tar.gz
+            dist/KuroCat-Toolbox-macOS-universal.zip
+            dist/KuroCat-Toolbox-Windows-x64.exe
+            dist/KuroCat-Toolbox-Windows-x64.zip
+            dist/KuroCat-Toolbox-Linux-amd64.deb
+            dist/KuroCat-Toolbox-Linux-x86_64.tar.gz
+            dist/KuroCat-Toolbox-Linux-arm64.deb
+            dist/KuroCat-Toolbox-Linux-arm64.tar.gz

@@ -74,10 +74,9 @@ constexpr const wchar_t* OVERLAY_CLASS = L"KuroCatOverlayWindowClass";
 constexpr double FRAME_INTERVAL = 1.0 / 60.0;
 // Release page shown when an update cannot be installed automatically. The in-app updater only
 // installs an exe whose SHA-256 matches the digest GitHub publishes for the release asset
-// (see shared/UpdateVerify.hpp); the WorkBuddy mirror is just a faster place to fetch the same bytes.
-constexpr const wchar_t* UPDATE_PAGE_URL = L"https://github.com/chanke17/KuroCat/releases/latest";
-constexpr const wchar_t* UPDATE_MIRROR_PAGE_URL = L"https://kurocat-download.app.workbuddy.host/?sharecode=JVAABIVZ7L";
-constexpr const char* UPDATE_ASSET_NAME = "KuroCat-Windows-x64.exe";
+// (see shared/UpdateVerify.hpp).
+constexpr const wchar_t* UPDATE_PAGE_URL = L"https://github.com/wu-starlight/KuroCat-Toolbox/releases/latest";
+constexpr const char* UPDATE_ASSET_NAME = "KuroCat-Toolbox-Windows-x64.exe";
 constexpr size_t UPDATE_MAX_DOWNLOAD_BYTES = 256u * 1024u * 1024u;
 constexpr UINT WM_TRAYICON = WM_APP + 1;
 constexpr UINT WM_WAKE_EXISTING = WM_APP + 2;
@@ -175,7 +174,6 @@ struct UpdateCheckResult {
     std::wstring notes;
     std::string sha256;     // GitHub-published SHA-256 of UPDATE_ASSET_NAME; empty = notify only
     std::string githubPath; // path on github.com
-    std::string mirrorPath; // path on the WorkBuddy mirror
 };
 
 struct UpdateDownloadResult {
@@ -314,7 +312,6 @@ struct AppState {
     std::wstring availableUpdateUrl;
     std::string availableUpdateSha256; // empty = no GitHub digest, open the download page instead of installing
     std::string availableUpdateGithubPath;
-    std::string availableUpdateMirrorPath;
     bool isUpdating = false;
     bool isManualUpdateCheck = false;
     HWND updateWnd = nullptr;
@@ -753,48 +750,6 @@ std::wstring currentExePath() {
     return std::wstring(buf, len);
 }
 
-std::string extractVersionFromHtml(const std::string& html) {
-    auto parseVerAt = [&](size_t pos) -> std::string {
-        if (pos >= html.size() || (html[pos] != 'v' && html[pos] != 'V')) return "";
-        size_t i = pos + 1;
-        int dots = 0;
-        std::string ver = "v";
-        while (i < html.size()) {
-            char c = html[i];
-            if (c >= '0' && c <= '9') {
-                ver.push_back(c);
-            } else if (c == '.') {
-                dots++;
-                ver.push_back(c);
-            } else {
-                break;
-            }
-            i++;
-        }
-        return (dots >= 2 && ver.size() > 5) ? ver : "";
-    };
-
-    const char* marker = "\xE5\xB7\xB2\xE5\x8F\x91\xE5\xB8\x83"; // "已发布" in UTF-8
-    size_t mPos = html.find(marker);
-    if (mPos != std::string::npos) {
-        size_t searchStart = (mPos > 32) ? (mPos - 32) : 0;
-        for (size_t i = mPos; i > searchStart; --i) {
-            if (html[i - 1] == 'v' || html[i - 1] == 'V') {
-                std::string v = parseVerAt(i - 1);
-                if (!v.empty()) return v;
-            }
-        }
-    }
-
-    const char* verPrefix = "\xE7\x89\x88\xE6\x9C\xAC "; // "版本 " in UTF-8
-    size_t vPos = html.find(verPrefix);
-    if (vPos != std::string::npos) {
-        std::string v = parseVerAt(vPos + 7);
-        if (!v.empty()) return v;
-    }
-    return "";
-}
-
 /// GET over HTTPS on an existing connection. Returns "" on any non-2xx status or when the body
 /// exceeds UPDATE_MAX_DOWNLOAD_BYTES. WinHTTP follows HTTPS->HTTPS redirects by default (GitHub
 /// release downloads redirect to release-assets.githubusercontent.com) and refuses HTTPS->HTTP.
@@ -883,21 +838,11 @@ DWORD WINAPI updateCheckThreadProc(LPVOID param) {
     auto* res = new UpdateCheckResult();
     res->manual = manual;
 
-    std::wstring ua = std::wstring(L"KuroCat/") + APP_VERSION;
+    std::wstring ua = std::wstring(L"KuroCat-Toolbox/") + APP_VERSION;
     HINTERNET hSession = openWinHttpSession(ua);
     if (hSession) {
         WinHttpSetTimeouts(hSession, 8000, 8000, 8000, 8000);
-        // Release notes are display-only text from the mirror's version.json (they never decide what
-        // gets installed), so they are shown whichever source supplied the version below.
-        std::string mirrorBody;
-        HINTERNET hMirror = WinHttpConnect(hSession, utf8ToWide(kuro_update::MIRROR_HOST).c_str(), INTERNET_DEFAULT_HTTPS_PORT, 0);
-        if (hMirror) {
-            mirrorBody = fetchHttpsPath(hMirror, L"/version.json?sharecode=JVAABIVZ7L");
-            res->notesZh = utf8ToWide(extractFirstJsonStringField(mirrorBody, { "changelog_zh", "notes_zh" }));
-            res->notesEn = utf8ToWide(extractFirstJsonStringField(mirrorBody, { "changelog_en", "notes_en" }));
-            res->notes = utf8ToWide(extractFirstJsonStringField(mirrorBody, { "changelog", "notes", "release_notes", "body" }));
-        }
-        // 1) GitHub Releases: version + the SHA-256 digest GitHub computed for our asset.
+        // GitHub Releases: version + SHA-256 digest + release notes body.
         if (HINTERNET hConnect = WinHttpConnect(hSession, utf8ToWide(kuro_update::GITHUB_API_HOST).c_str(), INTERNET_DEFAULT_HTTPS_PORT, 0)) {
             std::string body = fetchHttpsPath(hConnect, utf8ToWide(kuro_update::GITHUB_API_LATEST_PATH), true);
             kuro_update::ReleaseAsset rel = kuro_update::parseGitHubRelease(body, UPDATE_ASSET_NAME);
@@ -905,39 +850,15 @@ DWORD WINAPI updateCheckThreadProc(LPVOID param) {
                 res->ok = true;
                 res->latestTag = utf8ToWide(rel.tag);
                 res->releaseUrl = utf8ToWide(rel.pageUrl);
-                // Notes in the mirror's version.json may describe a different release than GitHub's latest.
-                if (extractJsonStringField(mirrorBody, "tag_name") != rel.tag) {
-                    res->notesZh.clear();
-                    res->notesEn.clear();
-                    res->notes.clear();
-                }
+                res->notes = utf8ToWide(extractFirstJsonStringField(body, { "body" }));
                 res->hasUpdate = isSemVerNewer(res->latestTag, APP_VERSION);
                 if (rel.verifiable) {
                     res->sha256 = rel.sha256;
                     res->githubPath = rel.githubPath;
-                    res->mirrorPath = rel.mirrorPath;
                 }
             }
             WinHttpCloseHandle(hConnect);
         }
-        // 2) GitHub unreachable (common in mainland China): the mirror may still tell us a newer
-        //    version exists, but without a GitHub digest we only offer the download page.
-        if (!res->ok && hMirror) {
-            std::string tag = extractJsonStringField(mirrorBody, "tag_name");
-            if (tag.empty()) {
-                tag = extractVersionFromHtml(fetchHttpsPath(hMirror, L"/?sharecode=JVAABIVZ7L"));
-                res->notesZh.clear();
-                res->notesEn.clear();
-                res->notes.clear();
-            }
-            if (kuro_update::isSafeVersionTag(tag)) {
-                res->ok = true;
-                res->latestTag = utf8ToWide(tag);
-                res->releaseUrl = UPDATE_MIRROR_PAGE_URL;
-                res->hasUpdate = isSemVerNewer(res->latestTag, APP_VERSION);
-            }
-        }
-        if (hMirror) WinHttpCloseHandle(hMirror);
         WinHttpCloseHandle(hSession);
     }
 
@@ -988,7 +909,6 @@ struct UpdateDownloadThreadParams {
     HWND notifyHwnd;
     std::string expectedSha256;
     std::string githubPath;
-    std::string mirrorPath;
 };
 
 DWORD WINAPI updateDownloadThreadProc(LPVOID param) {
@@ -997,17 +917,16 @@ DWORD WINAPI updateDownloadThreadProc(LPVOID param) {
     const std::string expectedSha = p->expectedSha256;
     const std::pair<const char*, std::string> sources[] = {
         { kuro_update::GITHUB_HOST, p->githubPath },
-        { kuro_update::MIRROR_HOST, p->mirrorPath },
     };
     delete p;
     auto* res = new UpdateDownloadResult();
     std::string exeBytes;
 
-    std::wstring ua = std::wstring(L"KuroCat/") + APP_VERSION;
+    std::wstring ua = std::wstring(L"KuroCat-Toolbox/") + APP_VERSION;
     HINTERNET hSession = openWinHttpSession(ua);
     if (hSession) {
         WinHttpSetTimeouts(hSession, 10000, 10000, 30000, 60000);
-        // Try GitHub first, then the mirror; accept whichever download matches GitHub's SHA-256.
+        // Download from GitHub Releases and verify against GitHub's published SHA-256.
         for (const auto& src : sources) {
             if (src.second.empty()) continue;
             HINTERNET hConnect = WinHttpConnect(hSession, utf8ToWide(src.first).c_str(), INTERNET_DEFAULT_HTTPS_PORT, 0);
@@ -1069,7 +988,7 @@ void startInAppUpdate(AppState& app) {
     }
     app.isUpdating = true;
     auto* params = new UpdateDownloadThreadParams{
-        app.menuOwnerHwnd, app.availableUpdateSha256, app.availableUpdateGithubPath, app.availableUpdateMirrorPath };
+        app.menuOwnerHwnd, app.availableUpdateSha256, app.availableUpdateGithubPath };
     HANDLE hThread = CreateThread(nullptr, 0, updateDownloadThreadProc, params, 0, nullptr);
     if (hThread) {
         CloseHandle(hThread);
@@ -3840,7 +3759,6 @@ void handleUpdateCheckResult(AppState& app, const UpdateCheckResult& res) {
         app.availableUpdateUrl = res.releaseUrl;
         app.availableUpdateSha256 = res.sha256;
         app.availableUpdateGithubPath = res.githubPath;
-        app.availableUpdateMirrorPath = res.mirrorPath;
         if (!res.manual && app.settings.suppressAutoUpdatePrompt) return;
 
         // No Russian notes are published; Russian falls back to the English notes.
@@ -4021,8 +3939,8 @@ void showContextMenu(AppState& app, POINT screenPt) {
            L"\U0001F3A8 Skin Workshop (Create Skins)...", L"\U0001F3A8 Мастерская скинов (создать свой)..."));
 
     AppendMenuW(menu, MF_STRING, CMD_OPEN_WEBSITE,
-        tr(L"\U0001F310 \u8F6F\u4EF6\u5B98\u7F51 (kurocat.cc)",
-           L"\U0001F310 Website (kurocat.cc)", L"\U0001F310 Сайт (kurocat.cc)"));
+        tr(L"\U0001F310 \u9879\u76EE\u4E3B\u9875 (GitHub)",
+           L"\U0001F310 Project Home (GitHub)", L"\U0001F310 Страница проекта (GitHub)"));
 
     AppendMenuW(menu, MF_STRING | (app.settings.levelKeyboard ? MF_CHECKED : 0), CMD_TOGGLE_LEVEL_KEYBOARD,
         tr(L"\u952E\u76D8\u6C34\u5E73\u6446\u653E", L"Level Keyboard", L"Ровная клавиатура"));
@@ -4189,7 +4107,7 @@ void showContextMenu(AppState& app, POINT screenPt) {
             ShellExecuteW(nullptr, L"open", L"https://chanke17.github.io/KuroCat-Workshop/", nullptr, nullptr, SW_SHOWNORMAL);
             break;
         case CMD_OPEN_WEBSITE:
-            ShellExecuteW(nullptr, L"open", L"https://kurocat.cc", nullptr, nullptr, SW_SHOWNORMAL);
+            ShellExecuteW(nullptr, L"open", L"https://github.com/wu-starlight/KuroCat-Toolbox", nullptr, nullptr, SW_SHOWNORMAL);
             break;
         case CMD_OPEN_SKINS_DIR:
             SkinLibrary::ensureDir();

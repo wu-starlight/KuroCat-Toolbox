@@ -1,13 +1,12 @@
 {
-  "identifier": "chanke17-kurocat",
-  "name": "KuroCat MCP",
+  "identifier": "wu-starlight-kurocat-toolbox",
+  "name": "KuroCat-Toolbox MCP",
   "version": "1.5.2",
-  "author": "chanke17",
-  "authorUrl": "https://github.com/chanke17",
+  "author": "wu-starlight",
+  "authorUrl": "https://github.com/wu-starlight",
   "category": "tools",
-  "icon": "https://kurocat.cc/assets/favicon-192.png",
-  "homepage": "https://kurocat.cc/",
-  "description": "Official MCP server for KuroCat (kurocat.cc), the 802 KB native open-source desktop cat pet & Bongo Cat alternative for macOS, Windows, Linux, and UOS. Design custom .kurocat 2.5D skins, author .kurokb mechanical keyboards, and browse or install free creations from the KuroCat Community Plaza.",
+  "homepage": "https://github.com/wu-starlight/KuroCat-Toolbox",
+  "description": "MCP server for KuroCat-Toolbox, the native open-source desktop cat pet & productivity toolbox for macOS, Windows, Linux, and UOS. Design custom .kurocat 2.5D skins, author .kurokb mechanical keyboards, and browse or install free creations from the KuroCat Community Plaza.",
   "tags": [
     "kurocat",
     "desktop-pet",
@@ -22,8 +21,8 @@
   "localizations": [
     {
       "locale": "zh-CN",
-      "name": "KuroCat 桌宠皮肤工坊 MCP",
-      "description": "KuroCat 原生开源桌面萌猫（kurocat.cc）官方 MCP 服务器：让 AI 助手直接为你捏专属 .kurocat 2.5D 猫咪皮肤、定制 .kurokb 机械键盘配色，并实时搜索和一键安装社区广场的免费皮肤与键盘（含小豆泥、怪猎呆猫、狸花猫等）。",
+      "name": "KuroCat-Toolbox 桌宠皮肤工坊 MCP",
+      "description": "KuroCat-Toolbox 原生开源桌面萌猫工具箱 MCP 服务器：让 AI 助手直接为你捏专属 .kurocat 2.5D 猫咪皮肤、定制 .kurokb 机械键盘配色，并实时搜索和一键安装社区广场的免费皮肤与键盘。",
       "tags": [
         "KuroCat",
         "桌面宠物",

@@ -1,9 +1,9 @@
 /* Shown by macOS when asking for Input Monitoring permission. */
-"NSInputMonitoringUsageDescription" = "KuroCat needs Input Monitoring permission to see your keyboard and mouse presses while you type and play games. Input is only used locally to animate the desktop pet and is never recorded or uploaded.";
+"NSInputMonitoringUsageDescription" = "KuroCat-Toolbox needs Input Monitoring permission to see your keyboard and mouse presses while you type and play games. Input is only used locally to animate the desktop pet and is never recorded or uploaded.";
 
 /* Shown by macOS when asking for Files and Folders permission (tools file menu). */
-"NSDesktopFolderUsageDescription" = "KuroCat needs access to your Desktop only to list the files you add to a KuroCat tool menu. Files are read locally and never uploaded.";
-"NSDocumentsFolderUsageDescription" = "KuroCat needs access to your Documents folder only to list the files you add to a KuroCat tool menu. Files are read locally and never uploaded.";
-"NSDownloadsFolderUsageDescription" = "KuroCat needs access to your Downloads folder only to list the files you add to a KuroCat tool menu. Files are read locally and never uploaded.";
-"NSRemovableVolumesUsageDescription" = "KuroCat needs access to removable volumes only to list the files you add to a KuroCat tool menu. Files are read locally and never uploaded.";
-"NSNetworkVolumesUsageDescription" = "KuroCat needs access to network volumes only to list the files you add to a KuroCat tool menu. Files are read locally and never uploaded.";
+"NSDesktopFolderUsageDescription" = "KuroCat-Toolbox needs access to your Desktop only to list the files you add to a KuroCat-Toolbox tool menu. Files are read locally and never uploaded.";
+"NSDocumentsFolderUsageDescription" = "KuroCat-Toolbox needs access to your Documents folder only to list the files you add to a KuroCat-Toolbox tool menu. Files are read locally and never uploaded.";
+"NSDownloadsFolderUsageDescription" = "KuroCat-Toolbox needs access to your Downloads folder only to list the files you add to a KuroCat-Toolbox tool menu. Files are read locally and never uploaded.";
+"NSRemovableVolumesUsageDescription" = "KuroCat-Toolbox needs access to removable volumes only to list the files you add to a KuroCat-Toolbox tool menu. Files are read locally and never uploaded.";
+"NSNetworkVolumesUsageDescription" = "KuroCat-Toolbox needs access to network volumes only to list the files you add to a KuroCat-Toolbox tool menu. Files are read locally and never uploaded.";

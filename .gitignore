@@ -1,5 +1,6 @@
 .DS_Store
 KuroCat.app/
+KuroCat-Toolbox.app/
 LiveDemos/
 windows/*.exe
 windows/build/
@@ -11,3 +12,4 @@ linux/*.tar.gz
 preview.png
 preview_siamese.png
 *.log
+.worktrees/

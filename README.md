@@ -1,25 +1,21 @@
 <div align="center">
 
-# 🐱 KuroCat
+# 🐱 KuroCat-Toolbox
 
-**Ultra-Lightweight Native Desktop Cat Pet · Full-State Keyboard & Mouse Overlay (macOS / Windows / Linux / UOS)**
+**Native Desktop Cat Pet & Productivity Toolbox · Full-State Keyboard & Mouse Overlay (macOS / Windows / Linux / UOS)**
 
 <p>
-  <a href="https://github.com/chanke17/KuroCat/releases/latest"><img src="https://img.shields.io/github/v/release/chanke17/KuroCat?style=flat-square&color=1f6feb&label=Release" alt="Latest Release"/></a>
-  <a href="https://github.com/chanke17/KuroCat/releases"><img src="https://img.shields.io/github/downloads/chanke17/KuroCat/total?style=flat-square&color=2ea44f&label=Downloads" alt="Total Downloads"/></a>
-  <a href="https://github.com/chanke17/KuroCat/stargazers"><img src="https://img.shields.io/github/stars/chanke17/KuroCat?style=flat-square&color=e3b341&label=Stars" alt="GitHub Stars"/></a>
+  <a href="https://github.com/wu-starlight/KuroCat-Toolbox/releases/latest"><img src="https://img.shields.io/github/v/release/wu-starlight/KuroCat-Toolbox?style=flat-square&color=1f6feb&label=Release" alt="Latest Release"/></a>
+  <a href="https://github.com/wu-starlight/KuroCat-Toolbox/releases"><img src="https://img.shields.io/github/downloads/wu-starlight/KuroCat-Toolbox/total?style=flat-square&color=2ea44f&label=Downloads" alt="Total Downloads"/></a>
+  <a href="https://github.com/wu-starlight/KuroCat-Toolbox/stargazers"><img src="https://img.shields.io/github/stars/wu-starlight/KuroCat-Toolbox?style=flat-square&color=e3b341&label=Stars" alt="GitHub Stars"/></a>
   <img src="https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20UOS-555555?style=flat-square" alt="Platforms"/>
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/chanke17/KuroCat?style=flat-square&color=8957e5" alt="MIT License"/></a>
-  <a href="https://signpath.io/"><img src="https://img.shields.io/badge/Code%20Signing-SignPath.io-0098ff?style=flat-square" alt="Code Signing by SignPath.io"/></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/wu-starlight/KuroCat-Toolbox?style=flat-square&color=8957e5" alt="MIT License"/></a>
 </p>
 
 <p>
   <b>English</b> | <a href="README.zh-CN.md">简体中文</a> | <a href="README.ru.md">Русский</a> ·
-  <a href="https://kurocat.cc/en/">🌐 Official Site (Live Demo)</a> ·
   <a href="https://workshop.kurocat.cc/">🎨 Skin Workshop &amp; Plaza</a> ·
-  <a href="https://kurocat.cc/obs-guide/">🎥 OBS Overlay Guide</a> ·
-  <a href="https://github.com/chanke17/KuroCat/releases/latest">⬇️ Download Latest</a> ·
-  <a href="https://kurocat-download.app.workbuddy.host/?sharecode=JVAABIVZ7L">⚡ Mirror (faster in mainland China)</a>
+  <a href="https://github.com/wu-starlight/KuroCat-Toolbox/releases/latest">⬇️ Download Latest</a>
 </p>
 
 <p>
@@ -28,44 +24,41 @@
   <img src="assets/demo_combo.gif" width="265" alt="Typing + dragging mouse + 3rd key with hind paw"/>
 </p>
 
-<sub>Native macOS (Swift + CoreGraphics + IOHIDManager) · Windows (C++17 + GDI+ + Raw Input) · Linux / UOS (C++17 + GTK3/Cairo + XInput2/evdev)</sub>
+<sub>Native macOS (Swift + CoreGraphics + IOHIDManager + Rust image-core) · Windows (C++17 + GDI+ + Raw Input) · Linux / UOS (C++17 + GTK3/Cairo + XInput2/evdev)</sub>
 
 </div>
 
 ---
 
-## 💡 Why KuroCat?
+## 🧰 Built-in Toolbox (macOS)
 
-| Feature | 🐱 KuroCat | Electron / Web-based Pets |
-| :--- | :--- | :--- |
-| **Binary Size** | **~802 KB** (single dependency-free Windows `.exe`) | 80 MB – 150 MB+ (bundled Chromium) |
-| **Resource Usage** | Native Swift / C++17, adaptive 30/20/10 fps idle throttling | Heavy background renderer process |
-| **In-Game Input** | **True NKRO hardware capture**, works in DirectX / Vulkan games | Often blocked by IME, game focus, or UAC |
-| **2.5D Animation** | Live2D-style spherical head tracking + hunting boba eyes + long-cat drag | Static sprite swaps |
-| **Skins & AI** | Online [2.5D Skin Workshop](https://workshop.kurocat.cc/) + [AI MCP Server](mcp/README.md) | Manual image/asset editing |
-| **Privacy** | **100% local in-memory processing**, zero keystroke logging | Closed-source or telemetry-heavy |
+Hover over the cat (or press global shortcuts) to summon an unobtrusive native utility rail alongside your desktop pet:
+
+- **📂 Quick File Menu**: Instant cascading menus for your favorite folders and apps, with `⌘` copy path, `⌥` open in Terminal, symlink/alias resolution, and `⌃⌥M` global shortcut.
+- **📝 Sticky Notes v2** *(macOS 15+)*: Zero-clutter floating note deck (`⌃⌥N`) with live Markdown hiding, interactive checkboxes, 8 paper tints, single-card tear-off pinning, 10s undo-delete, archive/search manager, inline images, and quick capture (`⇧⌘Space`).
+- **📋 Clipboard History** *(macOS 14+)*: Local-only clipboard manager (`⌃⌥V`) for text, RTF/HTML, images, and files with privacy filtering, instant fuzzy/regex search, pinning, side preview, and optional auto-paste.
+- **✂️ Snipaste-Style Screenshot & Pin** *(macOS 14+)*: Native `ScreenCaptureKit` Retina capture (`⌃⌥A`) with window snapping, pixel magnifier/color picker, 9 re-editable vector annotations, and up to 32 pinned floating image windows.
+- **🖼️ Offline Image Processor** *(Apple Silicon `arm64`)*: Native Squoosh-style split-view comparison & batch exporter powered by a local Rust engine (`MozJPEG`, `OxiPNG`, `ExoQuant` PNG-8, Lanczos3/Catmull-Rom resize, automatic EXIF orientation & metadata stripping).
+
+See [docs/tools-module.md](docs/tools-module.md) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for architecture details and third-party attributions.
 
 ---
 
-## ✨ Highlights
+## ✨ Desktop Pet Highlights
 
 - **🎮 Full-State Input Capture for Typing & Gaming (True NKRO)**
   - **macOS**: Dual-layer `IOHIDManager` (kernel HID layer) + `CGEventTap`, unaffected by IME switching. Supports holding `WASD`, combos, standalone modifiers (`⌘ / ⇧ / ⌥ / ⌃ / Fn`), arrow keys, and `F1–F12`.
   - **Windows**: Native `Raw Input API (RIDEV_INPUTSINK)` hardware scan-code capture—tracks keystrokes and mouse micro-movements even inside DirectX/Vulkan games.
   - **Linux & UOS / Kylin**: Dual-layer `XInput2` + kernel `evdev`. **Works out of the box without `sudo` on UOS / Deepin / Ubuntu X11**; on Wayland, add your user to the `input` group.
 - **🌀 2.5D Spherical Head Tracking & Hunting Boba Eyes**
-  - Head, ears, eyes, and whiskers rotate with realistic 2.5D spherical perspective toward your cursor. Keyboard and mouse face the cat 180°, matching your natural left-hand keyboard / right-hand mouse posture.
+  - Head, ears, eyes, and whiskers rotate with realistic 2.5D spherical perspective toward your cursor.
   - Shake your mouse fast to trigger **Hunting Mode**: pupils dilate into huge round boba eyes with highlights, crouching low and wagging its tail faster.
 - **🐾 Fun Interactive Details**
-  - **3-Key Hind Paw & 4-Key Tail Press**: Hold 3 or 4 keys simultaneously and the cat lifts its hind paw or curls its tail to press the extra key!
-  - **Keyboard Marquee Backlight**: A comet-like RGB chase light sweeps diagonally across the keyboard—faster and longer with more keys held (individually toggleable).
-  - **Petting & Sleep**: Stroke the cat's head for cozy closed eyes `— —` and shimmer particles; leave it idle to fall asleep with floating `z`s.
-  - **Click-Through & Launch at Login**: Transparent areas pass clicks through automatically; toggle **Full Click-Through** for competitive gaming, **Launch at Login**, and auto-update notifications.
+  - **3-Key Hind Paw & 4-Key Tail Press**, **Gamepad Mode** (Xbox / PlayStation / Switch), **Music Headphones**, **Keyboard Marquee Backlight**, **Petting & Sleep**, and **Full Click-Through**.
 - **🎨 Skins, Themes & Stats**
-  - Built-in skins (Classic Black, Siamese, American Shorthair, Orange & White, Brown Mackerel Tabby) plus community `.kurocat` skins & `.kurokb` keyboards.
-  - 3 keyboard themes, 6+ eye colors, 5 scale levels, daily keystroke counter, and live KPM stats.
+  - Built-in skins (Classic Black, Siamese, American Shorthair, Orange & White, Brown Mackerel Tabby) plus compatible community `.kurocat` skins & `.kurokb` keyboards from the [Skin Workshop & Plaza](https://workshop.kurocat.cc/).
 - **🌍 Three UI Languages**: 简体中文 / English / Русский, switchable in **Settings → Language** on every platform.
-- **🔐 Verified Updates**: the in-app updater installs a release only when its SHA-256 matches the digest GitHub publishes for it (the China mirror is just a faster download source).
+- **🔐 Verified Updates**: The in-app updater installs a release only when its SHA-256 matches the digest published by GitHub Releases (and verifies the macOS code signature).
 
 <details>
 <summary><b>🖼️ Built-in Skin 6-State Previews (Click to expand)</b></summary>
@@ -89,12 +82,13 @@
 
 ## 📦 Download & Run
 
-Grab the latest pre-built binaries from **[GitHub Releases](https://github.com/chanke17/KuroCat/releases/latest)**:
+Grab the latest pre-built binaries from **[GitHub Releases](https://github.com/wu-starlight/KuroCat-Toolbox/releases/latest)**:
 
 ### 🍎 macOS (Universal: Apple Silicon & Intel · macOS 11+)
-1. Download `KuroCat-macOS-universal.zip`, unzip, and drag `KuroCat.app` into **Applications** (menu bar app, no Dock icon).
-2. Click the bottom prompt pill to enable `KuroCat` in **System Settings → Privacy & Security → Input Monitoring**, then click **Restart KuroCat** from the menu bar.
+1. Download `KuroCat-Toolbox-macOS-universal.zip`, unzip, and drag `KuroCat-Toolbox.app` into **Applications** (menu bar app, no Dock icon).
+2. Click the bottom prompt pill to enable `KuroCat-Toolbox` in **System Settings → Privacy & Security → Input Monitoring**, then restart the app from the menu bar.
 3. While **Full Click-Through** is active, use the menu bar icon or **hold `⌥ Option` to right-click / drag**.
+4. *(Existing KuroCat users)*: `KuroCat-Toolbox` uses an independent bundle ID (`com.wu-starlight.kurocat-toolbox`) so it can coexist with upstream `KuroCat`, while keeping data compatibility with `~/Library/Application Support/KuroCat`.
 
 <details>
 <summary>🛠️ Build from source on macOS</summary>
@@ -102,24 +96,20 @@ Grab the latest pre-built binaries from **[GitHub Releases](https://github.com/c
 ```bash
 chmod +x build.sh
 ./build.sh
-open KuroCat.app
+open KuroCat-Toolbox.app
 ```
 
 </details>
 
 ### 🪟 Windows (Windows 7 SP1 / 8 / 10 / 11 x64)
-1. Download the single-file `KuroCat-Windows-x64.exe` (~**802 KB**, zero external runtime dependencies). Double-click to run; lives in the system tray.
-2. While **Full Click-Through** is active, exit or open the menu anytime via:
-   - Global hotkey: **`Ctrl + Alt + Shift + P`**;
-   - Temporary unlock: hold **`Alt`** and right-click / drag the cat;
-   - System tray icon, or **double-click `KuroCat.exe` again** to reset click-through and open the menu.
+1. Download the single-file `KuroCat-Toolbox-Windows-x64.exe` (zero external runtime dependencies). Double-click to run; lives in the system tray.
+2. While **Full Click-Through** is active, exit or open the menu anytime via **`Ctrl + Alt + Shift + P`**, holding **`Alt`**, or clicking the tray icon.
 
 <details>
 <summary>❓ Windows FAQ & Build from Source</summary>
 
-- **Follows mouse but not keyboard in a game?** Games running as Administrator isolate keystrokes from normal apps. Right-click the cat → **Restart as administrator** (or enable **Run as Admin on Manual Launch**).
+- **Follows mouse but not keyboard in a game?** Right-click the cat → **Restart as administrator**.
 - **Cat disappears in-game?** Switch the game from *Exclusive Fullscreen* to *Borderless / Windowed Fullscreen*.
-- **Still prompted to update after downloading?** An older process was still running; newer builds auto-close older instances on launch.
 
 **Build from source (MSVC / MinGW / CMake):**
 ```bat
@@ -134,18 +124,17 @@ cmake -B build && cmake --build build --config Release
 ### 🐧 Linux & UOS / Kylin (x86_64 & ARM64)
 Supports **Ubuntu 20.04+ / Debian 11+ / Deepin / UOS / Kylin / Arch / Fedora**:
 
-1. **No-password install (recommended on UOS / Kylin)**: extract `KuroCat-Linux-x86_64.tar.gz` or `KuroCat-Linux-arm64.tar.gz` and run `bash install.sh` (installs to `~/.local` without `sudo`; `bash uninstall.sh` removes it).
+1. **No-password install (recommended on UOS / Kylin)**: extract `KuroCat-Toolbox-Linux-x86_64.tar.gz` or `KuroCat-Toolbox-Linux-arm64.tar.gz` and run `bash install.sh` (installs to `~/.local` without `sudo`; `bash uninstall.sh` removes it).
 2. **`.deb` package**:
    ```bash
-   sudo apt install ./KuroCat-Linux-amd64.deb
+   sudo apt install ./KuroCat-Toolbox-Linux-amd64.deb
    ```
 
 <details>
 <summary>❓ Linux / Wayland / Build from Source</summary>
 
 - **Wayland sessions**: Run `sudo usermod -aG input $USER` once and re-login to enable kernel-level `evdev` capture.
-- **Kylin blocks `.deb` install?** Set *Security Center → App Protection / Execution Control* to Warn or Off, or use `install.sh`.
-- **Build from source (including LoongArch)**:
+- **Build from source**:
   ```bash
   sudo apt install g++ pkg-config libgtk-3-dev libcairo2-dev libx11-dev libxi-dev
   cd linux && chmod +x build.sh build_deb.sh
@@ -157,36 +146,35 @@ Supports **Ubuntu 20.04+ / Debian 11+ / Deepin / UOS / Kylin / Arch / Fedora**:
 
 ---
 
-## 🌐 Ecosystem & Tools
+## 🌐 Ecosystem & Docs
 
 | Resource | Link | Description |
 | :--- | :--- | :--- |
-| **Official Website** | [kurocat.cc/en/](https://kurocat.cc/en/) · [中文](https://kurocat.cc/) | Interactive 2.5D web pet demo, SHA-256 verified downloads & FAQ |
-| **Skin Workshop & Plaza** | [workshop.kurocat.cc](https://workshop.kurocat.cc/) | Browser-based 2.5D skin editor + free `.kurocat` skins & `.kurokb` keyboards |
-| **OBS Streaming Guide** | [kurocat.cc/obs-guide](https://kurocat.cc/obs-guide/) | Transparent window capture, `#00FF00` green screen & gaming click-through setup |
-| **KuroCat MCP Server** | [mcp/README.md](mcp/README.md) | Zero-dependency Node.js MCP server for Claude, Cursor & Antigravity to generate and install skins |
-| **Skin Format Spec** | [English](docs/skin-format.en.md) · [中文](docs/skin-format.md) · [Русский](docs/skin-format.ru.md) | `.kurocat` v1 schema reference & coordinate diagram |
+| **Skin Workshop & Plaza** | [workshop.kurocat.cc](https://workshop.kurocat.cc/) | Browser-based 2.5D skin editor + free `.kurocat` skins & `.kurokb` keyboards (upstream community ecosystem) |
+| **Toolbox Architecture** | [docs/tools-module.md](docs/tools-module.md) | Configuration protocol and module design for File Menu, Sticky Notes, Clipboard, Screenshot, and Image Processor |
+| **KuroCat-Toolbox MCP Server** | [mcp/README.md](mcp/README.md) | Zero-dependency Node.js MCP server for Claude, Cursor & Antigravity to generate and install skins |
+| **Skin Format Spec** | [English](docs/skin-format.en.md) · [中文](docs/skin-format.md) · [Русский](docs/skin-format.ru.md) | `.kurocat` v1/v2 schema reference & coordinate diagram |
 
 ---
 
 ## 🤝 Contributing
 
-- **Submit Skins & Keyboards**: Open a PR on [KuroCat-Workshop](https://github.com/chanke17/KuroCat-Workshop) to publish your `.kurocat` or `.kurokb` creations to the Community Plaza.
-- **Code & Bug Reports**: Contributions are welcome via [Issues](https://github.com/chanke17/KuroCat/issues) and Pull Requests!
+- **Code & Bug Reports**: Contributions are welcome via [Issues](https://github.com/wu-starlight/KuroCat-Toolbox/issues) and Pull Requests!
+- **Community Skins & Keyboards**: Compatible `.kurocat` / `.kurokb` creations can be shared via [KuroCat-Workshop](https://github.com/chanke17/KuroCat-Workshop).
 
 <details>
 <summary><b>📁 Project Structure</b></summary>
 
 ```text
-KuroCat/
-├── Sources/                    # macOS native Swift source (Universal)
-├── Resources/                  # macOS Info.plist & AppIcon.icns
+KuroCat-Toolbox/
+├── Sources/                    # macOS native Swift source (Pet + Toolbox)
+├── Resources/                  # macOS Info.plist, localizations & icons
 ├── build.sh                    # macOS universal build script
 ├── windows/                    # Windows native C++17 (Win32 + GDI+ + Raw Input)
 ├── linux/                      # Linux & UOS native C++17 (GTK3 + Cairo + XInput2 + evdev)
-├── shared/                     # Shared code: skin format, update verification, UI language
+├── shared/                     # Shared C++/Rust code: rig, skins, update verification, image-core
 ├── mcp/                        # Zero-dependency Node.js MCP Server
-├── docs/                       # Skin format specification & screenshots
+├── docs/                       # Specifications & design documents
 └── .github/workflows/build.yml # Multi-platform automated release workflow
 ```
 
@@ -194,23 +182,12 @@ KuroCat/
 
 ---
 
-## 🔒 Privacy & Code Signing
+## 🔒 Privacy
 
-- **Privacy**: All keyboard and mouse signals are processed **strictly in local memory in real time**—no keystrokes are ever logged or saved. Aside from checking for updates, KuroCat makes zero network requests.
-- **Code Signing Policy**: Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
-  - **Committers & Reviewers**: Project maintainers of `chanke17/KuroCat` (reproducibly built via GitHub Actions).
-  - **Approvers**: Repository owner (`chanke17`).
+All keyboard, mouse, clipboard, sticky note, screenshot, and image processing operations run **100% locally**—no keystrokes, notes, clipboard history, or images are ever uploaded. Aside from optional GitHub Release update checks, KuroCat-Toolbox makes zero network requests.
 
-## ⭐ Star History
+## 🙏 Acknowledgments & License
 
-<a href="https://star-history.com/#chanke17/KuroCat&Date">
- <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=chanke17/KuroCat&type=Date&theme=dark" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=chanke17/KuroCat&type=Date" />
-   <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=chanke17/KuroCat&type=Date" width="600" />
- </picture>
-</a>
-
-## 📄 License
-
-Released under the [MIT License](LICENSE).
+- Originally forked from **[chanke17/KuroCat](https://github.com/chanke17/KuroCat)** (MIT License).
+- Built-in tools include adaptations/dependencies from open-source projects (Noty, Maccy, SuperMenu, MozJPEG, OxiPNG, ExoQuant, etc.); see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for full notices.
+- Released under the [MIT License](LICENSE).

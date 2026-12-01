@@ -36,10 +36,10 @@
    - 若皮肤格式或上限升级（如 `formatVersion 2`、`minAppVersion`），必须**先发布桌宠新版本，再上线皮肤工坊**。
 
 5. **【红线 · 安全】自动更新必须校验后才能安装**
-   - 唯一可信来源是 GitHub Release（`chanke17/KuroCat`）：`/repos/chanke17/KuroCat/releases/latest` 为每个资源返回 `"digest": "sha256:<hex>"`。
-   - 安装包可从 GitHub 或 WorkBuddy 镜像下载，但**只有 SHA-256 与 GitHub 公布的 digest 一致时才允许安装**；下载地址由常量 + 校验过的版本号拼出，**绝不使用 JSON 里返回的 URL**。
-   - GitHub 不可达时，镜像 `version.json` 只能「提示有新版」，点击更新只打开下载页，**绝不安装未校验的文件**。
-   - macOS 额外校验解压出的 `KuroCat.app` 代码签名（正式签名版需与当前 App 的 designated requirement 一致）；**禁止再用 `osascript … with administrator privileges` 提权替换**，目录不可写时改为打开下载页。
+   - 唯一可信来源是 GitHub Release（`wu-starlight/KuroCat-Toolbox`）：`/repos/wu-starlight/KuroCat-Toolbox/releases/latest` 为每个资源返回 `"digest": "sha256:<hex>"`。
+   - 安装包仅从 GitHub Release 下载，且**只有 SHA-256 与 GitHub 公布的 digest 一致时才允许安装**；下载地址由常量 + 校验过的版本号拼出，**绝不使用 JSON 里返回的 URL**。
+   - 若某版本未提供 SHA-256 digest，点击更新只打开下载页，**绝不安装未校验的文件**。
+   - macOS 额外校验解压出的 `KuroCat-Toolbox.app` 代码签名（正式签名版需与当前 App 的 designated requirement 一致）；**禁止再用 `osascript … with administrator privileges` 提权替换**，目录不可写时改为打开下载页。
    - 共享实现：`shared/UpdateVerify.hpp`（Windows / Linux），测试：`tests/update-verify/update_verify_test.cpp`。
 
 6. **【红线 · 提交前校验】**
@@ -75,7 +75,12 @@
 
 ## 三、历史版本更新与 Bug 修复全量记录
 
-### 未发布（Tools 模块，macOS）
+### 未发布（独立品牌 `KuroCat-Toolbox` & Tools 模块，macOS）
+
+#### 独立项目重塑（`KuroCat-Toolbox`）
+- 仓库与独立品牌迁移至 `wu-starlight/KuroCat-Toolbox`，按 MIT 协议保留原作者版权声明（`LICENSE` 保留 `Copyright (c) 2026 chanke17` 并追加 `wu-starlight`）并在多语言 README 标注致谢溯源。
+- **三端应用标识与自动更新**：macOS App 改为 `KuroCat-Toolbox.app` / Bundle ID `com.wu-starlight.kurocat-toolbox`（继续兼容 `~/Library/Application Support/KuroCat` 数据目录）、LaunchAgent 改为 `com.wu-starlight.kurocat-toolbox.plist`；Windows `app.manifest` / `resource.rc` 与 Linux `build_deb.sh` / `kurocat.desktop` 同步改名；三端自动更新与 `shared/UpdateVerify.hpp` 指向 `wu-starlight/KuroCat-Toolbox` 并移除原作者 WorkBuddy 镜像与 `kurocat.cc` 官网入口，保留社区皮肤工坊（`workshop.kurocat.cc`）兼容。
+- **CI 与清理**：`.github/workflows/build.yml` 发布产物改为 `KuroCat-Toolbox-*`；停用并移除原作者 `.github/workflows/pages.yml`、`scripts/homepage/` 及 `homepage/` 官网静态资源（保留 `homepage/pet/renderer.js` 与 `homepage/pet/spec.js` 以维持 `check-rig.sh` 校验）。
 
 #### 可扩展工具框架
 - 新增 `Sources/Tools/`：配置模型与注册表、原生文件菜单、悬停工具 rail、Carbon 全局快捷键、快捷键录制控件。

@@ -35,12 +35,12 @@ Priority: optional
 Architecture: ${ARCH}
 Installed-Size: ${INSTALLED_KB}
 Depends: libc6 (>= 2.28), libgtk-3-0 (>= 3.22) | libgtk-3-0t64, libcairo2, libx11-6, libxi6
-Maintainer: chanke17 <chanke17@users.noreply.github.com>
-Homepage: https://github.com/chanke17/KuroCat
-Description: KuroCat native desktop keyboard & mouse cat pet
+Maintainer: wu-starlight <wu-starlight@users.noreply.github.com>
+Homepage: https://github.com/wu-starlight/KuroCat-Toolbox
+Description: KuroCat-Toolbox native desktop keyboard & mouse cat pet
  Lightweight 60fps transparent desktop pet supporting full-state keyboard and
  mouse capture for typing and gaming (XInput2 + evdev), 2.5D head tracking,
- hunting dilated eyes, petting interactions, and Black/Siamese skins.
+ hunting dilated eyes, petting interactions, and custom skins.
  Compatible with Ubuntu, Debian, Deepin, UnionTech UOS, and Kylin OS.
 EOF
 
@@ -48,6 +48,6 @@ EOF
 chmod -R u=rwX,go=rX "$PKG_DIR"
 chmod 755 "$PKG_DIR/usr/bin/kurocat"
 
-OUT_DEB="$ROOT/KuroCat-Linux-${ARCH}.deb"
+OUT_DEB="$ROOT/KuroCat-Toolbox-Linux-${ARCH}.deb"
 dpkg-deb --build --root-owner-group "$PKG_DIR" "$OUT_DEB"
 echo "==> Packaged Debian/UOS installer: $OUT_DEB ($(du -h "$OUT_DEB" | cut -f1))"

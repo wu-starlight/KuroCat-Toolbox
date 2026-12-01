@@ -1,6 +1,6 @@
-# KuroCat MCP Server (`kurocat-mcp`)
+# KuroCat-Toolbox MCP Server (`kurocat-mcp`)
 
-Official **Model Context Protocol (MCP)** server for **[KuroCat](https://kurocat.cc/)** — the 802 KB native open-source desktop cat pet for macOS, Windows, Linux, and UnionTech UOS.
+**Model Context Protocol (MCP)** server for **[KuroCat-Toolbox](https://github.com/wu-starlight/KuroCat-Toolbox)** — a native open-source desktop cat pet & productivity toolbox for macOS, Windows, Linux, and UnionTech UOS.
 
 Zero external npm dependencies (pure Node.js 18+ ESM). Connect any MCP-compatible AI client (Claude Desktop, Cursor, Windsurf, LobeChat, Antigravity) to design custom `.kurocat` v1 cat skins, author `.kurokb` 65% mechanical keyboard themes, and browse or install free creations directly from the **[KuroCat Community Plaza](https://workshop.kurocat.cc/)**.
 
@@ -22,8 +22,8 @@ Zero external npm dependencies (pure Node.js 18+ ESM). Connect any MCP-compatibl
 ### Alternative: Run from Source
 
 ```bash
-git clone https://github.com/chanke17/KuroCat.git
-node KuroCat/mcp/server.mjs
+git clone https://github.com/wu-starlight/KuroCat-Toolbox.git
+node KuroCat-Toolbox/mcp/server.mjs
 ```
 
 ```json
@@ -31,7 +31,7 @@ node KuroCat/mcp/server.mjs
   "mcpServers": {
     "kurocat": {
       "command": "node",
-      "args": ["/path/to/KuroCat/mcp/server.mjs"]
+      "args": ["/path/to/KuroCat-Toolbox/mcp/server.mjs"]
     }
   }
 }
@@ -52,8 +52,6 @@ node KuroCat/mcp/server.mjs
 - **Resources**: `kurocat://spec/skin-format` · `kurocat://plaza/catalog`
 - **Prompts**: `design_my_cat` · `design_matching_setup`
 
-## Official Links
-- Website: https://kurocat.cc/ (Chinese) · https://kurocat.cc/en/ (English)
-- OBS & Streaming Setup Guide: https://kurocat.cc/obs-guide/
+## Links
 - Online Skin Workshop & Community Plaza: https://workshop.kurocat.cc/
-- Source Code: https://github.com/chanke17/KuroCat
+- Source Code: https://github.com/wu-starlight/KuroCat-Toolbox

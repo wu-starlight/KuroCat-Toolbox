@@ -1,11 +1,10 @@
 #!/usr/bin/env node
 /**
- * KuroCat MCP Server (Model Context Protocol, JSON-RPC 2.0 over stdio)
+ * KuroCat-Toolbox MCP Server (Model Context Protocol, JSON-RPC 2.0 over stdio)
  * Zero external runtime dependencies — Node.js 18+ ESM.
  *
- * Official Homepage: https://kurocat.cc/
  * Skin Workshop & Plaza: https://workshop.kurocat.cc/
- * Repository: https://github.com/chanke17/KuroCat
+ * Repository: https://github.com/wu-starlight/KuroCat-Toolbox
  */
 
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
@@ -423,11 +422,10 @@ const PROMPTS = [
   },
 ];
 
-const SPEC_SUMMARY_MD = `# KuroCat .kurocat v1 & .kurokb Specification
+const SPEC_SUMMARY_MD = `# KuroCat-Toolbox .kurocat v1 & .kurokb Specification
 
-Official Website: https://kurocat.cc/
 Skin Workshop & Plaza: https://workshop.kurocat.cc/
-Full Spec: https://github.com/chanke17/KuroCat/blob/main/docs/skin-format.md
+Full Spec: https://github.com/wu-starlight/KuroCat-Toolbox/blob/main/docs/skin-format.md
 
 ## .kurocat v1 Top-Level Fields
 - formatVersion: 1 (required)
@@ -733,7 +731,7 @@ async function handleMessage(msg) {
           },
           serverInfo: SERVER_INFO,
           instructions:
-            "KuroCat MCP Server connects AI assistants with the KuroCat native desktop cat pet (https://kurocat.cc/) and Skin Workshop (https://workshop.kurocat.cc/). Use browse_community_plaza to discover community skins, generate_cat_skin / generate_keyboard_theme to create custom assets, and install_community_asset to install directly into KuroCat.",
+            "KuroCat-Toolbox MCP Server connects AI assistants with KuroCat-Toolbox (https://github.com/wu-starlight/KuroCat-Toolbox) and the Skin Workshop (https://workshop.kurocat.cc/). Use browse_community_plaza to discover community skins, generate_cat_skin / generate_keyboard_theme to create custom assets, and install_community_asset to install directly into KuroCat.",
         },
       };
     }

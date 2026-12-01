@@ -1,24 +1,21 @@
 <div align="center">
 
-# 🐱 KuroCat
+# 🐱 KuroCat-Toolbox
 
-**Сверхлёгкий нативный котик для рабочего стола · реагирует на всю клавиатуру и мышь (macOS / Windows / Linux / UOS)**
+**Нативный котик для рабочего стола и набор полезных инструментов (macOS / Windows / Linux / UOS)**
 
 <p>
-  <a href="https://github.com/chanke17/KuroCat/releases/latest"><img src="https://img.shields.io/github/v/release/chanke17/KuroCat?style=flat-square&color=1f6feb&label=Release" alt="Последний релиз"/></a>
-  <a href="https://github.com/chanke17/KuroCat/releases"><img src="https://img.shields.io/github/downloads/chanke17/KuroCat/total?style=flat-square&color=2ea44f&label=Downloads" alt="Всего загрузок"/></a>
-  <a href="https://github.com/chanke17/KuroCat/stargazers"><img src="https://img.shields.io/github/stars/chanke17/KuroCat?style=flat-square&color=e3b341&label=Stars" alt="Звёзды на GitHub"/></a>
+  <a href="https://github.com/wu-starlight/KuroCat-Toolbox/releases/latest"><img src="https://img.shields.io/github/v/release/wu-starlight/KuroCat-Toolbox?style=flat-square&color=1f6feb&label=Release" alt="Последний релиз"/></a>
+  <a href="https://github.com/wu-starlight/KuroCat-Toolbox/releases"><img src="https://img.shields.io/github/downloads/wu-starlight/KuroCat-Toolbox/total?style=flat-square&color=2ea44f&label=Downloads" alt="Всего загрузок"/></a>
+  <a href="https://github.com/wu-starlight/KuroCat-Toolbox/stargazers"><img src="https://img.shields.io/github/stars/wu-starlight/KuroCat-Toolbox?style=flat-square&color=e3b341&label=Stars" alt="Звёзды на GitHub"/></a>
   <img src="https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20UOS-555555?style=flat-square" alt="Платформы"/>
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/chanke17/KuroCat?style=flat-square&color=8957e5" alt="Лицензия MIT"/></a>
-  <a href="https://signpath.io/"><img src="https://img.shields.io/badge/Code%20Signing-SignPath.io-0098ff?style=flat-square" alt="Подпись кода — SignPath.io"/></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/wu-starlight/KuroCat-Toolbox?style=flat-square&color=8957e5" alt="Лицензия MIT"/></a>
 </p>
 
 <p>
   <a href="README.md">English</a> | <a href="README.zh-CN.md">简体中文</a> | <b>Русский</b> ·
-  <a href="https://kurocat.cc/en/">🌐 Официальный сайт (демо в браузере)</a> ·
   <a href="https://workshop.kurocat.cc/">🎨 Мастерская и галерея скинов</a> ·
-  <a href="https://kurocat.cc/obs-guide/">🎥 Гайд по OBS</a> ·
-  <a href="https://github.com/chanke17/KuroCat/releases/latest">⬇️ Скачать</a>
+  <a href="https://github.com/wu-starlight/KuroCat-Toolbox/releases/latest">⬇️ Скачать</a>
 </p>
 
 <p>
@@ -27,44 +24,33 @@
   <img src="assets/demo_combo.gif" width="265" alt="Набор текста + мышь + третья клавиша задней лапой"/>
 </p>
 
-<sub>Нативно: macOS (Swift + CoreGraphics + IOHIDManager) · Windows (C++17 + GDI+ + Raw Input) · Linux / UOS (C++17 + GTK3/Cairo + XInput2/evdev)</sub>
+<sub>Нативно: macOS (Swift + CoreGraphics + IOHIDManager + Rust image-core) · Windows (C++17 + GDI+ + Raw Input) · Linux / UOS (C++17 + GTK3/Cairo + XInput2/evdev)</sub>
 
 </div>
 
 ---
 
-## 💡 Почему KuroCat?
+## 🧰 Встроенные инструменты (macOS)
 
-| Что сравниваем | 🐱 KuroCat | Питомцы на Electron / Web |
-| :--- | :--- | :--- |
-| **Размер** | **~802 КБ** (один `.exe` для Windows без зависимостей) | 80–150 МБ и больше (встроенный Chromium) |
-| **Нагрузка** | Нативные Swift / C++17, в простое частота кадров снижается до 30/20/10 fps | Тяжёлый фоновый процесс рендеринга |
-| **Ввод в играх** | **Настоящий аппаратный NKRO**, работает в играх на DirectX / Vulkan | Часто мешают IME, фокус игры или UAC |
-| **2.5D-анимация** | Поворот головы по сфере как в Live2D + охотничьи глаза + «длинный кот» при перетаскивании | Простая смена картинок |
-| **Скины и ИИ** | Онлайн-[мастерская 2.5D-скинов](https://workshop.kurocat.cc/) + [MCP-сервер для ИИ](mcp/README.md) | Ручное редактирование картинок |
-| **Приватность** | **Всё обрабатывается локально в памяти**, нажатия нигде не записываются | Закрытый код или телеметрия |
+Наведите курсор на котика (или нажмите глобальное сочетание клавиш), чтобы открыть компактную нативную панель инструментов:
+
+- **📂 Быстрое меню файлов**: каскадное меню для любимых папок и приложений (`⌃⌥M`), копирование пути по `⌘` и открытие в терминале по `⌥`.
+- **📝 Стикеры v2** *(macOS 15+)*: всплывающая колода заметок (`⌃⌥N`) со скрытием разметки Markdown, чекбоксами, 8 цветами бумаги, закреплением отдельных карточек, отменой удаления (10 с), архивом/поиском, вставкой картинок и быстрой заметкой (`⇧⌘Space`).
+- **📋 История буфера обмена** *(macOS 14+)*: полностью локальный менеджер буфера обмена (`⌃⌥V`) для текста, изображений и файлов с фильтрацией приватных приложений, поиском и закреплением.
+- **✂️ Скриншоты и закрепление на экране** *(macOS 14+)*: нативный захват экрана через `ScreenCaptureKit` (`⌃⌥A`) с привязкой к окнам, пипеткой, 9 редактируемыми векторными аннотациями и закреплением снимков поверх окон.
+- **🖼️ Локальная обработка изображений** *(Apple Silicon `arm64`)*: сравнение «до / после» и пакетный экспорт на движке Rust (`MozJPEG`, `OxiPNG`, `ExoQuant` PNG-8, ресайз, автоматический поворот по EXIF и удаление метаданных).
+
+Подробности — в [docs/tools-module.md](docs/tools-module.md) и [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ---
 
-## ✨ Возможности
+## ✨ Возможности питомца
 
-- **🎮 Полный захват ввода для работы и игр (настоящий NKRO)**
-  - **macOS**: два слоя — `IOHIDManager` (уровень HID ядра) + `CGEventTap`, переключение раскладки не мешает. Поддерживаются зажатые `WASD`, сочетания, отдельные модификаторы (`⌘ / ⇧ / ⌥ / ⌃ / Fn`), стрелки и `F1–F12`.
-  - **Windows**: нативный `Raw Input API (RIDEV_INPUTSINK)` с аппаратными скан-кодами — нажатия и мелкие движения мыши видны даже в играх на DirectX/Vulkan.
-  - **Linux и UOS / Kylin**: два слоя — `XInput2` + `evdev` ядра. **В UOS / Deepin / Ubuntu с X11 работает сразу, без `sudo`**; в Wayland добавьте пользователя в группу `input`.
-- **🌀 2.5D-поворот головы и охотничьи глаза**
-  - Голова, уши, глаза и усы поворачиваются к курсору с реалистичной 2.5D-перспективой. Клавиатура и мышь стоят перед котом, как у вас: клавиатура слева, мышь справа.
-  - Быстро потрясите мышью, чтобы включить **режим охоты**: зрачки становятся огромными и круглыми, кот припадает к земле и быстрее машет хвостом.
-- **🐾 Забавные мелочи**
-  - **Третья клавиша — задней лапой, четвёртая — хвостом**: зажмите 3 или 4 клавиши одновременно, и кот поднимет заднюю лапу или подогнёт хвост, чтобы нажать лишнюю клавишу!
-  - **Бегущая подсветка клавиатуры**: RGB-огонёк, как комета, бежит по диагонали клавиатуры — чем больше клавиш зажато, тем он быстрее и длиннее (отключается отдельно).
-  - **Поглаживание и сон**: погладьте кота по голове — он довольно зажмурится `— —` и засияет искорками; без дела он уснёт, выпуская `z`.
-  - **Пропуск кликов и автозапуск**: прозрачные области пропускают клики; для соревновательных игр есть **полный пропуск кликов**, а ещё **автозапуск** и уведомления об обновлениях.
-- **🎨 Скины, темы и статистика**
-  - Встроенные окрасы (классический чёрный, сиамский, американский короткошёрстный, рыже-белый, полосатый табби) плюс скины `.kurocat` и клавиатуры `.kurokb` от сообщества.
-  - 3 темы клавиатуры, 6+ цветов глаз, 5 размеров, счётчик нажатий за день и KPM в реальном времени.
-- **🌍 Три языка интерфейса**: 简体中文 / English / Русский, переключаются в **Настройки → Язык** на всех платформах.
-- **🔐 Проверенные обновления**: встроенный апдейтер устанавливает релиз, только если его SHA-256 совпадает с хешем, который публикует GitHub (зеркало для Китая — просто более быстрый источник загрузки).
+- **🎮 Полный захват ввода для работы и игр (настоящий NKRO)** на macOS (`IOHIDManager` + `CGEventTap`), Windows (`Raw Input`) и Linux / UOS (`XInput2` + `evdev`).
+- **🌀 2.5D-поворот головы и охотничьи глаза**, **режим геймпада**, **наушники при воспроизведении музыки**, **подсветка клавиатуры**, **поглаживание и сон**, **полный пропуск кликов**.
+- **🎨 Скины и темы**: 5 встроенных окрасов плюс совместимость с сообществом [Мастерской скинов](https://workshop.kurocat.cc/) (`.kurocat` и `.kurokb`).
+- **🌍 Три языка интерфейса**: 简体中文 / English / Русский.
+- **🔐 Проверенные обновления**: загрузка только с GitHub Releases с обязательной проверкой SHA-256 (и подписи кода на macOS).
 
 <details>
 <summary><b>🖼️ Шесть состояний встроенных скинов (нажмите, чтобы раскрыть)</b></summary>
@@ -88,12 +74,12 @@
 
 ## 📦 Скачать и запустить
 
-Готовые сборки — в **[GitHub Releases](https://github.com/chanke17/KuroCat/releases/latest)**:
+Готовые сборки — в **[GitHub Releases](https://github.com/wu-starlight/KuroCat-Toolbox/releases/latest)**:
 
 ### 🍎 macOS (Universal: Apple Silicon и Intel · macOS 11+)
-1. Скачайте `KuroCat-macOS-universal.zip`, распакуйте и перетащите `KuroCat.app` в **Программы** (приложение живёт в строке меню, без значка в Dock).
-2. Нажмите на подсказку внизу и включите `KuroCat` в **Системные настройки → Конфиденциальность и безопасность → Мониторинг ввода**, затем выберите **Перезапустить KuroCat** в строке меню.
-3. Пока включён **полный пропуск кликов**, пользуйтесь значком в строке меню или **зажмите `⌥ Option`, чтобы нажать правой кнопкой / перетащить кота**.
+1. Скачайте `KuroCat-Toolbox-macOS-universal.zip`, распакуйте и перетащите `KuroCat-Toolbox.app` в **Программы**.
+2. Выдайте доступ в **Системные настройки → Конфиденциальность и безопасность → Мониторинг ввода** и перезапустите приложение.
+3. Приложение использует отдельный Bundle ID (`com.wu-starlight.kurocat-toolbox`), но сохраняет совместимость локальных данных с `~/Library/Application Support/KuroCat`.
 
 <details>
 <summary>🛠️ Сборка из исходников на macOS</summary>
@@ -101,115 +87,30 @@
 ```bash
 chmod +x build.sh
 ./build.sh
-open KuroCat.app
+open KuroCat-Toolbox.app
 ```
 
 </details>
 
 ### 🪟 Windows (Windows 7 SP1 / 8 / 10 / 11 x64)
-1. Скачайте один файл `KuroCat-Windows-x64.exe` (~**802 КБ**, без внешних зависимостей). Запустите двойным щелчком — программа живёт в системном трее.
-2. Пока включён **полный пропуск кликов**, выйти из него или открыть меню можно так:
-   - глобальная комбинация: **`Ctrl + Alt + Shift + P`**;
-   - временно: зажмите **`Alt`** и нажмите правой кнопкой / перетащите кота;
-   - через значок в трее или **повторно запустив `KuroCat.exe`** — пропуск кликов сбросится и откроется меню.
-
-<details>
-<summary>❓ Вопросы по Windows и сборка из исходников</summary>
-
-- **В игре кот следит за мышью, но не за клавиатурой?** Игры, запущенные от имени администратора, прячут нажатия от обычных программ. Нажмите правой кнопкой по коту → **Перезапустить от имени администратора** (или включите **Ручной запуск от админа**).
-- **Кот пропадает в игре?** Переключите игру из *эксклюзивного полноэкранного* режима в *оконный без рамки*.
-- **После загрузки всё равно просит обновиться?** Был запущен старый процесс; новые версии сами закрывают старые при запуске.
-
-**Сборка из исходников (MSVC / MinGW / CMake):**
-```bat
-cd windows
-build.bat
-:: Или через CMake
-cmake -B build && cmake --build build --config Release
-```
-
-</details>
+1. Скачайте `KuroCat-Toolbox-Windows-x64.exe` и запустите двойным щелчком.
+2. При включённом полном пропуске кликов используйте **`Ctrl + Alt + Shift + P`**, **`Alt`** или значок в трее.
 
 ### 🐧 Linux и UOS / Kylin (x86_64 и ARM64)
-Поддерживаются **Ubuntu 20.04+ / Debian 11+ / Deepin / UOS / Kylin / Arch / Fedora**:
-
-1. **Установка без пароля (рекомендуется для UOS / Kylin)**: распакуйте `KuroCat-Linux-x86_64.tar.gz` или `KuroCat-Linux-arm64.tar.gz` и выполните `bash install.sh` (ставит в `~/.local` без `sudo`; удаление — `bash uninstall.sh`). Подробности — в `INSTALL.ru.txt` внутри архива.
-2. **Пакет `.deb`**:
+1. Распакуйте `KuroCat-Toolbox-Linux-x86_64.tar.gz` / `KuroCat-Toolbox-Linux-arm64.tar.gz` и выполните `bash install.sh`.
+2. Или установите пакет `.deb`:
    ```bash
-   sudo apt install ./KuroCat-Linux-amd64.deb
+   sudo apt install ./KuroCat-Toolbox-Linux-amd64.deb
    ```
 
-<details>
-<summary>❓ Linux / Wayland / сборка из исходников</summary>
-
-- **Сеансы Wayland**: один раз выполните `sudo usermod -aG input $USER` и перезайдите — заработает захват через `evdev` ядра.
-- **Kylin не даёт поставить `.deb`?** Переключите *Центр безопасности → Защита приложений / Контроль запуска* в «Предупреждать» или «Выкл.», либо используйте `install.sh`.
-- **Сборка из исходников (в том числе для LoongArch)**:
-  ```bash
-  sudo apt install g++ pkg-config libgtk-3-dev libcairo2-dev libx11-dev libxi-dev
-  cd linux && chmod +x build.sh build_deb.sh
-  ./build.sh        # собрать программу
-  ./build_deb.sh    # собрать пакет .deb
-  ```
-
-</details>
-
 ---
 
-## 🌐 Экосистема и инструменты
+## 🔒 Приватность
 
-| Ресурс | Ссылка | Описание |
-| :--- | :--- | :--- |
-| **Официальный сайт** | [kurocat.cc/en/](https://kurocat.cc/en/) · [中文](https://kurocat.cc/) | Интерактивное 2.5D-демо в браузере, загрузки с проверкой SHA-256 и FAQ |
-| **Мастерская и галерея скинов** | [workshop.kurocat.cc](https://workshop.kurocat.cc/) | Редактор 2.5D-скинов в браузере + бесплатные скины `.kurocat` и клавиатуры `.kurokb` |
-| **Гайд по OBS** | [kurocat.cc/obs-guide](https://kurocat.cc/obs-guide/) | Захват прозрачного окна, хромакей `#00FF00` и настройка пропуска кликов для игр |
-| **MCP-сервер KuroCat** | [mcp/README.md](mcp/README.md) | MCP-сервер на Node.js без зависимостей: Claude, Cursor и Antigravity могут создавать и устанавливать скины |
-| **Спецификация формата скинов** | [Русский](docs/skin-format.ru.md) · [English](docs/skin-format.en.md) · [中文](docs/skin-format.md) | Схема `.kurocat` v1 и схема координат |
+Вся обработка ввода, заметок, буфера обмена, скриншотов и изображений происходит **исключительно локально**. Кроме необязательной проверки обновлений на GitHub Releases, приложение не отправляет никаких сетевых запросов.
 
----
+## 🙏 Благодарности и лицензия
 
-## 🤝 Участие в проекте
-
-- **Скины и клавиатуры**: откройте PR в [KuroCat-Workshop](https://github.com/chanke17/KuroCat-Workshop), чтобы опубликовать свои `.kurocat` или `.kurokb` в галерее сообщества.
-- **Код и баг-репорты**: [Issues](https://github.com/chanke17/KuroCat/issues) и Pull Request'ы приветствуются!
-
-<details>
-<summary><b>📁 Структура проекта</b></summary>
-
-```text
-KuroCat/
-├── Sources/                    # Нативный код macOS на Swift (Universal)
-├── Resources/                  # Info.plist, AppIcon.icns и локализации для macOS
-├── build.sh                    # Скрипт универсальной сборки для macOS
-├── windows/                    # Нативный C++17 для Windows (Win32 + GDI+ + Raw Input)
-├── linux/                      # Нативный C++17 для Linux и UOS (GTK3 + Cairo + XInput2 + evdev)
-├── shared/                     # Общий код: формат скинов, проверка обновлений, язык интерфейса
-├── mcp/                        # MCP-сервер на Node.js без зависимостей
-├── docs/                       # Спецификация формата скинов и скриншоты
-└── .github/workflows/build.yml # Автоматическая сборка релизов для всех платформ
-```
-
-</details>
-
----
-
-## 🔒 Приватность и подпись кода
-
-- **Приватность**: все сигналы клавиатуры и мыши обрабатываются **только локально в памяти и в реальном времени** — нажатия нигде не записываются и не сохраняются. Кроме проверки обновлений, KuroCat не делает никаких сетевых запросов.
-- **Политика подписи кода**: бесплатную подпись кода предоставляет [SignPath.io](https://signpath.io/), сертификат — [SignPath Foundation](https://signpath.org/).
-  - **Коммиттеры и ревьюеры**: мейнтейнеры `chanke17/KuroCat` (воспроизводимая сборка через GitHub Actions).
-  - **Утверждающие**: владелец репозитория (`chanke17`).
-
-## ⭐ История звёзд
-
-<a href="https://star-history.com/#chanke17/KuroCat&Date">
- <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=chanke17/KuroCat&type=Date&theme=dark" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=chanke17/KuroCat&type=Date" />
-   <img alt="График истории звёзд" src="https://api.star-history.com/svg?repos=chanke17/KuroCat&type=Date" width="600" />
- </picture>
-</a>
-
-## 📄 Лицензия
-
-Распространяется по [лицензии MIT](LICENSE).
+- Проект изначально основан на **[chanke17/KuroCat](https://github.com/chanke17/KuroCat)** (лицензия MIT).
+- Информацию о сторонних компонентах с открытым исходным кодом см. в [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+- Распространяется по [лицензии MIT](LICENSE).

@@ -1,7 +1,7 @@
 {
   "name": "kurocat-mcp",
   "version": "1.5.2",
-  "description": "Official Model Context Protocol (MCP) server for KuroCat (kurocat.cc) — let AI assistants design custom .kurocat 2.5D desktop cat skins, create .kurokb mechanical keyboard themes, and browse or install free skins from the KuroCat Community Plaza.",
+  "description": "Model Context Protocol (MCP) server for KuroCat-Toolbox — let AI assistants design custom .kurocat 2.5D desktop cat skins, create .kurokb mechanical keyboard themes, and browse or install free skins from the KuroCat Community Plaza.",
   "type": "module",
   "main": "./server.mjs",
   "bin": {
@@ -24,15 +24,15 @@
     "obs-overlay",
     "cat-skin"
   ],
-  "homepage": "https://kurocat.cc/",
+  "homepage": "https://github.com/wu-starlight/KuroCat-Toolbox",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/chanke17/KuroCat.git",
+    "url": "git+https://github.com/wu-starlight/KuroCat-Toolbox.git",
     "directory": "mcp"
   },
   "bugs": {
-    "url": "https://github.com/chanke17/KuroCat/issues"
+    "url": "https://github.com/wu-starlight/KuroCat-Toolbox/issues"
   },
-  "author": "chanke17",
+  "author": "wu-starlight (originally by chanke17)",
   "license": "MIT"
 }
