@@ -185,7 +185,7 @@ private final class ToolRailButton: NSButton {
         super.layout()
         pawView.frame = NSRect(
             x: bounds.maxX - 13,
-            y: bounds.maxY - 12,
+            y: 2,
             width: 10,
             height: 10
         )
