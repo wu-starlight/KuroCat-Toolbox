@@ -24,6 +24,11 @@ final class StickyNotesTool: NSObject, KuroTool, KuroToolType {
     private var store: StickyNotesStore?
     private var deckPanel: StickyNotesDeckPanel?
     private var deckModel: StickyNotesDeckModel?
+    private var previewController = StickyPreviewPanelController()
+    private var pendingShrinkWork: DispatchWorkItem?
+    private var shrinkState = StickyDeckShrinkState()
+    private var dismissAnimationWork: DispatchWorkItem?
+    private var dismissFinishWork: DispatchWorkItem?
     private var previousApp: NSRunningApplication?
     private var anchorScreenRect: CGRect?
     private var monitors: [Any] = []
@@ -78,6 +83,10 @@ final class StickyNotesTool: NSObject, KuroTool, KuroToolType {
 
     deinit {
         removeMonitors()
+        pendingShrinkWork?.cancel()
+        dismissAnimationWork?.cancel()
+        dismissFinishWork?.cancel()
+        previewController.hide()
         if deckPanel != nil {
             deckPanel?.orderOut(nil)
             ToolOverlayCoordinator.shared.endPresentation()
@@ -96,24 +105,44 @@ final class StickyNotesTool: NSObject, KuroTool, KuroToolType {
 
     private func openDeck(from anchor: ToolAnchor) {
         let store = ensureStore()
+        let openAction: StickyDeckOpenAction
+        var freshNoteID: String?
         if store.activeNotes.isEmpty {
             let fresh = store.create(defaultColorIndex: options.defaultColorIndex)
             store.selectedNoteID = fresh.id
-        } else if let selected = store.selectedNoteID,
-                  store.activeNotes.contains(where: { $0.id == selected }) {
-            // keep selection
+            freshNoteID = fresh.id
+            openAction = StickyDeckExpansionPolicy.openAction(activeCount: 0)
         } else {
-            store.selectedNoteID = store.activeNotes.first?.id
+            if let selected = store.selectedNoteID,
+               store.activeNotes.contains(where: { $0.id == selected }) {
+                // keep selection
+            } else {
+                store.selectedNoteID = store.activeNotes.first?.id
+            }
+            openAction = StickyDeckExpansionPolicy.openAction(
+                activeCount: store.activeNotes.count
+            )
+        }
+        var initialExpandedID = StickyDeckExpansionPolicy.initialExpandedID(
+            action: openAction,
+            freshNoteID: freshNoteID
+        )
+        if initialExpandedID == nil,
+           StickyDeckExpansionPolicy.shouldExpandOnlyBlankNote(store.activeNotes) {
+            initialExpandedID = store.activeNotes.first?.id
         }
 
-        let page = StickyNoteDeckPagination.slice(
+        let slice = StickyNoteDeckPagination.accordionSlice(
             notes: store.activeNotes,
-            selectedID: store.selectedNoteID,
+            expandedID: initialExpandedID,
             maxVisibleTabs: options.maxVisibleTabs
         )
+        let expandedIndex = initialExpandedID.flatMap { id in
+            slice.visibleNotes.firstIndex(where: { $0.id == id })
+        }
         let size = StickyNotesDeckLayout.panelSize(
-            shingleCount: page.shingleTabs.count,
-            hasOverflow: page.overflowCount > 0
+            visibleCount: slice.visibleNotes.count,
+            expandedIndex: expandedIndex
         )
         let anchorRect = anchorScreenRect(anchor)
         let cursor: CGPoint? = {
@@ -131,7 +160,10 @@ final class StickyNotesTool: NSObject, KuroTool, KuroToolType {
             visibleFrame: visibleFrame
         )
 
-        let model = StickyNotesDeckModel(maxVisibleTabs: options.maxVisibleTabs)
+        let model = StickyNotesDeckModel(
+            maxVisibleTabs: options.maxVisibleTabs,
+            initialExpandedID: initialExpandedID
+        )
         let panel = StickyNotesDeckPanel(contentRect: frame)
         panel.contentView = NSHostingView(rootView: StickyNotesDeckView(
             store: store,
@@ -145,7 +177,10 @@ final class StickyNotesTool: NSObject, KuroTool, KuroToolType {
             defaultColorIndex: options.defaultColorIndex,
             onModalPanelVisibilityChanged: { [weak self] visible in
                 self?.setModalPanelVisible(visible)
-            }
+            },
+            onSelectRow: { [weak self] noteID in self?.selectRow(noteID) },
+            onCollapse: { [weak self] in self?.collapseExpandedRow() },
+            onHoverRow: { [weak self] payload in self?.handleHoverRow(payload) }
         ))
         panel.setFrame(frame, display: true)
         panel.contentView?.layoutSubtreeIfNeeded()
@@ -167,29 +202,162 @@ final class StickyNotesTool: NSObject, KuroTool, KuroToolType {
         let store = ensureStore()
         let fresh = store.create(defaultColorIndex: options.defaultColorIndex)
         store.selectedNoteID = fresh.id
-        resizeDeckIfNeeded()
+        selectRow(fresh.id)
+    }
+
+    private func selectRow(_ noteID: String) {
+        guard let store, let model = deckModel else { return }
+        previewController.hide()
+        cancelPendingShrink()
+        store.selectedNoteID = noteID
+
+        // Expand the window before SwiftUI animates so the card is never
+        // clipped and the top edge stays fixed.
+        resizePanelImmediately(expandedID: noteID)
+
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+            model.expandedNoteID = noteID
+        }
+    }
+
+    private func collapseExpandedRow() {
+        guard let model = deckModel else { return }
+        previewController.hide()
+        model.isFinding = false
+        cancelPendingShrink()
+
+        withAnimation(.spring(response: 0.30, dampingFraction: 0.88)) {
+            model.expandedNoteID = nil
+        }
+
+        // Shrink only after the collapse animation. Re-opening another row
+        // cancels this work so the panel never clips a 360pt card.
+        shrinkState.schedule()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.shrinkState.complete() else { return }
+            guard let model = self.deckModel, model.expandedNoteID == nil else { return }
+            self.resizePanelImmediately(expandedID: nil)
+        }
+        pendingShrinkWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.34, execute: work)
+    }
+
+    private func cancelPendingShrink() {
+        pendingShrinkWork?.cancel()
+        pendingShrinkWork = nil
+        shrinkState.cancel()
+    }
+
+    private func resizePanelImmediately(expandedID: String?) {
+        guard let panel = deckPanel, let store, let model = deckModel else { return }
+        let slice = StickyNoteDeckPagination.accordionSlice(
+            notes: store.activeNotes,
+            expandedID: expandedID,
+            maxVisibleTabs: model.maxVisibleTabs
+        )
+        let expandedIndex = expandedID.flatMap { id in
+            slice.visibleNotes.firstIndex(where: { $0.id == id })
+        }
+        let size = StickyNotesDeckLayout.panelSize(
+            visibleCount: slice.visibleNotes.count,
+            expandedIndex: expandedIndex
+        )
+        guard panel.frame.size != size else { return }
+        let visibleFrame = panel.screen?.visibleFrame
+            ?? NSScreen.main?.visibleFrame
+            ?? panel.frame
+        panel.setFrame(
+            StickyNotesDeckLayout.anchoredResizeFrame(
+                currentFrame: panel.frame,
+                newSize: size,
+                visibleFrame: visibleFrame
+            ),
+            display: true
+        )
     }
 
     private func deleteNote(noteID: String) {
         let store = ensureStore()
+        let wasExpanded = deckModel?.expandedNoteID == noteID
+        previewController.hide()
         pinnedManager.dismiss(noteID)
         store.softDelete(
             id: noteID,
             ensureNonEmptyDeck: true,
             defaultColorIndex: options.defaultColorIndex
         )
+        let placeholderID = store.pendingUndo?.placeholderID
+        if wasExpanded || placeholderID != nil {
+            let nextID = StickyDeckExpansionPolicy.expandedIDAfterRemoval(
+                removedExpandedID: noteID,
+                nextActiveNotes: store.activeNotes,
+                placeholderID: placeholderID
+            )
+            applyExpandedID(nextID)
+        }
         resizeDeckIfNeeded()
     }
 
     private func archiveNote(noteID: String) {
         let store = ensureStore()
+        let wasExpanded = deckModel?.expandedNoteID == noteID
+        previewController.hide()
         pinnedManager.dismiss(noteID)
         store.setArchived(true, id: noteID)
+        var placeholderID: String?
         if store.activeNotes.isEmpty {
             let fresh = store.create(defaultColorIndex: options.defaultColorIndex)
             store.selectedNoteID = fresh.id
+            placeholderID = fresh.id
+        }
+        if wasExpanded {
+            let nextID = StickyDeckExpansionPolicy.expandedIDAfterRemoval(
+                removedExpandedID: noteID,
+                nextActiveNotes: store.activeNotes,
+                placeholderID: placeholderID
+            )
+            applyExpandedID(nextID)
         }
         resizeDeckIfNeeded()
+    }
+
+    private func applyExpandedID(_ noteID: String?) {
+        guard let model = deckModel else { return }
+        let decision = StickyDeckExpansionPolicy.resizeDecision(
+            from: model.expandedNoteID,
+            to: noteID
+        )
+        if decision.shouldScheduleShrink {
+            collapseExpandedRow()
+        } else if decision.shouldResizeImmediately, let noteID {
+            selectRow(noteID)
+        } else if !decision.shouldResizeImmediately {
+            model.expandedNoteID = noteID
+        }
+    }
+
+    private func handleHoverRow(
+        _ payload: (note: StickyNote, rowIndex: Int, visibleCount: Int, expandedIndex: Int?)?
+    ) {
+        guard let payload, let panel = deckPanel else {
+            previewController.hide()
+            return
+        }
+        let rowScreenFrame = StickyNotesDeckLayout.rowScreenFrame(
+            rowIndex: payload.rowIndex,
+            visibleCount: payload.visibleCount,
+            expandedIndex: payload.expandedIndex,
+            panelFrame: panel.frame
+        )
+        let visibleFrame = panel.screen?.visibleFrame
+            ?? NSScreen.main?.visibleFrame
+            ?? panel.frame
+        previewController.show(
+            note: payload.note,
+            rowScreenFrame: rowScreenFrame,
+            visibleFrame: visibleFrame,
+            relativeTo: panel
+        )
     }
 
     // MARK: Quick Capture / Library
@@ -201,13 +369,13 @@ final class StickyNotesTool: NSObject, KuroTool, KuroToolType {
             store: store,
             defaultColorIndex: options.defaultColorIndex
         ) { [weak self] in
-            self?.closeDeck(restoreFocus: false)
+            self?.closeDeck(restoreFocus: false, animated: false)
         }
     }
 
     func openLibrary(mode: StickyLibraryMode = .all) {
         let store = ensureStore()
-        closeDeck(restoreFocus: false)
+        closeDeck(restoreFocus: false, animated: false)
         libraryWindow.show(
             mode: mode,
             store: store,
@@ -219,6 +387,7 @@ final class StickyNotesTool: NSObject, KuroTool, KuroToolType {
         guard isPresentingModalPanel != visible else { return }
         isPresentingModalPanel = visible
         if visible {
+            previewController.hide()
             removeMonitors()
             deckPanel?.level = .normal
         } else if let panel = deckPanel {
@@ -271,7 +440,7 @@ final class StickyNotesTool: NSObject, KuroTool, KuroToolType {
 
         // Peel the card off: the deck must be gone before the .floating panel
         // appears, or the panel would be born underneath the .popUpMenu deck.
-        closeDeck(restoreFocus: false, keepingNoteID: noteID)
+        closeDeck(restoreFocus: false, keepingNoteID: noteID, animated: false)
         presentPinned(noteID: noteID, store: store, origin: origin, size: size)
     }
 
@@ -296,7 +465,7 @@ final class StickyNotesTool: NSObject, KuroTool, KuroToolType {
         undoToast?.setEnvironmentHidden(hidden)
         quickCapture.setEnvironmentHidden(hidden)
         if hidden {
-            closeDeck(restoreFocus: false)
+            closeDeck(restoreFocus: false, animated: false)
             pinnedManager.hideAll()
         } else {
             pinnedManager.showAll()
@@ -308,7 +477,7 @@ final class StickyNotesTool: NSObject, KuroTool, KuroToolType {
     }
 
     func flushAndCloseAll() {
-        closeDeck(restoreFocus: false)
+        closeDeck(restoreFocus: false, animated: false)
         quickCapture.dismiss()
         store?.commitPendingDelete()
         pinnedManager.flushStore()
@@ -318,15 +487,84 @@ final class StickyNotesTool: NSObject, KuroTool, KuroToolType {
 
     // MARK: Closing
 
-    private func closeDeck(restoreFocus: Bool, keepingNoteID: String? = nil) {
-        guard let panel = deckPanel else {
+    private func closeDeck(
+        restoreFocus: Bool,
+        keepingNoteID: String? = nil,
+        animated: Bool = true
+    ) {
+        previewController.hide()
+        cancelPendingShrink()
+        guard deckPanel != nil else {
             if restoreFocus { previousApp = nil }
             return
         }
-        guard !isClosing else { return }
+        if isClosing {
+            if !animated {
+                finishClosing(restoreFocus: restoreFocus, keepingNoteID: keepingNoteID)
+            }
+            return
+        }
         isClosing = true
         removeMonitors()
         cancellables.removeAll()
+        deckModel?.showOverflow = false
+        deckModel?.isFinding = false
+        // The fading window must not swallow clicks while it animates out.
+        deckPanel?.ignoresMouseEvents = true
+
+        guard animated,
+              let model = deckModel,
+              !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            finishClosing(restoreFocus: restoreFocus, keepingNoteID: keepingNoteID)
+            return
+        }
+
+        let visibleCount = StickyNoteDeckPagination.accordionSlice(
+            notes: store?.activeNotes ?? [],
+            expandedID: model.expandedNoteID,
+            maxVisibleTabs: model.maxVisibleTabs
+        ).visibleNotes.count
+        let wasExpanded = model.expandedNoteID != nil
+
+        // An open card shrinks back into its row first; the reverse cascade
+        // starts only after that collapse settles.
+        if wasExpanded {
+            withAnimation(.spring(response: 0.26, dampingFraction: 0.9)) {
+                model.expandedNoteID = nil
+            }
+        }
+
+        let startExit = DispatchWorkItem { [weak self] in
+            guard let self, let model = self.deckModel else { return }
+            model.isDismissing = true
+            let finish = DispatchWorkItem { [weak self] in
+                self?.finishClosing(
+                    restoreFocus: restoreFocus,
+                    keepingNoteID: keepingNoteID
+                )
+            }
+            self.dismissFinishWork = finish
+            let cascade = StickyDeckDismissal.finishDelay(
+                wasExpanded: false,
+                visibleCount: visibleCount
+            )
+            DispatchQueue.main.asyncAfter(deadline: .now() + cascade, execute: finish)
+        }
+        dismissAnimationWork = startExit
+        let startDelay = StickyDeckDismissal.startDelay(wasExpanded: wasExpanded)
+        DispatchQueue.main.asyncAfter(deadline: .now() + startDelay, execute: startExit)
+    }
+
+    private func finishClosing(restoreFocus: Bool, keepingNoteID: String?) {
+        dismissAnimationWork?.cancel()
+        dismissAnimationWork = nil
+        dismissFinishWork?.cancel()
+        dismissFinishWork = nil
+        guard let panel = deckPanel else {
+            isClosing = false
+            if restoreFocus { previousApp = nil }
+            return
+        }
 
         let store = self.store
         deckModel?.isFinding = false
@@ -376,26 +614,50 @@ final class StickyNotesTool: NSObject, KuroTool, KuroToolType {
 
     private func resizeDeckIfNeeded() {
         guard let panel = deckPanel, let store, let model = deckModel else { return }
-        let page = StickyNoteDeckPagination.slice(
+        if isClosing { return }
+        // Undo/delete/archive can remove the expanded note. Keep the deck
+        // anchored to a live note instead of leaving a dangling id behind.
+        if let current = model.expandedNoteID {
+            let reconciled = StickyDeckExpansionPolicy.reconciledExpandedID(
+                current: current,
+                activeNotes: store.activeNotes,
+                selectedID: store.selectedNoteID
+            )
+            if reconciled != current {
+                if let reconciled {
+                    selectRow(reconciled)
+                } else {
+                    collapseExpandedRow()
+                }
+                return
+            }
+        }
+        // A collapse transition owns the frame for its 0.34s shrink delay.
+        if shrinkState.shouldDeferResize(expandedID: model.expandedNoteID) { return }
+        let slice = StickyNoteDeckPagination.accordionSlice(
             notes: store.activeNotes,
-            selectedID: store.selectedNoteID,
+            expandedID: model.expandedNoteID,
             maxVisibleTabs: model.maxVisibleTabs
         )
+        let expandedIndex = model.expandedNoteID.flatMap { id in
+            slice.visibleNotes.firstIndex(where: { $0.id == id })
+        }
         let size = StickyNotesDeckLayout.panelSize(
-            shingleCount: page.shingleTabs.count,
-            hasOverflow: page.overflowCount > 0
+            visibleCount: slice.visibleNotes.count,
+            expandedIndex: expandedIndex
         )
         guard panel.frame.size != size else { return }
         let visibleFrame = panel.screen?.visibleFrame
             ?? NSScreen.main?.visibleFrame
             ?? panel.frame
-        let bounds = visibleFrame.insetBy(dx: 8, dy: 8)
-        let origin = StickyNotesDeckLayout.clampedOrigin(
-            CGPoint(x: panel.frame.minX, y: panel.frame.maxY - size.height),
-            size: size,
-            in: bounds
+        panel.setFrame(
+            StickyNotesDeckLayout.anchoredResizeFrame(
+                currentFrame: panel.frame,
+                newSize: size,
+                visibleFrame: visibleFrame
+            ),
+            display: true
         )
-        panel.setFrame(CGRect(origin: origin, size: size), display: true)
     }
 
     // MARK: Monitors
@@ -403,24 +665,35 @@ final class StickyNotesTool: NSObject, KuroTool, KuroToolType {
     private func installMonitors() {
         removeMonitors()
 
-        let esc = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            // Scope Esc strictly to the deck: the library, Quick Capture and
+        let keys = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            // Scope keys strictly to the deck: the library, Quick Capture and
             // pinned panels own their own Esc handling.
-            guard let self, event.keyCode == 53,
-                  let eventWindow = event.window,
+            guard let self, let eventWindow = event.window,
                   eventWindow === self.deckPanel else { return event }
-            if let textView = eventWindow.firstResponder as? NSTextView,
-               textView.hasMarkedText() {
-                return event
-            }
-            if self.deckModel?.isFinding == true {
-                self.deckModel?.isFinding = false
+            if event.keyCode == 53 {
+                if let textView = eventWindow.firstResponder as? NSTextView,
+                   textView.hasMarkedText() {
+                    return event
+                }
+                if self.deckModel?.isFinding == true {
+                    self.deckModel?.isFinding = false
+                    return nil
+                }
+                self.closeDeck(restoreFocus: true)
                 return nil
             }
-            self.closeDeck(restoreFocus: true)
-            return nil
+            // ⌘N from the collapsed list creates and expands a fresh note.
+            // An expanded card's text view owns its own ⌘N shortcut.
+            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            if flags == .command,
+               event.charactersIgnoringModifiers?.lowercased() == "n",
+               self.deckModel?.expandedNoteID == nil {
+                self.newDeckNote()
+                return nil
+            }
+            return event
         }
-        if let esc { monitors.append(esc) }
+        if let keys { monitors.append(keys) }
 
         // Clicks inside our own app also count as "outside the deck" (cat
         // body, another tool button, settings). The anchor button itself is

@@ -533,24 +533,180 @@ struct StickyNotesOptions: Equatable {
 // MARK: - Deck pagination
 
 enum StickyNoteDeckPagination {
-    /// Active + at most `maxVisibleTabs - 1` shingles, with the overflow count
-    /// feeding the `+N` strip. The active note is always included even when it
-    /// sits deep in the list.
-    static func slice(
-        notes: [StickyNote],
-        selectedID: String?,
-        maxVisibleTabs: Int
-    ) -> (active: StickyNote?, shingleTabs: [StickyNote], overflowCount: Int) {
-        let sorted = notes.sorted {
+    private static func sorted(_ notes: [StickyNote]) -> [StickyNote] {
+        notes.sorted {
             if $0.order != $1.order { return $0.order < $1.order }
             return $0.modified > $1.modified
         }
-        guard !sorted.isEmpty else { return (nil, [], 0) }
-        let active = selectedID.flatMap { id in sorted.first { $0.id == id } } ?? sorted.first
-        let others = sorted.filter { $0.id != active?.id }
-        let shingleLimit = max(0, maxVisibleTabs - 1)
-        let overflow = max(0, sorted.count - maxVisibleTabs)
-        return (active, Array(others.prefix(shingleLimit)), overflow)
+    }
+
+    /// Order-preserving accordion slice. The expanded note keeps its natural
+    /// position; when it sits beyond `maxVisibleTabs` (picked from `+N`) it is
+    /// appended to the last visible slot so it stays on screen without
+    /// duplicating a row or exceeding the tab budget.
+    static func accordionSlice(
+        notes: [StickyNote],
+        expandedID: String?,
+        maxVisibleTabs: Int
+    ) -> (visibleNotes: [StickyNote], overflowCount: Int) {
+        let ordered = sorted(notes)
+        let limit = max(0, maxVisibleTabs)
+        guard !ordered.isEmpty, limit > 0 else {
+            return ([], max(0, ordered.count))
+        }
+        let visible: [StickyNote]
+        if let expandedID,
+           let expanded = ordered.first(where: { $0.id == expandedID }),
+           !ordered.prefix(limit).contains(where: { $0.id == expandedID }) {
+            visible = Array(ordered.prefix(limit - 1)) + [expanded]
+        } else {
+            visible = Array(ordered.prefix(limit))
+        }
+        return (visible, max(0, ordered.count - visible.count))
+    }
+}
+
+// MARK: - Accordion expansion policy
+
+enum StickyDeckOpenAction: Equatable {
+    case createAndExpand
+    case showCollapsedList
+}
+
+/// How an expansion change should be applied to the deck panel frame.
+struct StickyDeckResizeDecision: Equatable {
+    var shouldResizeImmediately: Bool
+    var shouldScheduleShrink: Bool
+}
+
+/// Pure decisions shared by the tool coordinator and unit tests. Expanding
+/// resizes before SwiftUI animates; collapsing animates first and shrinks the
+/// panel only after the transition, unless another row is opened meanwhile.
+enum StickyDeckExpansionPolicy {
+    static func openAction(activeCount: Int) -> StickyDeckOpenAction {
+        activeCount == 0 ? .createAndExpand : .showCollapsedList
+    }
+
+    static func initialExpandedID(
+        action: StickyDeckOpenAction,
+        freshNoteID: String?
+    ) -> String? {
+        switch action {
+        case .createAndExpand: return freshNoteID
+        case .showCollapsedList: return nil
+        }
+    }
+
+    static func expandedIDAfterRemoval(
+        removedExpandedID: String?,
+        nextActiveNotes: [StickyNote],
+        placeholderID: String?
+    ) -> String? {
+        if let placeholderID,
+           nextActiveNotes.contains(where: { $0.id == placeholderID }) {
+            return placeholderID
+        }
+        return nil
+    }
+
+    /// After undo/delete/archive, keep the deck anchored to a live note when
+    /// the previously expanded id disappeared. Only the store selection may
+    /// take over (undo restores it); otherwise collapse to the pure list.
+    static func reconciledExpandedID(
+        current: String?,
+        activeNotes: [StickyNote],
+        selectedID: String?
+    ) -> String? {
+        guard let current else { return nil }
+        if activeNotes.contains(where: { $0.id == current }) { return current }
+        if let selectedID,
+           activeNotes.contains(where: { $0.id == selectedID }) {
+            return selectedID
+        }
+        return nil
+    }
+
+    /// Reopening a deck whose only note is an untouched blank should expand it
+    /// (ready to type) instead of showing a lone unexpanded "Untitled" row.
+    static func shouldExpandOnlyBlankNote(_ notes: [StickyNote]) -> Bool {
+        guard notes.count == 1, let note = notes.first else { return false }
+        return note.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && note.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    static func resizeDecision(
+        from current: String?,
+        to next: String?
+    ) -> StickyDeckResizeDecision {
+        if current == next {
+            return StickyDeckResizeDecision(
+                shouldResizeImmediately: false,
+                shouldScheduleShrink: false
+            )
+        }
+        if next == nil {
+            return StickyDeckResizeDecision(
+                shouldResizeImmediately: false,
+                shouldScheduleShrink: true
+            )
+        }
+        return StickyDeckResizeDecision(
+            shouldResizeImmediately: true,
+            shouldScheduleShrink: false
+        )
+    }
+}
+
+// MARK: - Shrink gate
+
+/// Tracks the delayed shrink after a collapse animation. `complete()` must
+/// clear the flag; otherwise the collapsed deck would defer resizes forever.
+struct StickyDeckShrinkState {
+    private(set) var isPending = false
+
+    mutating func schedule() {
+        isPending = true
+    }
+
+    mutating func cancel() {
+        isPending = false
+    }
+
+    /// Returns true only for the run that actually owned the pending shrink.
+    mutating func complete() -> Bool {
+        guard isPending else { return false }
+        isPending = false
+        return true
+    }
+
+    func shouldDeferResize(expandedID: String?) -> Bool {
+        expandedID == nil && isPending
+    }
+}
+
+// MARK: - Dismissal timing
+
+/// Reverse cascade used when the deck closes: the footer leaves first and the
+/// top row last. An expanded card collapses before the cascade begins.
+enum StickyDeckDismissal {
+    static let collapseDelay: TimeInterval = 0.26
+    static let exitDuration: TimeInterval = 0.18
+    static let exitStep: TimeInterval = 0.03
+
+    static func startDelay(wasExpanded: Bool) -> TimeInterval {
+        wasExpanded ? collapseDelay : 0
+    }
+
+    /// Position 0 is the top row, `count` is the footer.
+    static func exitDelay(position: Int, count: Int) -> TimeInterval {
+        let total = max(0, count) + 1
+        let clamped = min(max(0, position), max(0, total - 1))
+        return Double(total - 1 - clamped) * exitStep
+    }
+
+    static func finishDelay(wasExpanded: Bool, visibleCount: Int) -> TimeInterval {
+        let cascade = Double(max(0, visibleCount)) * exitStep
+        return startDelay(wasExpanded: wasExpanded) + exitDuration + cascade
     }
 }
 

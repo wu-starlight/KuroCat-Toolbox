@@ -948,26 +948,50 @@ func stickyNotes(count: Int) -> [StickyNote] {
 
 do {
     let notes = stickyNotes(count: 5)
-    let page = StickyNoteDeckPagination.slice(
+    let page = StickyNoteDeckPagination.accordionSlice(
         notes: notes,
-        selectedID: "note-0",
+        expandedID: nil,
         maxVisibleTabs: 5
     )
+    check(
+        page.visibleNotes.map(\.id) == ["note-0", "note-1", "note-2", "note-3", "note-4"],
+        "accordion list keeps natural note order"
+    )
     check(page.overflowCount == 0, "five notes fit without overflow")
-    check(page.shingleTabs.count == 4, "five notes show four shingles")
-    check(page.shingleTabs.contains(where: { $0.id == "note-0" }) == false, "active note is not repeated as a shingle")
+}
+do {
+    let notes = stickyNotes(count: 5)
+    let page = StickyNoteDeckPagination.accordionSlice(
+        notes: notes,
+        expandedID: "note-2",
+        maxVisibleTabs: 5
+    )
+    check(
+        page.visibleNotes.map(\.id) == ["note-0", "note-1", "note-2", "note-3", "note-4"],
+        "expanded note stays at its natural index instead of moving to the end"
+    )
+    check(page.overflowCount == 0, "expanding a visible note does not create overflow")
 }
 do {
     let notes = stickyNotes(count: 8)
-    let page = StickyNoteDeckPagination.slice(
+    let page = StickyNoteDeckPagination.accordionSlice(
         notes: notes,
-        selectedID: "note-6",
+        expandedID: "note-6",
         maxVisibleTabs: 5
     )
-    check(page.active?.id == "note-6", "deep active note is kept")
-    check(page.shingleTabs.count == 4, "eight notes show four shingles")
+    check(page.visibleNotes.count == 5, "deep expanded note keeps the slice at max visible")
+    check(page.visibleNotes.last?.id == "note-6", "deep expanded note stays visible in the slice")
+    check(Set(page.visibleNotes.map(\.id)).count == 5, "deep expanded slice never duplicates a note")
     check(page.overflowCount == 3, "eight notes overflow by three")
-    check(page.shingleTabs.contains(where: { $0.id == "note-6" }) == false, "deep active note is excluded from shingles")
+}
+do {
+    let page = StickyNoteDeckPagination.accordionSlice(
+        notes: [],
+        expandedID: nil,
+        maxVisibleTabs: 5
+    )
+    check(page.visibleNotes.isEmpty, "empty store has no visible rows")
+    check(page.overflowCount == 0, "empty store has no overflow")
 }
 
 if #available(macOS 15.0, *) {
@@ -1254,43 +1278,394 @@ if #available(macOS 15.0, *) {
     }
 }
 
-// MARK: - Sticky Notes Task 5: deck geometry
+// MARK: - Sticky Notes accordion Task 1: deck geometry
 
+check(StickyNotesDeckLayout.narrowWidth == 212, "accordion narrow width")
 check(StickyNotesDeckLayout.cardWidth == 360, "deck card width")
 check(StickyNotesDeckLayout.cardHeight == 300, "deck card height")
-check(StickyNotesDeckLayout.shingleHeight == 28, "deck shingle height")
+check(StickyNotesDeckLayout.rowHeight == 32, "accordion row height")
+check(StickyNotesDeckLayout.rowSpacing == 5, "accordion row spacing")
+check(StickyNotesDeckLayout.footerHeight == 30, "accordion footer height")
+check(StickyNotesDeckLayout.expandedExtraSpacing == 4, "expanded card breathing space")
+check(StickyNotesDeckLayout.previewWidth == 224, "hover preview width")
+check(StickyNotesDeckLayout.previewGap == 10, "hover preview gap")
+check(StickyNotesDeckLayout.cardShadowRadius == 8, "expanded card shadow radius fits the inset")
+check(StickyNotesDeckLayout.cardShadowY == 2, "expanded card shadow offset fits the inset")
+check(
+    StickyNotesDeckLayout.shadowInset.left >= StickyNotesDeckLayout.cardShadowRadius
+        && StickyNotesDeckLayout.shadowInset.right >= StickyNotesDeckLayout.cardShadowRadius
+        && StickyNotesDeckLayout.shadowInset.top
+            >= StickyNotesDeckLayout.cardShadowRadius - StickyNotesDeckLayout.cardShadowY
+        && StickyNotesDeckLayout.shadowInset.bottom
+            >= StickyNotesDeckLayout.cardShadowRadius + StickyNotesDeckLayout.cardShadowY,
+    "shadow inset accommodates the whole card shadow"
+)
 
 do {
-    let plain = StickyNotesDeckLayout.panelSize(shingleCount: 2, hasOverflow: false)
-    check(plain.width == 360, "deck panel width")
-    check(plain.height == 356, "deck panel height for two shingles")
-    let overflow = StickyNotesDeckLayout.panelSize(shingleCount: 2, hasOverflow: true)
-    check(overflow.height == 384, "deck panel adds an overflow strip")
+    let plain = StickyNotesDeckLayout.panelSize(visibleCount: 4, expandedIndex: nil)
+    check(plain.width == 236, "collapsed deck panel width includes shadow insets")
+    check(plain.height == 204, "collapsed deck panel height for four rows")
+    let middle = StickyNotesDeckLayout.panelSize(visibleCount: 4, expandedIndex: 1)
+    check(middle.width == 384, "expanded deck panel width includes shadow insets")
+    check(middle.height == 480, "middle expansion adds card, gaps and both breathing margins")
+    let top = StickyNotesDeckLayout.panelSize(visibleCount: 4, expandedIndex: 0)
+    check(top.height == 476, "top expansion omits the upper breathing margin")
 }
 
 let deckVisible = CGRect(x: 0, y: 0, width: 1440, height: 900)
 let deckInset = deckVisible.insetBy(dx: 8, dy: 8)
-let deckSize = CGSize(width: 360, height: 356)
 
 do {
-    let anchor = CGRect(x: 1300, y: 400, width: 44, height: 44)
+    let narrow = CGSize(width: 236, height: 204)
+    let anchor = CGRect(x: 300, y: 400, width: 44, height: 44)
     let frame = StickyNotesDeckLayout.frame(
-        size: deckSize,
+        size: narrow,
         anchorRect: anchor,
         cursorPoint: nil,
         visibleFrame: deckVisible
     )
-    check(deckInset.contains(frame), "deck stays inside the inset visible frame")
-    check(frame.maxX <= anchor.minX, "deck flips to the left of a right-edge button")
-}
-do {
-    let frame = StickyNotesDeckLayout.frame(
-        size: deckSize,
+    check(
+        frame.minX == anchor.maxX + 8 - StickyNotesDeckLayout.shadowInset.left,
+        "narrow deck visible edge sits 8pt right of the anchor"
+    )
+    check(deckInset.contains(frame), "narrow deck stays inside the inset visible frame")
+
+    let rightAnchor = CGRect(x: 1300, y: 400, width: 44, height: 44)
+    let flipped = StickyNotesDeckLayout.frame(
+        size: narrow,
+        anchorRect: rightAnchor,
+        cursorPoint: nil,
+        visibleFrame: deckVisible
+    )
+    check(
+        flipped.maxX - StickyNotesDeckLayout.shadowInset.right
+            <= rightAnchor.minX - 8 + 0.5,
+        "narrow deck flips left of a right-edge button"
+    )
+    check(deckInset.contains(flipped), "flipped narrow deck stays inside the inset frame")
+
+    let cursorFrame = StickyNotesDeckLayout.frame(
+        size: narrow,
         anchorRect: nil,
         cursorPoint: CGPoint(x: 1430, y: 10),
         visibleFrame: deckVisible
     )
-    check(deckInset.contains(frame), "cursor-anchored deck clamps inside the visible frame")
+    check(deckInset.contains(cursorFrame), "cursor-anchored deck clamps inside the visible frame")
+}
+
+do {
+    let current = CGRect(x: 100, y: 500, width: 236, height: 204)
+    let resized = StickyNotesDeckLayout.anchoredResizeFrame(
+        currentFrame: current,
+        newSize: CGSize(width: 384, height: 480),
+        visibleFrame: deckVisible
+    )
+    check(resized.maxY == 704, "expanding keeps the deck top edge fixed")
+    check(resized.minX == 100, "expanding keeps the deck left edge fixed")
+    check(resized.origin.y == 224, "expanding grows downward from the fixed top edge")
+
+    let nearBottom = CGRect(x: 100, y: 50, width: 236, height: 204)
+    let clamped = StickyNotesDeckLayout.anchoredResizeFrame(
+        currentFrame: nearBottom,
+        newSize: CGSize(width: 384, height: 480),
+        visibleFrame: deckVisible
+    )
+    check(clamped.minY >= 8, "anchored resize clamps above the bottom inset")
+}
+
+do {
+    let collapsedPanel = CGRect(x: 640, y: 100, width: 236, height: 204)
+    let row0 = StickyNotesDeckLayout.rowScreenFrame(
+        rowIndex: 0, visibleCount: 4, expandedIndex: nil, panelFrame: collapsedPanel
+    )
+    check(row0.width == 212 && row0.height == 32, "collapsed row is a narrow 32pt rect")
+    check(row0.minX == 652, "collapsed row is inset by the left shadow")
+    check(row0.maxY == 294, "top row starts below the top shadow inset")
+    let row1 = StickyNotesDeckLayout.rowScreenFrame(
+        rowIndex: 1, visibleCount: 4, expandedIndex: nil, panelFrame: collapsedPanel
+    )
+    check(row1.maxY == 257, "collapsed rows step down by row height and spacing")
+
+    let expandedPanel = CGRect(x: 640, y: 100, width: 384, height: 480)
+    let shifted = StickyNotesDeckLayout.rowScreenFrame(
+        rowIndex: 2, visibleCount: 4, expandedIndex: 1, panelFrame: expandedPanel
+    )
+    check(shifted.maxY == 220, "rows below an expanded middle row shift down by the card")
+}
+
+do {
+    let row = CGRect(x: 200, y: 500, width: 212, height: 32)
+    let preview = CGSize(width: 224, height: 120)
+    let right = StickyNotesDeckLayout.previewFrame(
+        rowScreenFrame: row, previewSize: preview, visibleFrame: deckVisible
+    )
+    check(right.onLeft == false, "preview defaults to the right of the row")
+    check(right.frame.minX == 422, "right preview starts 10pt after the row")
+    check(right.frame.maxY == row.maxY, "right preview is top-aligned with the row")
+
+    let edgeRow = CGRect(x: 1180, y: 500, width: 212, height: 32)
+    let flipped = StickyNotesDeckLayout.previewFrame(
+        rowScreenFrame: edgeRow, previewSize: preview, visibleFrame: deckVisible
+    )
+    check(flipped.onLeft == true, "preview flips left near the right screen edge")
+    check(flipped.frame.maxX == 1170, "flipped preview ends 10pt before the row")
+    check(deckInset.contains(flipped.frame), "flipped preview stays inside the inset frame")
+
+    let bottomRow = CGRect(x: 200, y: 20, width: 212, height: 32)
+    let bottom = StickyNotesDeckLayout.previewFrame(
+        rowScreenFrame: bottomRow, previewSize: preview, visibleFrame: deckVisible
+    )
+    check(bottom.frame.minY >= 8, "preview clamps above the bottom inset")
+}
+
+// Accordion open / removal / resize policy.
+check(
+    StickyDeckExpansionPolicy.openAction(activeCount: 0) == .createAndExpand,
+    "opening an empty deck creates and expands a blank note"
+)
+check(
+    StickyDeckExpansionPolicy.openAction(activeCount: 3) == .showCollapsedList,
+    "opening a populated deck shows the collapsed list"
+)
+check(
+    StickyDeckExpansionPolicy.initialExpandedID(
+        action: .createAndExpand,
+        freshNoteID: "fresh"
+    ) == "fresh",
+    "empty-store open starts with the fresh note expanded"
+)
+check(
+    StickyDeckExpansionPolicy.initialExpandedID(
+        action: .showCollapsedList,
+        freshNoteID: "fresh"
+    ) == nil,
+    "populated-store open starts with no expanded note"
+)
+
+do {
+    let remaining = stickyNotes(count: 3).filter { $0.id != "note-1" }
+    check(
+        StickyDeckExpansionPolicy.expandedIDAfterRemoval(
+            removedExpandedID: "note-1",
+            nextActiveNotes: remaining,
+            placeholderID: nil
+        ) == nil,
+        "deleting an expanded note with others left collapses to the list"
+    )
+    check(
+        StickyDeckExpansionPolicy.expandedIDAfterRemoval(
+            removedExpandedID: "note-1",
+            nextActiveNotes: remaining,
+            placeholderID: nil
+        ) == nil,
+        "archiving an expanded note with others left collapses to the list"
+    )
+
+    var placeholder = StickyNote()
+    placeholder.id = "placeholder"
+    check(
+        StickyDeckExpansionPolicy.expandedIDAfterRemoval(
+            removedExpandedID: "note-1",
+            nextActiveNotes: remaining + [placeholder],
+            placeholderID: "placeholder"
+        ) == "placeholder",
+        "deleting the last note expands the auto-created placeholder"
+    )
+    check(
+        StickyDeckExpansionPolicy.expandedIDAfterRemoval(
+            removedExpandedID: nil,
+            nextActiveNotes: remaining,
+            placeholderID: "placeholder"
+        ) == nil,
+        "removing a collapsed note never expands anything"
+    )
+
+    let shrink = StickyDeckExpansionPolicy.resizeDecision(from: "idA", to: nil)
+    check(shrink.shouldScheduleShrink, "collapsing schedules a delayed shrink")
+    check(!shrink.shouldResizeImmediately, "collapsing does not shrink before the animation")
+
+    let expand = StickyDeckExpansionPolicy.resizeDecision(from: nil, to: "idB")
+    check(!expand.shouldScheduleShrink, "expanding cancels the pending shrink")
+    check(expand.shouldResizeImmediately, "expanding resizes the panel immediately")
+
+    let swap = StickyDeckExpansionPolicy.resizeDecision(from: "idA", to: "idB")
+    check(!swap.shouldScheduleShrink, "switching rows never schedules a shrink")
+    check(swap.shouldResizeImmediately, "switching rows resizes immediately")
+
+    let unchanged = StickyDeckExpansionPolicy.resizeDecision(from: "idA", to: "idA")
+    check(
+        !unchanged.shouldScheduleShrink && !unchanged.shouldResizeImmediately,
+        "re-selecting the expanded row needs no resize"
+    )
+}
+
+// Reconcile the expanded id after undo, delete or archive.
+do {
+    let restored = stickyNotes(count: 1)
+    check(
+        StickyDeckExpansionPolicy.reconciledExpandedID(
+            current: "gone",
+            activeNotes: restored,
+            selectedID: "note-0"
+        ) == "note-0",
+        "undoing a last-note delete re-expands the restored note"
+    )
+    check(
+        StickyDeckExpansionPolicy.reconciledExpandedID(
+            current: "note-0",
+            activeNotes: restored,
+            selectedID: nil
+        ) == "note-0",
+        "a live expanded note survives reconciliation"
+    )
+    check(
+        StickyDeckExpansionPolicy.reconciledExpandedID(
+            current: nil,
+            activeNotes: restored,
+            selectedID: "note-0"
+        ) == nil,
+        "a collapsed deck stays collapsed during reconciliation"
+    )
+    check(
+        StickyDeckExpansionPolicy.reconciledExpandedID(
+            current: "gone",
+            activeNotes: restored,
+            selectedID: nil
+        ) == nil,
+        "a removed expanded note with no valid selection collapses"
+    )
+    check(
+        StickyDeckExpansionPolicy.reconciledExpandedID(
+            current: "gone",
+            activeNotes: [],
+            selectedID: nil
+        ) == nil,
+        "reconciling with no notes returns nil"
+    )
+}
+
+// A lone untouched blank note reopens expanded.
+do {
+    var blank = StickyNote()
+    blank.id = "blank"
+    check(
+        StickyDeckExpansionPolicy.shouldExpandOnlyBlankNote([blank]),
+        "a lone blank note reopens expanded"
+    )
+    var written = blank
+    written.body = "hello"
+    check(
+        !StickyDeckExpansionPolicy.shouldExpandOnlyBlankNote([written]),
+        "a lone written note reopens as a list"
+    )
+    check(
+        !StickyDeckExpansionPolicy.shouldExpandOnlyBlankNote(stickyNotes(count: 3)),
+        "multiple notes reopen as a list"
+    )
+    check(
+        !StickyDeckExpansionPolicy.shouldExpandOnlyBlankNote([]),
+        "an empty store is not a lone blank note"
+    )
+}
+
+// Deleting the last note expands the placeholder even when it was collapsed.
+do {
+    var placeholder = StickyNote()
+    placeholder.id = "placeholder"
+    check(
+        StickyDeckExpansionPolicy.expandedIDAfterRemoval(
+            removedExpandedID: nil,
+            nextActiveNotes: [placeholder],
+            placeholderID: "placeholder"
+        ) == "placeholder",
+        "deleting the last collapsed note expands the placeholder"
+    )
+}
+
+// The shrink gate must clear itself after the timer fires.
+do {
+    var state = StickyDeckShrinkState()
+    check(
+        !state.shouldDeferResize(expandedID: nil),
+        "no resize is deferred before a shrink is scheduled"
+    )
+    state.schedule()
+    check(
+        state.shouldDeferResize(expandedID: nil),
+        "a pending shrink defers collapsed-list resizes"
+    )
+    check(
+        !state.shouldDeferResize(expandedID: "n1"),
+        "a pending shrink never blocks an expanded deck"
+    )
+    check(state.complete(), "completing a pending shrink succeeds")
+    check(
+        !state.shouldDeferResize(expandedID: nil),
+        "a completed shrink no longer defers resizes"
+    )
+    check(!state.complete(), "completing an idle shrink does nothing")
+    state.schedule()
+    state.cancel()
+    check(
+        !state.shouldDeferResize(expandedID: nil),
+        "cancelling clears the pending shrink"
+    )
+}
+
+// Reverse exit timing: bottom rows leave first; expanded cards collapse first.
+do {
+    func close(_ value: TimeInterval) -> Bool {
+        abs(value) < 0.0001
+    }
+    check(
+        close(StickyDeckDismissal.startDelay(wasExpanded: false)),
+        "collapsed list starts the reverse exit immediately"
+    )
+    check(
+        close(StickyDeckDismissal.startDelay(wasExpanded: true) - 0.26),
+        "an expanded card waits for its collapse before exiting"
+    )
+    check(
+        close(StickyDeckDismissal.exitDelay(position: 3, count: 3)),
+        "the footer leaves first in the reverse cascade"
+    )
+    check(
+        close(StickyDeckDismissal.exitDelay(position: 2, count: 3) - 0.03),
+        "reverse exit staggers from the bottom up"
+    )
+    check(
+        close(StickyDeckDismissal.exitDelay(position: 0, count: 3) - 0.09),
+        "the top row leaves last in the reverse cascade"
+    )
+    check(
+        close(StickyDeckDismissal.finishDelay(wasExpanded: false, visibleCount: 3) - 0.27),
+        "collapsed exit finishes after the reverse cascade"
+    )
+    check(
+        close(StickyDeckDismissal.finishDelay(wasExpanded: true, visibleCount: 3) - 0.53),
+        "expanded exit includes the collapse before the cascade"
+    )
+}
+
+if #available(macOS 15.0, *) {
+    // Accordion deck model and card actions.
+    do {
+        let model = StickyNotesDeckModel(maxVisibleTabs: 5)
+        check(model.expandedNoteID == nil, "deck model starts collapsed")
+        check(model.isFinding == false, "deck model starts without the find bar")
+        check(model.showOverflow == false, "deck model starts without the overflow picker")
+        check(model.isDismissing == false, "deck model starts without a dismissal animation")
+
+        let prefilled = StickyNotesDeckModel(maxVisibleTabs: 5, initialExpandedID: "n1")
+        check(prefilled.expandedNoteID == "n1", "deck model can start with an expanded note")
+
+        let actions = StickyNoteCardActions()
+        check(actions.onCollapse == nil, "card actions have no collapse closure by default")
+        var collapsed = false
+        let withCollapse = StickyNoteCardActions(onCollapse: { collapsed = true })
+        withCollapse.onCollapse?()
+        check(collapsed, "card actions accept a collapse closure")
+    }
 }
 
 do {
@@ -1724,22 +2099,6 @@ check(
 check(
     StickyNoteSearch.filter(searchable, query: "   ").count == searchable.count,
     "whitespace query returns every note"
-)
-
-let previewTop = StickyNotesDeckLayout.previewOffsetY(
-    tabIndex: 0, shingleCount: 5, panelHeight: 300, previewHeight: 100
-)
-let previewBottom = StickyNotesDeckLayout.previewOffsetY(
-    tabIndex: 4, shingleCount: 5, panelHeight: 300, previewHeight: 100
-)
-check(previewTop >= 0 && previewTop <= 200, "top tab preview stays inside the panel")
-check(previewBottom >= 0 && previewBottom <= 200, "bottom tab preview stays inside the panel")
-check(previewBottom >= previewTop, "lower tabs place the preview lower")
-check(
-    StickyNotesDeckLayout.previewOffsetY(
-        tabIndex: 3, shingleCount: 5, panelHeight: 50, previewHeight: 100
-    ) == 0,
-    "preview clamps to zero when it cannot fit"
 )
 
 // MARK: - Sticky Notes v2 Task 5: Quick Capture routing logic
