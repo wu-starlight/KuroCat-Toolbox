@@ -136,6 +136,13 @@ enum ClipboardKeyInterception {
 }
 
 @available(macOS 14.0, *)
+enum ClipboardHoverSelection {
+    static func shouldTakeSelection(isKeyboardNavigating: Bool, pointerMoved: Bool) -> Bool {
+        pointerMoved || !isKeyboardNavigating
+    }
+}
+
+@available(macOS 14.0, *)
 enum ClipboardMoveDirection {
     case next
     case previous
@@ -154,14 +161,31 @@ final class ClipboardSlideoutController: ObservableObject {
     @Published var isOpen = false
     @Published var placement: ClipboardSlideoutPlacement = .right
     @Published var width: CGFloat = 300
+    @Published private(set) var autoOpenSuppressed = false
 
     private var autoOpenWorkItem: DispatchWorkItem?
 
+    var shouldAutoOpen: Bool { !isOpen && !autoOpenSuppressed }
+
     func toggle() {
+        manualToggle()
+    }
+
+    func manualToggle() {
+        if isOpen {
+            autoOpenSuppressed = true
+        } else {
+            autoOpenSuppressed = false
+        }
         isOpen ? close() : open()
     }
 
+    func resetAutoOpenSuppression() {
+        autoOpenSuppressed = false
+    }
+
     func open() {
+        guard !isOpen else { return }
         isOpen = true
     }
 
@@ -172,8 +196,10 @@ final class ClipboardSlideoutController: ObservableObject {
 
     func scheduleAutoOpen(delay: TimeInterval) {
         cancelAutoOpen()
+        guard shouldAutoOpen else { return }
         let work = DispatchWorkItem { [weak self] in
-            self?.isOpen = true
+            guard let self, self.shouldAutoOpen else { return }
+            self.isOpen = true
         }
         autoOpenWorkItem = work
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
@@ -295,6 +321,9 @@ final class ClipboardPopupViewModel: ObservableObject {
         }
     }
     @Published var selectedID: String?
+    @Published var selectionScrollTarget: String?
+    @Published var isKeyboardNavigating = false
+    private var lastHoverPoint: CGPoint?
     @Published private(set) var pinnedItems: [ClipboardItemViewModel] = []
     @Published private(set) var unpinnedItems: [ClipboardItemViewModel] = []
     @Published var modifierFlags: NSEvent.ModifierFlags = []
@@ -421,22 +450,42 @@ final class ClipboardPopupViewModel: ObservableObject {
         let ids = orderedItemIDs
         guard !ids.isEmpty else {
             selectedID = nil
+            selectionScrollTarget = nil
             return
         }
-        guard let selectedID, let index = ids.firstIndex(of: selectedID) else {
-            self.selectedID = ids.first
-            return
+        let target: String
+        if let selectedID, let index = ids.firstIndex(of: selectedID) {
+            switch direction {
+            case .next:
+                target = ids[(index + 1) % ids.count]
+            case .previous:
+                target = ids[(index - 1 + ids.count) % ids.count]
+            case .first:
+                target = ids.first!
+            case .last:
+                target = ids.last!
+            }
+        } else {
+            target = ids.first!
         }
-        switch direction {
-        case .next:
-            self.selectedID = ids[(index + 1) % ids.count]
-        case .previous:
-            self.selectedID = ids[(index - 1 + ids.count) % ids.count]
-        case .first:
-            self.selectedID = ids.first
-        case .last:
-            self.selectedID = ids.last
-        }
+        self.selectedID = target
+        isKeyboardNavigating = true
+        selectionScrollTarget = target
+    }
+
+    func clearScrollTarget() {
+        selectionScrollTarget = nil
+    }
+
+    func hoverSelect(id: String, screenPoint: CGPoint) {
+        let moved = lastHoverPoint.map { $0 != screenPoint } ?? true
+        lastHoverPoint = screenPoint
+        guard ClipboardHoverSelection.shouldTakeSelection(
+            isKeyboardNavigating: isKeyboardNavigating,
+            pointerMoved: moved
+        ) else { return }
+        isKeyboardNavigating = false
+        selectedID = id
     }
 
     func item(forQuickKey key: String) -> ClipboardItemViewModel? {

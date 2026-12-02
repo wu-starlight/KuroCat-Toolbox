@@ -187,7 +187,7 @@ struct ClipboardContentView: View {
             )
 
             Button {
-                model.slideout.toggle()
+                model.slideout.manualToggle()
             } label: {
                 Image(systemName: model.slideout.placement == .right ? "sidebar.left" : "sidebar.right")
                     .font(.system(size: 12))
@@ -221,11 +221,12 @@ struct ClipboardContentView: View {
                 .padding(.horizontal, 6)
                 .padding(.vertical, 4)
             }
-            .onChange(of: model.selectedID) { _, newValue in
+            .onChange(of: model.selectionScrollTarget) { _, newValue in
                 guard let newValue else { return }
                 withAnimation(.easeOut(duration: 0.1)) {
                     proxy.scrollTo(newValue, anchor: .center)
                 }
+                model.clearScrollTarget()
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -255,6 +256,9 @@ struct ClipboardContentView: View {
         ClipboardHistoryRowView(
             model: item,
             isSelected: model.selectedID == item.id,
+            onHover: { point in
+                model.hoverSelect(id: item.id, screenPoint: point)
+            },
             onActivate: { onActivate(item) }
         )
         .id(item.id)
@@ -320,6 +324,7 @@ struct ClipboardContentView: View {
 private struct ClipboardHistoryRowView: View {
     @ObservedObject var model: ClipboardItemViewModel
     let isSelected: Bool
+    let onHover: (CGPoint) -> Void
     let onActivate: () -> Void
 
     var body: some View {
@@ -376,6 +381,11 @@ private struct ClipboardHistoryRowView: View {
             in: RoundedRectangle(cornerRadius: 6, style: .continuous)
         )
         .onAppear { model.ensureThumbnail() }
+        .onContinuousHover { phase in
+            if case .active = phase {
+                onHover(NSEvent.mouseLocation)
+            }
+        }
     }
 }
 

@@ -285,6 +285,7 @@ final class ClipboardTool: NSObject, KuroTool, KuroToolType {
             options: options,
             pasteByDefault: effectivePasteByDefault
         )
+        model.slideout.resetAutoOpenSuppression()
         model.searchMode = effectiveSearchMode
         model.isPaused = isPaused
         model.slideout.width = ToolPreferences.shared.clipboardPreviewWidth
@@ -350,9 +351,22 @@ final class ClipboardTool: NSObject, KuroTool, KuroToolType {
         model.slideout.$isOpen
             .dropFirst()
             .sink { [weak self] open in
+                if open { self?.model?.slideout.cancelAutoOpen() }
                 self?.applySlideout(open: open)
             }
             .store(in: &cancellables)
+
+        model.$selectedID
+            .removeDuplicates()
+            .sink { [weak model] id in
+                guard let model, id != nil else { return }
+                model.slideout.scheduleAutoOpen(delay: 1.0)
+            }
+            .store(in: &cancellables)
+
+        if model.selectedID != nil {
+            model.slideout.scheduleAutoOpen(delay: 1.0)
+        }
 
         ToolOverlayCoordinator.shared.beginPresentation()
         panel.orderFrontRegardless()

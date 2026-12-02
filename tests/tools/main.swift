@@ -3208,6 +3208,31 @@ if #available(macOS 14.0, *) {
         "slideout flips left at the right screen edge"
     )
 
+    // Hover selection and auto preview suppression.
+    check(
+        ClipboardHoverSelection.shouldTakeSelection(isKeyboardNavigating: true, pointerMoved: false) == false,
+        "stationary pointer cannot steal keyboard selection"
+    )
+    check(
+        ClipboardHoverSelection.shouldTakeSelection(isKeyboardNavigating: true, pointerMoved: true),
+        "moving pointer takes selection after keyboard navigation"
+    )
+    check(
+        ClipboardHoverSelection.shouldTakeSelection(isKeyboardNavigating: false, pointerMoved: false),
+        "normal hover selects without keyboard state"
+    )
+
+    let slide = ClipboardSlideoutController()
+    slide.open()
+    check(slide.autoOpenSuppressed == false, "new slideout starts unsuppressed")
+    slide.manualToggle()
+    check(slide.isOpen == false && slide.shouldAutoOpen == false, "manual close suppresses auto open")
+    slide.resetAutoOpenSuppression()
+    check(slide.shouldAutoOpen, "reset re-enables auto open")
+    slide.isOpen = true
+    check(slide.shouldAutoOpen == false, "already open does not auto open")
+    slide.isOpen = false
+
     // Popup navigation and Esc behavior.
     do {
         let dir = makeTempDir("clipboard-popup-state")
