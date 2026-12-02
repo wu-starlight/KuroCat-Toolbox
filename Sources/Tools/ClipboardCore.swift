@@ -241,6 +241,33 @@ final class ClipboardHistoryItem: Identifiable {
         "public.png", "public.tiff", "public.jpeg", "public.heic"
     ]
 
+    private static let universalTextTypes: Set<String> = [
+        "public.html", "public.tiff", "public.png", "public.jpeg",
+        "public.rtf", "public.utf8-plain-text", "public.plain-text",
+        "public.heic"
+    ]
+
+    var isUniversalClipboard: Bool {
+        contents.contains {
+            $0.type == ClipboardPasteboardFilter.universalClipboardType.rawValue
+        }
+    }
+
+    var universalClipboardImageURL: URL? {
+        guard isUniversalClipboard else { return nil }
+        let inlineLoader: (ClipboardContentRecord) -> Data? = { record in
+            record.text.map { Data($0.utf8) }
+        }
+        return fileURLs(dataLoader: inlineLoader).first {
+            $0.pathExtension.lowercased() == "jpeg"
+        }
+    }
+
+    var universalClipboardText: Bool {
+        guard isUniversalClipboard else { return false }
+        return contents.contains { Self.universalTextTypes.contains($0.type) }
+    }
+
     func supersedes(_ other: ClipboardHistoryItem, dataLoader: (ClipboardContentRecord) -> Data?) -> Bool {
         other.contents
             .filter { !Self.transientTypes.contains($0.type) }
@@ -291,10 +318,12 @@ final class ClipboardHistoryItem: Identifiable {
 
     var hasImage: Bool {
         contents.contains { Self.imageTypes.contains($0.type) }
+            || universalClipboardImageURL != nil
     }
 
     func fileURLs(dataLoader: (ClipboardContentRecord) -> Data?) -> [URL] {
-        contents
+        guard !universalClipboardText else { return [] }
+        return contents
             .filter { $0.type == "public.file-url" }
             .compactMap { record in
                 guard let data = dataLoader(record) else { return nil }
@@ -325,10 +354,11 @@ final class ClipboardHistoryItem: Identifiable {
     }
 
     func imageData(dataLoader: (ClipboardContentRecord) -> Data?) -> Data? {
-        guard let record = contents.first(where: { Self.imageTypes.contains($0.type) }) else {
-            return nil
+        if let record = contents.first(where: { Self.imageTypes.contains($0.type) }) {
+            return dataLoader(record)
         }
-        return dataLoader(record)
+        guard let url = universalClipboardImageURL else { return nil }
+        return try? Data(contentsOf: url)
     }
 
     func decodedImage(dataLoader: (ClipboardContentRecord) -> Data?) -> NSImage? {

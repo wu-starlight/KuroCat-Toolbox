@@ -3559,6 +3559,50 @@ if #available(macOS 14.0, *) {
     }
 }
 
+// MARK: - Clipboard universal clipboard
+
+if #available(macOS 14.0, *) {
+    let universalDir = makeTempDir("clipboard-universal")
+    let jpegURL = universalDir.appendingPathComponent("handoff.jpeg")
+    let bitmap = NSBitmapImageRep(
+        bitmapDataPlanes: nil, pixelsWide: 2, pixelsHigh: 2, bitsPerSample: 8,
+        samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+        colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+    )!
+    bitmap.setColor(.red, atX: 0, y: 0)
+    try! bitmap.representation(using: .jpeg, properties: [:])!.write(to: jpegURL)
+    let fileURLData = jpegURL.absoluteString.data(using: .utf8)!
+
+    let universalImageItem = ClipboardHistoryItem(contents: [
+        ClipboardContentRecord(
+            type: ClipboardPasteboardFilter.universalClipboardType.rawValue
+        ),
+        ClipboardContentRecord(type: "public.file-url", text: jpegURL.absoluteString)
+    ])
+    check(universalImageItem.hasImage, "universal JPEG file URL counts as an image")
+    check(
+        universalImageItem.imageData { _ in fileURLData } != nil,
+        "universal JPEG bytes are read from the file"
+    )
+
+    let universalTextItem = ClipboardHistoryItem(contents: [
+        ClipboardContentRecord(
+            type: ClipboardPasteboardFilter.universalClipboardType.rawValue
+        ),
+        ClipboardContentRecord(type: "public.utf8-plain-text", text: "handoff"),
+        ClipboardContentRecord(type: "public.file-url", text: jpegURL.absoluteString)
+    ])
+    check(universalTextItem.universalClipboardText, "universal text is detected")
+    check(
+        universalTextItem.fileURLs { _ in fileURLData }.isEmpty,
+        "universal text does not expose file paths"
+    )
+    check(
+        universalTextItem.previewableText { _ in fileURLData } == "handoff",
+        "universal text previews the text"
+    )
+}
+
 // MARK: - Clipboard final review fixes
 
 if #available(macOS 14.0, *) {
