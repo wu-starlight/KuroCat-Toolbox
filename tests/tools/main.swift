@@ -2593,6 +2593,51 @@ do {
     check(legacyPrefs.clipboardPreviewWidth == 360, "clipboard preview width persists")
 }
 
+// Clipboard sort/pin/clear-alert overrides.
+do {
+    let (clipPrefsDefaults, clipPrefsSuite) = freshDefaults("clipboard-parity-prefs")
+    defer { clipPrefsDefaults.removePersistentDomain(forName: clipPrefsSuite) }
+    let clipPrefs = ToolPreferences(defaults: clipPrefsDefaults)
+    check(
+        clipPrefs.clipboardSortBy(for: "clip", fallback: "lastCopiedAt") == "lastCopiedAt",
+        "sort fallback"
+    )
+    clipPrefs.setClipboardSortBy("numberOfCopies", for: "clip")
+    check(
+        clipPrefs.clipboardSortBy(for: "clip", fallback: "lastCopiedAt") == "numberOfCopies",
+        "sort override"
+    )
+    clipPrefs.setClipboardPinTo("bottom", for: "clip")
+    check(clipPrefs.clipboardPinTo(for: "clip", fallback: "top") == "bottom", "pin override")
+    clipPrefs.setClipboardSuppressClearAlert(true, for: "clip")
+    check(
+        clipPrefs.clipboardSuppressClearAlert(for: "clip", fallback: false),
+        "clear suppression override"
+    )
+
+    let legacy = Data(
+        #"{"showHidden":{"a":true},"sort":{"a":"name"},"defaultColor":{"b":"sky"}}"#.utf8
+    )
+    clipPrefsDefaults.set(legacy, forKey: "KuroCat.ToolOverrides")
+    let legacyClipPrefs = ToolPreferences(defaults: clipPrefsDefaults)
+    check(
+        legacyClipPrefs.showHidden(for: "a", fallback: false),
+        "legacy overrides survive new clipboard keys"
+    )
+    check(
+        legacyClipPrefs.clipboardSortBy(for: "clip", fallback: "lastCopiedAt") == "lastCopiedAt",
+        "new sort key falls back"
+    )
+    check(
+        legacyClipPrefs.clipboardPinTo(for: "clip", fallback: "top") == "top",
+        "new pin key falls back"
+    )
+    check(
+        legacyClipPrefs.clipboardSuppressClearAlert(for: "clip", fallback: false) == false,
+        "new clear-alert key falls back"
+    )
+}
+
 // Default clipboard shortcut and seeding.
 check(
     KeyComboValidator.defaultClipboardCombo
@@ -3226,6 +3271,27 @@ if #available(macOS 14.0, *) {
     check(debounceModel.visibleItemCount == 1, "flushing search filters immediately")
     debounceModel.searchQuery = ""
     check(debounceModel.visibleItemCount == initialCount, "clearing search refreshes immediately")
+
+    let clearDir = makeTempDir("clipboard-suppress-clear")
+    let clearStore = ClipboardStore.shared(for: clearDir)
+    clearStore.loadIfNeeded()
+    _ = clearStore.add(
+        captured: [ClipboardCapturedContent(
+            type: NSPasteboard.PasteboardType.string.rawValue,
+            data: Data("clear-me".utf8)
+        )],
+        application: nil,
+        maxItems: 200,
+        runOCR: false
+    )
+    let clearModel = ClipboardPopupViewModel(
+        store: clearStore,
+        options: debounceOptions,
+        suppressClearAlert: true
+    )
+    check(clearModel.handleKeyChord(.clearAll, modifiers: []), "suppressed clear is handled")
+    check(clearStore.items.isEmpty, "suppressed clear executes without confirmation")
+    check(clearModel.pendingClearAll == nil, "suppressed clear does not set pending confirmation")
 
     check(
         ClipboardPreview.usesLargeText(String(repeating: "a", count: 999)) == false,

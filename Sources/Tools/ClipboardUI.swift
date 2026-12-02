@@ -324,6 +324,11 @@ struct ClipboardContentView: View {
             Text(message)
                 .font(.system(size: 11))
                 .lineLimit(2)
+            Toggle(isOn: $model.suppressClearAlert) {
+                Text(L("不再提示", "Don't ask again", "Не спрашивать снова"))
+                    .font(.system(size: 11))
+            }
+            .toggleStyle(.checkbox)
             Spacer()
             Button(L("取消", "Cancel", "Отмена")) {
                 model.cancelPendingClear()

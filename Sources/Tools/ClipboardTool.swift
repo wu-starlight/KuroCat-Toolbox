@@ -246,6 +246,30 @@ final class ClipboardTool: NSObject, KuroTool, KuroToolType {
         return mode
     }
 
+    var effectiveSortBy: ClipboardSortMode {
+        let stored = ToolPreferences.shared.clipboardSortBy(
+            for: id,
+            fallback: options.sortBy.rawValue
+        )
+        return ClipboardSortMode(rawValue: stored) ?? options.sortBy
+    }
+
+    var effectivePinTo: ClipboardPinPosition {
+        let stored = ToolPreferences.shared.clipboardPinTo(
+            for: id,
+            fallback: options.pinTo.rawValue
+        )
+        return ClipboardPinPosition(rawValue: stored) ?? options.pinTo
+    }
+
+    var effectiveSuppressClearAlert: Bool {
+        ToolPreferences.shared.clipboardSuppressClearAlert(for: id, fallback: false)
+    }
+
+    func refreshClearAlertSuppression() {
+        model?.suppressClearAlert = effectiveSuppressClearAlert
+    }
+
     var isPaused: Bool {
         ClipboardRuntimeCoordinator.shared.isPaused(storageDir: options.storageDir)
     }
@@ -302,9 +326,16 @@ final class ClipboardTool: NSObject, KuroTool, KuroToolType {
         let model = ClipboardPopupViewModel(
             store: store,
             options: options,
-            pasteByDefault: effectivePasteByDefault
+            pasteByDefault: effectivePasteByDefault,
+            sortBy: effectiveSortBy,
+            pinTo: effectivePinTo,
+            suppressClearAlert: effectiveSuppressClearAlert
         )
         model.slideout.resetAutoOpenSuppression()
+        model.onSuppressClearAlertChanged = { [weak self] value in
+            guard let self else { return }
+            ToolPreferences.shared.setClipboardSuppressClearAlert(value, for: self.id)
+        }
         model.searchMode = effectiveSearchMode
         model.isPaused = isPaused
         model.slideout.width = ToolPreferences.shared.clipboardPreviewWidth

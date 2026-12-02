@@ -361,12 +361,18 @@ final class ClipboardPopupViewModel: ObservableObject {
     var sortBy: ClipboardSortMode
     var pinTo: ClipboardPinPosition
     let pasteByDefault: Bool
-    var suppressClearAlert: Bool
+    var suppressClearAlert: Bool {
+        didSet {
+            guard suppressClearAlert != oldValue else { return }
+            onSuppressClearAlertChanged?(suppressClearAlert)
+        }
+    }
 
     var onSelect: ((ClipboardItemViewModel, NSEvent.ModifierFlags) -> Void)?
     var onRequestClose: (() -> Void)?
     var onOpenSettings: (() -> Void)?
     var onTogglePause: (() -> Void)?
+    var onSuppressClearAlertChanged: ((Bool) -> Void)?
 
     private let store: ClipboardStore
     private var allModels: [ClipboardItemViewModel] = []
@@ -594,10 +600,20 @@ final class ClipboardPopupViewModel: ObservableObject {
             refresh()
             return true
         case .clearUnpinned:
-            pendingClearAll = false
+            if suppressClearAlert {
+                store.clearUnpinned()
+                refresh()
+            } else {
+                pendingClearAll = false
+            }
             return true
         case .clearAll:
-            pendingClearAll = true
+            if suppressClearAlert {
+                store.clearAll()
+                refresh()
+            } else {
+                pendingClearAll = true
+            }
             return true
         case .togglePreview:
             slideout.toggle()
