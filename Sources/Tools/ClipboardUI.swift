@@ -100,6 +100,33 @@ enum ClipboardPanelLayout {
 }
 
 @available(macOS 14.0, *)
+struct ClipboardResizeTracker {
+    private(set) var programmaticDepth = 0
+    private(set) var isProgrammaticResize = false
+
+    mutating func beginProgrammaticAnimation() {
+        programmaticDepth += 1
+    }
+
+    mutating func endProgrammaticAnimation() {
+        programmaticDepth = max(0, programmaticDepth - 1)
+    }
+
+    /// Returns whether the delegate should notify the tool that a resize began.
+    mutating func willStartLiveResize() -> Bool {
+        isProgrammaticResize = programmaticDepth > 0
+        return !isProgrammaticResize
+    }
+
+    /// Returns whether the end of a resize should persist the new size.
+    mutating func didEndLiveResize() -> Bool {
+        let shouldPersist = !isProgrammaticResize
+        isProgrammaticResize = false
+        return shouldPersist
+    }
+}
+
+@available(macOS 14.0, *)
 enum ClipboardSlideoutIcon {
     static func systemName(isOpen: Bool, placement: ClipboardSlideoutPlacement) -> String {
         placement == .left ? "sidebar.left" : "sidebar.right"
@@ -324,7 +351,7 @@ struct ClipboardContentView: View {
             Text(message)
                 .font(.system(size: 11))
                 .lineLimit(2)
-            Toggle(isOn: $model.suppressClearAlert) {
+            Toggle(isOn: $model.suppressClearAlertNextTime) {
                 Text(L("不再提示", "Don't ask again", "Не спрашивать снова"))
                     .font(.system(size: 11))
             }

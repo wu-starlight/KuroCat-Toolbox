@@ -15,6 +15,7 @@ final class ClipboardFloatingPanel: NSPanel, NSWindowDelegate {
     var minimumSizeProvider: (() -> NSSize)?
     var onResizeBegan: (() -> Void)?
     var onResizeEnded: ((NSSize) -> Void)?
+    private var resizeTracker = ClipboardResizeTracker()
 
     init(contentRect: CGRect, onClose: @escaping () -> Void) {
         self.onCloseRequested = onClose
@@ -53,11 +54,27 @@ final class ClipboardFloatingPanel: NSPanel, NSWindowDelegate {
     }
 
     func windowWillStartLiveResize(_ notification: Notification) {
-        onResizeBegan?()
+        if resizeTracker.willStartLiveResize() {
+            onResizeBegan?()
+        }
     }
 
     func windowDidEndLiveResize(_ notification: Notification) {
-        onResizeEnded?(frame.size)
+        if resizeTracker.didEndLiveResize() {
+            onResizeEnded?(frame.size)
+        }
+    }
+
+    /// Animates the panel without letting AppKit's live-resize delegate
+    /// callbacks persist the animation target as the user's window size.
+    func animateFrame(to target: CGRect, duration: TimeInterval) {
+        resizeTracker.beginProgrammaticAnimation()
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = duration
+            animator().setFrame(target, display: true)
+        } completionHandler: { [weak self] in
+            self?.resizeTracker.endProgrammaticAnimation()
+        }
     }
 
     override func resignKey() {
@@ -439,10 +456,14 @@ final class ClipboardTool: NSObject, KuroTool, KuroToolType {
             }
             .store(in: &cancellables)
 
-        Publishers.CombineLatest(model.$visibleItemCount, model.$searchQuery)
+        model.$searchVersion
             .dropFirst()
-            .sink { [weak self] count, query in
-                self?.adjustHeightForSearch(visibleCount: count, query: query)
+            .sink { [weak self] _ in
+                guard let self, let model = self.model else { return }
+                self.adjustHeightForSearch(
+                    visibleCount: model.visibleItemCount,
+                    query: model.searchQuery
+                )
             }
             .store(in: &cancellables)
 
@@ -484,10 +505,7 @@ final class ClipboardTool: NSObject, KuroTool, KuroToolType {
         }
         guard abs(panel.frame.height - target) > 0.5 else { return }
         let newFrame = ClipboardPanelLayout.frameKeepingTop(panel.frame, newHeight: target)
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.12
-            panel.animator().setFrame(newFrame, display: true)
-        }
+        panel.animateFrame(to: newFrame, duration: 0.12)
     }
 
     /// Grows the whole panel by the preview width instead of shrinking the
@@ -528,10 +546,7 @@ final class ClipboardTool: NSObject, KuroTool, KuroToolType {
             )
             : baseFrame
 
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.18
-            panel.animator().setFrame(target, display: true)
-        }
+        panel.animateFrame(to: target, duration: 0.18)
     }
 
     // MARK: Selection

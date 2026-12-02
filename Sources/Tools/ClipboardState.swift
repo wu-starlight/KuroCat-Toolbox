@@ -340,6 +340,7 @@ final class ClipboardPopupViewModel: ObservableObject {
             if searchQuery.isEmpty {
                 cancelPendingSearch()
                 refresh()
+                searchVersion += 1
             } else {
                 scheduleSearchRefresh()
             }
@@ -349,6 +350,7 @@ final class ClipboardPopupViewModel: ObservableObject {
     @Published var selectionScrollTarget: String?
     @Published var isKeyboardNavigating = false
     @Published private(set) var visibleItemCount = 0
+    @Published private(set) var searchVersion = 0
     private var lastHoverPoint: CGPoint?
     @Published private(set) var pinnedItems: [ClipboardItemViewModel] = []
     @Published private(set) var unpinnedItems: [ClipboardItemViewModel] = []
@@ -367,6 +369,7 @@ final class ClipboardPopupViewModel: ObservableObject {
             onSuppressClearAlertChanged?(suppressClearAlert)
         }
     }
+    var suppressClearAlertNextTime = false
 
     var onSelect: ((ClipboardItemViewModel, NSEvent.ModifierFlags) -> Void)?
     var onRequestClose: (() -> Void)?
@@ -484,12 +487,14 @@ final class ClipboardPopupViewModel: ObservableObject {
     func flushPendingSearch() {
         cancelPendingSearch()
         refresh()
+        searchVersion += 1
     }
 
     private func scheduleSearchRefresh() {
         cancelPendingSearch()
         let work = DispatchWorkItem { [weak self] in
             self?.refresh()
+            self?.searchVersion += 1
         }
         searchWorkItem = work
         DispatchQueue.main.asyncAfter(
@@ -657,6 +662,10 @@ final class ClipboardPopupViewModel: ObservableObject {
         } else {
             store.clearUnpinned()
         }
+        if suppressClearAlertNextTime {
+            suppressClearAlert = true
+        }
+        suppressClearAlertNextTime = false
         self.pendingClearAll = nil
         refresh()
     }

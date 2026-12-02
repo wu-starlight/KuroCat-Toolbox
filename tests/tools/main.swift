@@ -3271,6 +3271,36 @@ if #available(macOS 14.0, *) {
     check(debounceModel.visibleItemCount == 1, "flushing search filters immediately")
     debounceModel.searchQuery = ""
     check(debounceModel.visibleItemCount == initialCount, "clearing search refreshes immediately")
+    let versionAfterClear = debounceModel.searchVersion
+    debounceModel.refresh()
+    check(
+        debounceModel.searchVersion == versionAfterClear,
+        "store-driven refresh does not bump the search version"
+    )
+
+    let pinDir = makeTempDir("clipboard-pin-consume")
+    let pinStore = ClipboardStore.shared(for: pinDir)
+    pinStore.loadIfNeeded()
+    _ = pinStore.add(
+        captured: [ClipboardCapturedContent(
+            type: NSPasteboard.PasteboardType.string.rawValue,
+            data: Data("pinned".utf8)
+        )],
+        application: nil,
+        maxItems: 200,
+        runOCR: false
+    )
+    let pinModel = ClipboardPopupViewModel(store: pinStore, options: debounceOptions)
+    check(
+        pinModel.handleKeyChord(.quickSelect("c"), modifiers: .command) == false,
+        "cmd-c with no c pin reaches the editor"
+    )
+    pinStore.items[0].pin = "c"
+    pinModel.refresh()
+    check(
+        pinModel.handleKeyChord(.quickSelect("c"), modifiers: .command),
+        "cmd-c with a c pin is consumed and selected"
+    )
 
     let clearDir = makeTempDir("clipboard-suppress-clear")
     let clearStore = ClipboardStore.shared(for: clearDir)
@@ -3292,6 +3322,29 @@ if #available(macOS 14.0, *) {
     check(clearModel.handleKeyChord(.clearAll, modifiers: []), "suppressed clear is handled")
     check(clearStore.items.isEmpty, "suppressed clear executes without confirmation")
     check(clearModel.pendingClearAll == nil, "suppressed clear does not set pending confirmation")
+
+    let nextTimeModel = ClipboardPopupViewModel(
+        store: clearStore,
+        options: debounceOptions
+    )
+    _ = clearStore.add(
+        captured: [ClipboardCapturedContent(
+            type: NSPasteboard.PasteboardType.string.rawValue,
+            data: Data("confirm-me".utf8)
+        )],
+        application: nil,
+        maxItems: 200,
+        runOCR: false
+    )
+    nextTimeModel.refresh()
+    var persistedSuppression: Bool?
+    nextTimeModel.onSuppressClearAlertChanged = { persistedSuppression = $0 }
+    _ = nextTimeModel.handleKeyChord(.clearAll, modifiers: [])
+    check(nextTimeModel.pendingClearAll == true, "confirmation is pending before confirm")
+    nextTimeModel.suppressClearAlertNextTime = true
+    check(persistedSuppression == nil, "checking the box alone does not persist")
+    nextTimeModel.confirmPendingClear()
+    check(persistedSuppression == true, "confirming with the box checked persists suppression")
 
     check(
         ClipboardPreview.usesLargeText(String(repeating: "a", count: 999)) == false,
@@ -3339,6 +3392,20 @@ if #available(macOS 14.0, *) {
         newHeight: 300
     )
     check(anchor.maxY == 540 && anchor.minY == 240, "height changes keep the top edge fixed")
+
+    var resizeTracker = ClipboardResizeTracker()
+    resizeTracker.beginProgrammaticAnimation()
+    check(
+        resizeTracker.willStartLiveResize() == false,
+        "programmatic animation does not notify resize begin"
+    )
+    check(
+        resizeTracker.didEndLiveResize() == false,
+        "programmatic animation does not persist size"
+    )
+    resizeTracker.endProgrammaticAnimation()
+    check(resizeTracker.willStartLiveResize(), "real live resize notifies begin")
+    check(resizeTracker.didEndLiveResize(), "real live resize persists size")
 
     // Slideout placement.
     let slideVisible = CGRect(x: 0, y: 0, width: 1440, height: 900)
@@ -3690,6 +3757,25 @@ if #available(macOS 14.0, *) {
     check(
         universalTextItem.previewableText { _ in fileURLData } == "handoff",
         "universal text previews the text"
+    )
+
+    let missingUniversalItem = ClipboardHistoryItem(contents: [
+        ClipboardContentRecord(
+            type: ClipboardPasteboardFilter.universalClipboardType.rawValue
+        ),
+        ClipboardContentRecord(
+            type: "public.file-url",
+            text: "file:///tmp/does-not-exist-\(UUID().uuidString).jpeg"
+        )
+    ])
+    check(missingUniversalItem.hasImage, "missing universal file still identifies as an image")
+    check(
+        missingUniversalItem.imageData { _ in nil } == nil,
+        "missing universal file yields no image data"
+    )
+    check(
+        missingUniversalItem.decodedImage { _ in nil } == nil,
+        "missing universal file yields no decoded image"
     )
 }
 
