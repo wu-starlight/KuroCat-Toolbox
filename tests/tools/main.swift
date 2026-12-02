@@ -3132,6 +3132,39 @@ if #available(macOS 14.0, *) {
     check(chord(116, nil, []) == .moveFirst, "page up moves first")
     check(chord(121, nil, []) == .moveLast, "page down moves last")
     check(chord(32, "u", .control) == .clearSearch, "control-u clears search")
+    check(chord(49, " ", .control) == .togglePreview, "control-space toggles preview")
+    check(chord(49, " ", .option) == .togglePreview, "option-space toggles preview")
+    check(chord(18, "1", .option) == .quickSelect("1"), "option-1 quick selects")
+    check(chord(18, "!", [.option, .shift]) == .quickSelect("1"), "option-shift-1 quick selects")
+    check(chord(18, "!", [.command, .shift]) == .quickSelect("1"), "command-shift-1 quick selects")
+    check(chord(33, "[", .command) == .quickSelect("["), "command-[ quick selects a symbol pin")
+    check(chord(41, ";", .option) == .quickSelect(";"), "option-; quick selects a symbol pin")
+    check(chord(11, "b", .option) == .quickSelect("b"), "option-letter quick selects a pin")
+    check(chord(0, "a", .command) == .unknown, "command-a is not a quick key")
+    check(
+        ClipboardQuickSelect.shouldConsume(
+            itemFound: true,
+            modifiers: [.command, .shift],
+            pasteByDefault: false
+        ) == false,
+        "command-shift is not consumed in copy mode"
+    )
+    check(
+        ClipboardQuickSelect.shouldConsume(
+            itemFound: true,
+            modifiers: [.command, .shift],
+            pasteByDefault: true
+        ),
+        "command-shift is consumed in paste mode"
+    )
+    check(
+        ClipboardQuickSelect.shouldConsume(
+            itemFound: false,
+            modifiers: .command,
+            pasteByDefault: false
+        ) == false,
+        "no matching item leaves the event to the editor"
+    )
 
     // Slideout placement.
     let slideVisible = CGRect(x: 0, y: 0, width: 1440, height: 900)

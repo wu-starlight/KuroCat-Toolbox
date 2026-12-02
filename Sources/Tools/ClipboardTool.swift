@@ -273,7 +273,11 @@ final class ClipboardTool: NSObject, KuroTool, KuroToolType {
     private func openPanel(from anchor: ToolAnchor) {
         store.loadIfNeeded()
 
-        let model = ClipboardPopupViewModel(store: store, options: options)
+        let model = ClipboardPopupViewModel(
+            store: store,
+            options: options,
+            pasteByDefault: effectivePasteByDefault
+        )
         model.searchMode = effectiveSearchMode
         model.isPaused = isPaused
         model.slideout.width = ToolPreferences.shared.clipboardPreviewWidth

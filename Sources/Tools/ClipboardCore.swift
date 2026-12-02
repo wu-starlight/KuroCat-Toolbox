@@ -390,6 +390,43 @@ final class ClipboardHistoryItem: Identifiable {
 }
 
 @available(macOS 14.0, *)
+enum ClipboardQuickKey {
+    /// ANSI key codes for the unshifted character. Shift changes
+    /// `charactersIgnoringModifiers` (`1` becomes `!`), so digits and symbol
+    /// pins are resolved by key code instead of by character.
+    static func baseCharacter(forKeyCode keyCode: UInt16) -> String? {
+        switch keyCode {
+        case 18: return "1"
+        case 19: return "2"
+        case 20: return "3"
+        case 21: return "4"
+        case 23: return "5"
+        case 22: return "6"
+        case 26: return "7"
+        case 28: return "8"
+        case 25: return "9"
+        case 33: return "["
+        case 30: return "]"
+        case 41: return ";"
+        case 39: return "'"
+        case 47: return "."
+        case 44: return "/"
+        case 27: return "-"
+        case 24: return "="
+        case 42: return "\\"
+        default: return nil
+        }
+    }
+
+    static func isQuickSelectModifierSet(_ flags: NSEvent.ModifierFlags) -> Bool {
+        flags == .command
+            || flags == .option
+            || flags == [.option, .shift]
+            || flags == [.command, .shift]
+    }
+}
+
+@available(macOS 14.0, *)
 enum ClipboardColorImage {
     static func swatch(for hexText: String) -> NSImage? {
         guard let color = parseColor(hexText) else { return nil }

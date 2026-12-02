@@ -79,6 +79,7 @@ enum ClipboardKeyChord: Equatable {
         }
 
         if keyCode == 32 && flags == .control { return .clearSearch }
+        if keyCode == 49 && (flags == .control || flags == .option) { return .togglePreview }
 
         if keyCode == 125 && flags.isEmpty { return .moveNext }
         if flags == .control && (keyCode == 45 || keyCode == 38) { return .moveNext }
@@ -95,13 +96,32 @@ enum ClipboardKeyChord: Equatable {
         if keyCode == 35 && flags == .option { return .pinOrUnpin }
         if keyCode == 43 && flags == .command { return .openSettings }
 
-        if flags == .command, let character, character.count == 1,
-           let scalar = character.unicodeScalars.first,
-           CharacterSet.alphanumerics.contains(scalar) {
-            return .quickSelect(character)
+        if ClipboardQuickKey.isQuickSelectModifierSet(flags) {
+            if let base = ClipboardQuickKey.baseCharacter(forKeyCode: keyCode) {
+                return .quickSelect(base)
+            }
+            if let character, character.count == 1,
+               ClipboardHistoryItem.supportedPins.contains(character) {
+                return .quickSelect(character)
+            }
         }
 
         return .unknown
+    }
+}
+
+@available(macOS 14.0, *)
+enum ClipboardQuickSelect {
+    static func shouldConsume(
+        itemFound: Bool,
+        modifiers: NSEvent.ModifierFlags,
+        pasteByDefault: Bool
+    ) -> Bool {
+        guard itemFound else { return false }
+        return ClipboardItemAction.resolve(
+            modifiers: modifiers,
+            pasteByDefault: pasteByDefault
+        ) != .unknown
     }
 }
 
@@ -285,6 +305,8 @@ final class ClipboardPopupViewModel: ObservableObject {
     var searchMode: ClipboardSearchMode
     var sortBy: ClipboardSortMode
     var pinTo: ClipboardPinPosition
+    let pasteByDefault: Bool
+    var suppressClearAlert: Bool
 
     var onSelect: ((ClipboardItemViewModel, NSEvent.ModifierFlags) -> Void)?
     var onRequestClose: (() -> Void)?
@@ -295,11 +317,20 @@ final class ClipboardPopupViewModel: ObservableObject {
     private var allModels: [ClipboardItemViewModel] = []
     private var cancellables = Set<AnyCancellable>()
 
-    init(store: ClipboardStore, options: ClipboardOptions) {
+    init(
+        store: ClipboardStore,
+        options: ClipboardOptions,
+        pasteByDefault: Bool = false,
+        sortBy: ClipboardSortMode? = nil,
+        pinTo: ClipboardPinPosition? = nil,
+        suppressClearAlert: Bool = false
+    ) {
         self.store = store
+        self.pasteByDefault = pasteByDefault
         self.searchMode = options.searchMode
-        self.sortBy = options.sortBy
-        self.pinTo = options.pinTo
+        self.sortBy = sortBy ?? options.sortBy
+        self.pinTo = pinTo ?? options.pinTo
+        self.suppressClearAlert = suppressClearAlert
         store.loadIfNeeded()
         // The slideout is a nested ObservableObject; forward its changes so the
         // parent SwiftUI view re-renders when preview opens or closes.
@@ -444,6 +475,11 @@ final class ClipboardPopupViewModel: ObservableObject {
             return true
         case .quickSelect(let key):
             guard let item = item(forQuickKey: key) else { return false }
+            guard ClipboardQuickSelect.shouldConsume(
+                itemFound: true,
+                modifiers: modifiers,
+                pasteByDefault: pasteByDefault
+            ) else { return false }
             selectedID = item.id
             onSelect?(item, modifiers)
             return true
