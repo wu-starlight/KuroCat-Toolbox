@@ -2974,6 +2974,18 @@ if #available(macOS 14.0, *) {
     check(ClipboardPasteboardFilter.isPersistable(rtfType), "rtf is persistable")
     check(ClipboardPasteboardFilter.isPersistable(fileURLType), "file url is persistable")
 
+    let dynType = NSPasteboard.PasteboardType("dyn.ah62d4rv4ge81g6pq")
+    check(
+        ClipboardPasteboardFilter.shouldIgnore(types: [stringType, .safariWebArchive, dynType]) == false,
+        "valid string survives dyn/webarchive companions"
+    )
+    let cleanedCompanions = ClipboardPasteboardFilter.sanitizedTypes([stringType, .safariWebArchive, dynType])
+    check(cleanedCompanions == [stringType], "sanitized types keep only the persistable string")
+    check(
+        ClipboardPasteboardFilter.shouldIgnore(types: [.safariWebArchive]),
+        "webarchive-only pasteboard is ignored"
+    )
+
     let wordTypes: Set<NSPasteboard.PasteboardType> = [
         stringType, .microsoftLinkSource, .microsoftObjectLink, .pdf
     ]

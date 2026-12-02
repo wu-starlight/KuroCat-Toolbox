@@ -71,7 +71,6 @@ enum ClipboardPasteboardFilter {
     static func shouldIgnore(types: Set<NSPasteboard.PasteboardType>) -> Bool {
         if types.isDisjoint(with: supportedTypes) { return true }
         if !types.isDisjoint(with: defaultIgnoredTypes) { return true }
-        if types.contains(where: { !isPersistable($0) }) { return true }
         return false
     }
 
