@@ -85,7 +85,7 @@ enum ToolMenuPresenter {
     static let didClose = Notification.Name("KuroCat.ToolMenuDidClose")
 
     static func present(_ menu: NSMenu, from anchor: ToolAnchor) {
-        guard let point = screenPoint(for: anchor) else { return }
+        guard let point = screenPoint(for: anchor, menu: menu) else { return }
         let previous = NSWorkspace.shared.frontmostApplication
 
         NSApp.activate(ignoringOtherApps: true)
@@ -100,7 +100,7 @@ enum ToolMenuPresenter {
         restoreFrontmost(previous)
     }
 
-    private static func screenPoint(for anchor: ToolAnchor) -> CGPoint? {
+    private static func screenPoint(for anchor: ToolAnchor, menu: NSMenu) -> CGPoint? {
         switch anchor {
         case .screen(let point):
             return point
@@ -108,7 +108,12 @@ enum ToolMenuPresenter {
             guard let window = view.window else { return nil }
             let rectInWindow = view.convert(view.bounds, to: nil)
             let rectOnScreen = window.convertToScreen(rectInWindow)
-            return CGPoint(x: rectOnScreen.minX, y: rectOnScreen.minY - 4)
+            // Open to the right of the rail button, vertically centered on it.
+            // AppKit aligns the menu's top edge 5pt above the anchor point, so
+            // compensate to center the visible window rather than its anchor.
+            let menuTopInset: CGFloat = 5
+            let top = rectOnScreen.midY + menu.size.height / 2 - menuTopInset
+            return CGPoint(x: rectOnScreen.maxX + 6, y: top)
         }
     }
 
