@@ -1407,6 +1407,87 @@ do {
     check(bottom.frame.minY >= 8, "preview clamps above the bottom inset")
 }
 
+// Accordion open / removal / resize policy.
+check(
+    StickyDeckExpansionPolicy.openAction(activeCount: 0) == .createAndExpand,
+    "opening an empty deck creates and expands a blank note"
+)
+check(
+    StickyDeckExpansionPolicy.openAction(activeCount: 3) == .showCollapsedList,
+    "opening a populated deck shows the collapsed list"
+)
+check(
+    StickyDeckExpansionPolicy.initialExpandedID(
+        action: .createAndExpand,
+        freshNoteID: "fresh"
+    ) == "fresh",
+    "empty-store open starts with the fresh note expanded"
+)
+check(
+    StickyDeckExpansionPolicy.initialExpandedID(
+        action: .showCollapsedList,
+        freshNoteID: "fresh"
+    ) == nil,
+    "populated-store open starts with no expanded note"
+)
+
+do {
+    let remaining = stickyNotes(count: 3).filter { $0.id != "note-1" }
+    check(
+        StickyDeckExpansionPolicy.expandedIDAfterRemoval(
+            removedExpandedID: "note-1",
+            nextActiveNotes: remaining,
+            placeholderID: nil
+        ) == nil,
+        "deleting an expanded note with others left collapses to the list"
+    )
+    check(
+        StickyDeckExpansionPolicy.expandedIDAfterRemoval(
+            removedExpandedID: "note-1",
+            nextActiveNotes: remaining,
+            placeholderID: nil
+        ) == nil,
+        "archiving an expanded note with others left collapses to the list"
+    )
+
+    var placeholder = StickyNote()
+    placeholder.id = "placeholder"
+    check(
+        StickyDeckExpansionPolicy.expandedIDAfterRemoval(
+            removedExpandedID: "note-1",
+            nextActiveNotes: remaining + [placeholder],
+            placeholderID: "placeholder"
+        ) == "placeholder",
+        "deleting the last note expands the auto-created placeholder"
+    )
+    check(
+        StickyDeckExpansionPolicy.expandedIDAfterRemoval(
+            removedExpandedID: nil,
+            nextActiveNotes: remaining,
+            placeholderID: "placeholder"
+        ) == nil,
+        "removing a collapsed note never expands anything"
+    )
+
+    let shrink = StickyDeckExpansionPolicy.resizeDecision(from: "idA", to: nil)
+    check(shrink.shouldScheduleShrink, "collapsing schedules a delayed shrink")
+    check(!shrink.shouldResizeImmediately, "collapsing does not shrink before the animation")
+
+    let expand = StickyDeckExpansionPolicy.resizeDecision(from: nil, to: "idB")
+    check(!expand.shouldScheduleShrink, "expanding cancels the pending shrink")
+    check(expand.shouldResizeImmediately, "expanding resizes the panel immediately")
+
+    let swap = StickyDeckExpansionPolicy.resizeDecision(from: "idA", to: "idB")
+    check(!swap.shouldScheduleShrink, "switching rows never schedules a shrink")
+    check(swap.shouldResizeImmediately, "switching rows resizes immediately")
+
+    let unchanged = StickyDeckExpansionPolicy.resizeDecision(from: "idA", to: "idA")
+    check(
+        !unchanged.shouldScheduleShrink && !unchanged.shouldResizeImmediately,
+        "re-selecting the expanded row needs no resize"
+    )
+}
+
 if #available(macOS 15.0, *) {
     // Accordion deck model and card actions.
     do {

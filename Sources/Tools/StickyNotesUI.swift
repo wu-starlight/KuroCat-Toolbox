@@ -53,8 +53,6 @@ enum StickyNotesDeckLayout {
     static let shadowInset = NSEdgeInsets(top: 10, left: 12, bottom: 16, right: 12)
     static let previewWidth: CGFloat = 224
     static let previewGap: CGFloat = 10
-    // Legacy shingle geometry, removed in Task 3 once all callers migrate.
-    static let shingleHeight: CGFloat = 28
     static let screenInset: CGFloat = 8
     static let cascadeStep: CGFloat = 24
 
@@ -168,14 +166,6 @@ enum StickyNotesDeckLayout {
         return (CGRect(origin: origin, size: previewSize), onLeft)
     }
 
-    static func panelSize(shingleCount: Int, hasOverflow: Bool) -> CGSize {
-        let count = max(0, shingleCount)
-        let height = cardHeight
-            + CGFloat(count) * shingleHeight
-            + (hasOverflow ? shingleHeight : 0)
-        return CGSize(width: cardWidth, height: height)
-    }
-
     static func frame(
         size: CGSize,
         anchorRect: CGRect?,
@@ -244,19 +234,6 @@ enum StickyNotesDeckLayout {
             attempts += 1
         }
         return candidate
-    }
-
-    /// A hovered shingle's preview sits just below that tab, clamped inside the
-    /// panel so a bottom tab never spills the preview off-screen.
-    static func previewOffsetY(
-        tabIndex: Int,
-        shingleCount: Int,
-        panelHeight: CGFloat,
-        previewHeight: CGFloat
-    ) -> CGFloat {
-        let maximum = max(0, panelHeight - previewHeight)
-        let anchor = CGFloat(max(0, tabIndex) + 1) * shingleHeight + 2
-        return min(max(0, anchor), maximum)
     }
 
     static func clampedOrigin(_ origin: CGPoint, size: CGSize, in bounds: CGRect) -> CGPoint {
@@ -380,6 +357,7 @@ struct StickyNotesDeckView: View {
             bottom: StickyNotesDeckLayout.shadowInset.bottom,
             trailing: StickyNotesDeckLayout.shadowInset.right
         ))
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Color.clear)
         .onAppear {
             if reduceMotion || model.initialExpandedID != nil {

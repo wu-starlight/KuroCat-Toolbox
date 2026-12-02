@@ -564,22 +564,72 @@ enum StickyNoteDeckPagination {
         }
         return (visible, max(0, ordered.count - visible.count))
     }
+}
 
-    /// Active + at most `maxVisibleTabs - 1` shingles, with the overflow count
-    /// feeding the `+N` strip. The active note is always included even when it
-    /// sits deep in the list.
-    static func slice(
-        notes: [StickyNote],
-        selectedID: String?,
-        maxVisibleTabs: Int
-    ) -> (active: StickyNote?, shingleTabs: [StickyNote], overflowCount: Int) {
-        let ordered = sorted(notes)
-        guard !ordered.isEmpty else { return (nil, [], 0) }
-        let active = selectedID.flatMap { id in ordered.first { $0.id == id } } ?? ordered.first
-        let others = ordered.filter { $0.id != active?.id }
-        let shingleLimit = max(0, maxVisibleTabs - 1)
-        let overflow = max(0, ordered.count - maxVisibleTabs)
-        return (active, Array(others.prefix(shingleLimit)), overflow)
+// MARK: - Accordion expansion policy
+
+enum StickyDeckOpenAction: Equatable {
+    case createAndExpand
+    case showCollapsedList
+}
+
+/// How an expansion change should be applied to the deck panel frame.
+struct StickyDeckResizeDecision: Equatable {
+    var shouldResizeImmediately: Bool
+    var shouldScheduleShrink: Bool
+}
+
+/// Pure decisions shared by the tool coordinator and unit tests. Expanding
+/// resizes before SwiftUI animates; collapsing animates first and shrinks the
+/// panel only after the transition, unless another row is opened meanwhile.
+enum StickyDeckExpansionPolicy {
+    static func openAction(activeCount: Int) -> StickyDeckOpenAction {
+        activeCount == 0 ? .createAndExpand : .showCollapsedList
+    }
+
+    static func initialExpandedID(
+        action: StickyDeckOpenAction,
+        freshNoteID: String?
+    ) -> String? {
+        switch action {
+        case .createAndExpand: return freshNoteID
+        case .showCollapsedList: return nil
+        }
+    }
+
+    static func expandedIDAfterRemoval(
+        removedExpandedID: String?,
+        nextActiveNotes: [StickyNote],
+        placeholderID: String?
+    ) -> String? {
+        guard removedExpandedID != nil else { return nil }
+        if let placeholderID,
+           nextActiveNotes.contains(where: { $0.id == placeholderID }) {
+            return placeholderID
+        }
+        return nil
+    }
+
+    static func resizeDecision(
+        from current: String?,
+        to next: String?
+    ) -> StickyDeckResizeDecision {
+        if current == next {
+            return StickyDeckResizeDecision(
+                shouldResizeImmediately: false,
+                shouldScheduleShrink: false
+            )
+        }
+        if next == nil {
+            return StickyDeckResizeDecision(
+                shouldResizeImmediately: false,
+                shouldScheduleShrink: true
+            )
+        }
+        return StickyDeckResizeDecision(
+            shouldResizeImmediately: true,
+            shouldScheduleShrink: false
+        )
     }
 }
 
