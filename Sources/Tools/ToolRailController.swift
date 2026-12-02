@@ -294,26 +294,28 @@ private final class ToolRailTipPanel: NSPanel {
         fatalError("init(coder:) has not been implemented")
     }
 
-    func size(for text: String) -> CGSize {
+    func size(for text: String, maxWidth: CGFloat) -> CGSize {
         label.stringValue = text
+        label.lineBreakMode = .byTruncatingTail
         label.sizeToFit()
         return ToolRailTipLayout.tipSize(
-            forTextWidth: label.frame.width,
+            forTextWidth: min(label.frame.width, maxWidth),
             textHeight: label.frame.height
         )
     }
 
-    func present(text: String, at frame: CGRect, level: NSWindow.Level) {
-        let tipSize = size(for: text)
+    func present(text: String, at frame: CGRect, level: NSWindow.Level, maxWidth: CGFloat) {
+        let tipSize = size(for: text, maxWidth: maxWidth)
         setFrame(frame, display: true)
         self.level = level
         plate.frame = CGRect(origin: .zero, size: tipSize)
-        let labelSize = label.frame.size
+        let labelWidth = min(label.frame.width, maxWidth)
+        let labelHeight = label.frame.height
         label.frame = CGRect(
-            x: (tipSize.width - labelSize.width) / 2,
-            y: (tipSize.height - labelSize.height) / 2,
-            width: labelSize.width,
-            height: labelSize.height
+            x: (tipSize.width - labelWidth) / 2,
+            y: (tipSize.height - labelHeight) / 2,
+            width: labelWidth,
+            height: labelHeight
         )
         orderFrontRegardless()
     }
@@ -348,6 +350,7 @@ final class ToolRailController {
     private var isDismissingRail = false
     private var presentationGeneration = 0
     private var pendingHideWork: DispatchWorkItem?
+    private var resignActiveObserver: NSObjectProtocol?
 
     private var reduceMotion: Bool {
         NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -371,6 +374,19 @@ final class ToolRailController {
     init(overlayWindow: OverlayWindow, registry: ToolRegistry) {
         self.overlayWindow = overlayWindow
         self.registry = registry
+        resignActiveObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.hideTip()
+        }
+    }
+
+    deinit {
+        if let resignActiveObserver {
+            NotificationCenter.default.removeObserver(resignActiveObserver)
+        }
     }
 
     func reloadTools() {
@@ -454,6 +470,7 @@ final class ToolRailController {
         }
 
         if ToolMenuPresenter.isTracking {
+            hideTip()
             setRailVisible(stateMachine.isVisible)
             return
         }
@@ -462,6 +479,7 @@ final class ToolRailController {
         // a second click on the same button can toggle the deck closed. The rail
         // sits one level below the deck and never overlaps its anchor button.
         if ToolOverlayCoordinator.shared.isPresenting {
+            hideTip()
             setRailVisible(stateMachine.isVisible)
             return
         }
@@ -717,11 +735,12 @@ final class ToolRailController {
                     scale: ToolRailAnimation.entranceScale
                 )
             }
-            let delay = ToolRailAnimation.entranceDelay(forIndex: index)
+            let reviving = !reset
+            let delay = ToolRailAnimation.entranceDelay(forIndex: index, reviving: reviving)
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self, weak button] in
                 guard let self, let button, self.presentationGeneration == generation else { return }
                 NSAnimationContext.runAnimationGroup { context in
-                    context.duration = ToolRailAnimation.entranceDuration
+                    context.duration = ToolRailAnimation.duration(reviving: reviving)
                     context.timingFunction = CAMediaTimingFunction(controlPoints: 0.20, 0.90, 0.32, 1.00)
                     context.allowsImplicitAnimation = true
                     button.animator().alphaValue = 1
@@ -772,6 +791,7 @@ final class ToolRailController {
 
     private func finishDismissal() {
         isDismissingRail = false
+        hideTip()
         panel.orderOut(nil)
         panel.alphaValue = 1
         resetButtonPresentation(presented: false)
@@ -798,7 +818,8 @@ final class ToolRailController {
             ?? .zero
         guard !visibleFrame.isEmpty else { return }
         let text = tool.title
-        let size = tipPanel.size(for: text)
+        let maxWidth = ToolRailTipLayout.maxTextWidth(visibleFrame: visibleFrame)
+        let size = tipPanel.size(for: text, maxWidth: maxWidth)
         let buttonFrame = panel.convertToScreen(button.convert(button.bounds, to: nil))
         let frame = ToolRailTipLayout.frame(
             buttonFrame: buttonFrame,
@@ -810,7 +831,8 @@ final class ToolRailController {
         tipPanel.present(
             text: text,
             at: frame,
-            level: NSWindow.Level(rawValue: panel.level.rawValue + 1)
+            level: NSWindow.Level(rawValue: panel.level.rawValue + 1),
+            maxWidth: maxWidth
         )
     }
 

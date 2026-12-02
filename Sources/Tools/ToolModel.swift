@@ -1526,14 +1526,20 @@ struct ToolRailAnimation {
     static let entranceStagger: TimeInterval = 0.03
     static let entranceOffset: CGFloat = 10
     static let entranceScale: CGFloat = 0.97
+    static let reviveDuration: TimeInterval = 0.14
 
     static let exitDuration: TimeInterval = 0.16
     static let exitStagger: TimeInterval = 0.025
     static let exitOffset: CGFloat = 8
     static let exitScale: CGFloat = 0.97
 
-    static func entranceDelay(forIndex index: Int) -> TimeInterval {
-        Double(max(0, index)) * entranceStagger
+    static func entranceDelay(forIndex index: Int, reviving: Bool = false) -> TimeInterval {
+        guard !reviving else { return 0 }
+        return Double(max(0, index)) * entranceStagger
+    }
+
+    static func duration(reviving: Bool) -> TimeInterval {
+        reviving ? reviveDuration : entranceDuration
     }
 
     static func exitDelay(forIndex index: Int, count: Int) -> TimeInterval {
@@ -1565,6 +1571,11 @@ struct ToolRailTipLayout {
             width: max(minimumSize.width, textWidth + padding.width * 2),
             height: max(minimumSize.height, textHeight + padding.height * 2)
         )
+    }
+
+    static func maxTextWidth(visibleFrame: CGRect) -> CGFloat {
+        let maxTipWidth = max(minimumSize.width, visibleFrame.width - edgeInset * 2)
+        return max(0, maxTipWidth - padding.width * 2)
     }
 
     static func frame(

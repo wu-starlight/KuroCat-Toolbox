@@ -642,6 +642,29 @@ let bottomTip = ToolRailTipLayout.frame(
 )
 check(bottomTip.minY >= tipVisible.minY + ToolRailTipLayout.edgeInset, "tip clamps above the bottom screen edge")
 
+check(
+    ToolRailAnimation.entranceDelay(forIndex: 5, reviving: true) == 0,
+    "rail revive starts every button immediately"
+)
+check(
+    ToolRailAnimation.duration(reviving: true) == ToolRailAnimation.reviveDuration,
+    "rail revive uses the shorter duration"
+)
+check(
+    ToolRailTipLayout.maxTextWidth(visibleFrame: CGRect(x: 0, y: 0, width: 100, height: 100)) == 76,
+    "tip text width is capped to the screen"
+)
+
+let leftEdgeRail = CGRect(x: 6, y: 300, width: 54, height: 250)
+let leftEdgeTip = ToolRailTipLayout.frame(
+    buttonFrame: CGRect(x: 11, y: 400, width: 44, height: 44),
+    railFrame: leftEdgeRail,
+    tipSize: tipSize,
+    visibleFrame: tipVisible,
+    preferLeft: true
+)
+check(leftEdgeTip.minX == leftEdgeRail.maxX + ToolRailTipLayout.gap, "blocked left edge flips the tip right")
+
 // MARK: - Final review regressions
 
 // Localized config errors (English) must not be hardcoded Chinese.
