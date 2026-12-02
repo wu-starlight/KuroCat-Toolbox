@@ -39,6 +39,7 @@ private final class ToolRailButton: NSButton {
     var onRightClick: (() -> Void)?
     var onDragActiveChanged: ((Bool) -> Void)?
     var onFilesDropped: (([URL]) -> Void)?
+    var onHoverChanged: ((Bool) -> Void)?
     private var hoverArea: NSTrackingArea?
     private var acceptsFileDrops = false
     private var isDragActive = false
@@ -53,7 +54,6 @@ private final class ToolRailButton: NSButton {
         imageScaling = .scaleProportionallyDown
         isBordered = false
         bezelStyle = .regularSquare
-        self.toolTip = tooltip
         setAccessibilityLabel(tooltip)
         wantsLayer = true
         layer?.cornerRadius = 11
@@ -225,14 +225,99 @@ private final class ToolRailButton: NSButton {
 
     override func mouseEntered(with event: NSEvent) {
         applyAppearance(hovered: true)
+        onHoverChanged?(true)
     }
 
     override func mouseExited(with event: NSEvent) {
         applyAppearance(hovered: false)
+        onHoverChanged?(false)
     }
 
     override func rightMouseDown(with event: NSEvent) {
         onRightClick?()
+    }
+}
+
+private final class ToolRailTipLabel: NSTextField {
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        nil
+    }
+}
+
+private final class ToolRailTipPanel: NSPanel {
+    private let plate = NSView()
+    private let label = ToolRailTipLabel(labelWithString: "")
+
+    init() {
+        super.init(
+            contentRect: .zero,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = true
+        isMovable = false
+        hidesOnDeactivate = false
+        becomesKeyOnlyIfNeeded = true
+        isFloatingPanel = true
+        ignoresMouseEvents = true
+        level = .floating
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+        contentView = NSView(frame: .zero)
+
+        plate.wantsLayer = true
+        plate.layer?.backgroundColor = NSColor(
+            calibratedRed: 0.075,
+            green: 0.075,
+            blue: 0.09,
+            alpha: 0.95
+        ).cgColor
+        plate.layer?.cornerRadius = 7
+        plate.layer?.cornerCurve = .continuous
+        plate.layer?.borderWidth = 1
+        plate.layer?.borderColor = ToolRailButtonPalette.hoverBorder.cgColor
+        contentView?.addSubview(plate)
+
+        label.font = NSFont.systemFont(ofSize: 11, weight: .medium)
+        label.textColor = ToolRailButtonPalette.cream
+        label.alignment = .center
+        label.isBordered = false
+        label.isEditable = false
+        label.drawsBackground = false
+        contentView?.addSubview(label)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func size(for text: String, maxWidth: CGFloat) -> CGSize {
+        label.stringValue = text
+        label.lineBreakMode = .byTruncatingTail
+        label.sizeToFit()
+        return ToolRailTipLayout.tipSize(
+            forTextWidth: min(label.frame.width, maxWidth),
+            textHeight: label.frame.height
+        )
+    }
+
+    func present(text: String, at frame: CGRect, level: NSWindow.Level, maxWidth: CGFloat) {
+        let tipSize = size(for: text, maxWidth: maxWidth)
+        setFrame(frame, display: true)
+        self.level = level
+        plate.frame = CGRect(origin: .zero, size: tipSize)
+        let labelWidth = min(label.frame.width, maxWidth)
+        let labelHeight = label.frame.height
+        label.frame = CGRect(
+            x: (tipSize.width - labelWidth) / 2,
+            y: (tipSize.height - labelHeight) / 2,
+            width: labelWidth,
+            height: labelHeight
+        )
+        orderFrontRegardless()
     }
 }
 
@@ -252,6 +337,8 @@ final class ToolRailController {
     private weak var overlayWindow: OverlayWindow?
     private let registry: ToolRegistry
     private let panel = ToolRailPanel()
+    private let tipPanel = ToolRailTipPanel()
+    private var railIsLeftOfCat = false
 
     private var buttons: [ToolRailButton] = []
     private var contextMenuTargets: [ToolContextActionTarget] = []
@@ -259,6 +346,15 @@ final class ToolRailController {
     private var stateMachine = ToolRailStateMachine()
     private var lastFrame: CGRect = .zero
     private var isDragHovering = false
+    private var railIsShown = false
+    private var isDismissingRail = false
+    private var presentationGeneration = 0
+    private var pendingHideWork: DispatchWorkItem?
+    private var resignActiveObserver: NSObjectProtocol?
+
+    private var reduceMotion: Bool {
+        NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
 
     var isEnabled = true {
         didSet {
@@ -278,6 +374,19 @@ final class ToolRailController {
     init(overlayWindow: OverlayWindow, registry: ToolRegistry) {
         self.overlayWindow = overlayWindow
         self.registry = registry
+        resignActiveObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.hideTip()
+        }
+    }
+
+    deinit {
+        if let resignActiveObserver {
+            NotificationCenter.default.removeObserver(resignActiveObserver)
+        }
     }
 
     func reloadTools() {
@@ -288,11 +397,18 @@ final class ToolRailController {
     }
 
     func hideNow() {
+        presentationGeneration += 1
+        pendingHideWork?.cancel()
+        pendingHideWork = nil
+        railIsShown = false
+        isDismissingRail = false
         stateMachine.reset()
         isDragHovering = false
         for button in buttons {
             button.cancelDragHighlight()
         }
+        resetButtonPresentation(presented: false)
+        hideTip()
         panel.ignoresMouseEvents = true
         if panel.isVisible {
             panel.alphaValue = 0
@@ -337,7 +453,9 @@ final class ToolRailController {
         if panel.frame != railFrame {
             panel.setFrame(railFrame, display: false)
             layoutButtons()
+            hideTip()
         }
+        railIsLeftOfCat = railFrame.midX < catFrame.midX
 
         let baseLevel: NSWindow.Level = CatSettings.shared.fullScreenOverlay
             ? NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.popUpMenuWindow)) + 1)
@@ -352,7 +470,8 @@ final class ToolRailController {
         }
 
         if ToolMenuPresenter.isTracking {
-            applyVisibility(stateMachine.isVisible)
+            hideTip()
+            setRailVisible(stateMachine.isVisible)
             return
         }
 
@@ -360,7 +479,8 @@ final class ToolRailController {
         // a second click on the same button can toggle the deck closed. The rail
         // sits one level below the deck and never overlaps its anchor button.
         if ToolOverlayCoordinator.shared.isPresenting {
-            applyVisibility(stateMachine.isVisible)
+            hideTip()
+            setRailVisible(stateMachine.isVisible)
             return
         }
 
@@ -379,7 +499,7 @@ final class ToolRailController {
             pointerOnRail: onRail,
             now: now
         )
-        applyVisibility(shouldShow)
+        setRailVisible(shouldShow)
     }
 
     private func rebuildIfNeeded(tools: [any KuroTool]) {
@@ -403,7 +523,16 @@ final class ToolRailController {
             button.action = #selector(buttonClicked(_:))
             button.onRightClick = { [weak self, weak button] in
                 guard let self, let button else { return }
+                self.hideTip()
                 self.showContextMenu(for: button)
+            }
+            button.onHoverChanged = { [weak self, weak button] hovering in
+                guard let self, let button else { return }
+                if hovering {
+                    self.showTip(for: button)
+                } else {
+                    self.hideTip()
+                }
             }
             if tool.acceptsFileDrops {
                 button.configureFileDrops(accepts: true)
@@ -422,6 +551,8 @@ final class ToolRailController {
             return button
         }
         layoutButtons()
+        hideTip()
+        resetButtonPresentation(presented: railIsShown)
     }
 
     private func layoutButtons() {
@@ -559,33 +690,158 @@ final class ToolRailController {
         onPreferencesChanged?()
     }
 
-    private func applyVisibility(_ visible: Bool) {
+    private func setRailVisible(_ visible: Bool) {
+        guard visible != railIsShown else { return }
+        pendingHideWork?.cancel()
+        pendingHideWork = nil
+        presentationGeneration += 1
+        let generation = presentationGeneration
+        let wasDismissing = isDismissingRail
+        railIsShown = visible
+
         if visible {
+            isDismissingRail = false
             panel.ignoresMouseEvents = false
             if !panel.isVisible {
-                panel.alphaValue = 0
+                panel.alphaValue = 1
                 panel.orderFrontRegardless()
             }
-            if panel.alphaValue < 1 {
-                NSAnimationContext.runAnimationGroup { context in
-                    context.duration = 0.12
-                    panel.animator().alphaValue = 1
-                }
-            }
+            panel.alphaValue = 1
+            animateButtonsIn(generation: generation, reset: !wasDismissing)
         } else {
+            isDismissingRail = true
             panel.ignoresMouseEvents = true
-            guard panel.isVisible else { return }
-            NSAnimationContext.runAnimationGroup({ context in
-                context.duration = 0.12
-                panel.animator().alphaValue = 0
-            }, completionHandler: { [weak self] in
-                guard let self, !self.stateMachine.isVisible else { return }
-                self.panel.orderOut(nil)
-            })
+            hideTip()
+            animateButtonsOut(generation: generation)
         }
     }
 
+    private func buttonTransform(offsetY: CGFloat, scale: CGFloat) -> CATransform3D {
+        CATransform3DScale(CATransform3DMakeTranslation(0, offsetY, 0), scale, scale, 1)
+    }
+
+    private func animateButtonsIn(generation: Int, reset: Bool) {
+        guard !buttons.isEmpty else { return }
+        guard !reduceMotion else {
+            resetButtonPresentation(presented: true)
+            return
+        }
+        for (index, button) in buttons.enumerated() {
+            button.layer?.removeAllAnimations()
+            if reset {
+                button.alphaValue = 0
+                button.layer?.transform = buttonTransform(
+                    offsetY: ToolRailAnimation.entranceOffset,
+                    scale: ToolRailAnimation.entranceScale
+                )
+            }
+            let reviving = !reset
+            let delay = ToolRailAnimation.entranceDelay(forIndex: index, reviving: reviving)
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self, weak button] in
+                guard let self, let button, self.presentationGeneration == generation else { return }
+                NSAnimationContext.runAnimationGroup { context in
+                    context.duration = ToolRailAnimation.duration(reviving: reviving)
+                    context.timingFunction = CAMediaTimingFunction(controlPoints: 0.20, 0.90, 0.32, 1.00)
+                    context.allowsImplicitAnimation = true
+                    button.animator().alphaValue = 1
+                    button.layer?.transform = CATransform3DIdentity
+                }
+            }
+        }
+    }
+
+    private func animateButtonsOut(generation: Int) {
+        guard !buttons.isEmpty else {
+            finishDismissal()
+            return
+        }
+        guard !reduceMotion else {
+            resetButtonPresentation(presented: false)
+            finishDismissal()
+            return
+        }
+        let count = buttons.count
+        for (index, button) in buttons.enumerated() {
+            button.layer?.removeAllAnimations()
+            let delay = ToolRailAnimation.exitDelay(forIndex: index, count: count)
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self, weak button] in
+                guard let self, let button, self.presentationGeneration == generation else { return }
+                NSAnimationContext.runAnimationGroup { context in
+                    context.duration = ToolRailAnimation.exitDuration
+                    context.timingFunction = CAMediaTimingFunction(name: .easeIn)
+                    context.allowsImplicitAnimation = true
+                    button.animator().alphaValue = 0
+                    button.layer?.transform = self.buttonTransform(
+                        offsetY: ToolRailAnimation.exitOffset,
+                        scale: ToolRailAnimation.exitScale
+                    )
+                }
+            }
+        }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.presentationGeneration == generation, !self.railIsShown else { return }
+            self.finishDismissal()
+        }
+        pendingHideWork = work
+        DispatchQueue.main.asyncAfter(
+            deadline: .now() + ToolRailAnimation.totalExitDuration(count: count),
+            execute: work
+        )
+    }
+
+    private func finishDismissal() {
+        isDismissingRail = false
+        hideTip()
+        panel.orderOut(nil)
+        panel.alphaValue = 1
+        resetButtonPresentation(presented: false)
+    }
+
+    private func resetButtonPresentation(presented: Bool) {
+        for button in buttons {
+            button.layer?.removeAllAnimations()
+            button.alphaValue = presented ? 1 : 0
+            button.layer?.transform = presented
+                ? CATransform3DIdentity
+                : buttonTransform(
+                    offsetY: ToolRailAnimation.entranceOffset,
+                    scale: ToolRailAnimation.entranceScale
+                )
+        }
+    }
+
+    private func showTip(for button: ToolRailButton) {
+        guard railIsShown, panel.isVisible,
+              let tool = registry.tools.first(where: { $0.id == button.toolID }) else { return }
+        let visibleFrame = panel.screen?.visibleFrame
+            ?? NSScreen.main?.visibleFrame
+            ?? .zero
+        guard !visibleFrame.isEmpty else { return }
+        let text = tool.title
+        let maxWidth = ToolRailTipLayout.maxTextWidth(visibleFrame: visibleFrame)
+        let size = tipPanel.size(for: text, maxWidth: maxWidth)
+        let buttonFrame = panel.convertToScreen(button.convert(button.bounds, to: nil))
+        let frame = ToolRailTipLayout.frame(
+            buttonFrame: buttonFrame,
+            railFrame: panel.frame,
+            tipSize: size,
+            visibleFrame: visibleFrame,
+            preferLeft: railIsLeftOfCat
+        )
+        tipPanel.present(
+            text: text,
+            at: frame,
+            level: NSWindow.Level(rawValue: panel.level.rawValue + 1),
+            maxWidth: maxWidth
+        )
+    }
+
+    private func hideTip() {
+        tipPanel.orderOut(nil)
+    }
+
     @objc private func buttonClicked(_ sender: ToolRailButton) {
+        hideTip()
         guard let tool = registry.tools.first(where: { $0.id == sender.toolID }) else { return }
         tool.activate(from: .view(sender))
     }
