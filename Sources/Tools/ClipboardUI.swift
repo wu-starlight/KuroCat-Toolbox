@@ -425,6 +425,58 @@ private struct ClipboardHistoryRowView: View {
 }
 
 @available(macOS 14.0, *)
+enum ClipboardPreview {
+    static let largeTextThreshold = 1_000
+
+    static func usesLargeText(_ text: String) -> Bool {
+        text.utf8.count >= largeTextThreshold
+    }
+}
+
+@available(macOS 14.0, *)
+struct ClipboardLargeTextView: NSViewRepresentable {
+    let text: String
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let textView = NSTextView()
+        textView.isEditable = false
+        textView.isSelectable = true
+        textView.isRichText = false
+        textView.drawsBackground = false
+        textView.font = .systemFont(ofSize: 11.5)
+        textView.textColor = .labelColor
+        textView.textContainerInset = .zero
+        textView.minSize = .zero
+        textView.maxSize = NSSize(
+            width: CGFloat.greatestFiniteMagnitude,
+            height: CGFloat.greatestFiniteMagnitude
+        )
+        textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = false
+        textView.autoresizingMask = [.width]
+        textView.textContainer?.lineFragmentPadding = 0
+        textView.textContainer?.widthTracksTextView = true
+        textView.textContainer?.heightTracksTextView = false
+        textView.string = text
+
+        let scrollView = NSScrollView()
+        scrollView.documentView = textView
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = false
+        scrollView.autohidesScrollers = true
+        scrollView.drawsBackground = false
+        return scrollView
+    }
+
+    func updateNSView(_ scrollView: NSScrollView, context: Context) {
+        guard let textView = scrollView.documentView as? NSTextView else { return }
+        if textView.string != text {
+            textView.string = text
+        }
+    }
+}
+
+@available(macOS 14.0, *)
 struct ClipboardSlideoutPreviewView: View {
     @ObservedObject var model: ClipboardPopupViewModel
 
@@ -439,6 +491,8 @@ struct ClipboardSlideoutPreviewView: View {
                         .aspectRatio(contentMode: .fit)
                         .frame(maxWidth: .infinity, maxHeight: 220)
                         .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                } else if ClipboardPreview.usesLargeText(selected.previewText) {
+                    ClipboardLargeTextView(text: selected.previewText)
                 } else {
                     ScrollView {
                         Text(selected.previewText)

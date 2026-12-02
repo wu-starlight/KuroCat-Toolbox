@@ -3227,6 +3227,19 @@ if #available(macOS 14.0, *) {
     debounceModel.searchQuery = ""
     check(debounceModel.visibleItemCount == initialCount, "clearing search refreshes immediately")
 
+    check(
+        ClipboardPreview.usesLargeText(String(repeating: "a", count: 999)) == false,
+        "999 bytes uses lightweight text"
+    )
+    check(
+        ClipboardPreview.usesLargeText(String(repeating: "a", count: 1000)),
+        "1000 bytes uses the native text view"
+    )
+    check(
+        ClipboardPreview.usesLargeText(String(repeating: "猫", count: 334)),
+        "multibyte text is measured in UTF-8 bytes"
+    )
+
     // Slideout placement.
     let slideVisible = CGRect(x: 0, y: 0, width: 1440, height: 900)
     check(
