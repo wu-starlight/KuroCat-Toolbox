@@ -289,7 +289,6 @@ struct StickyNotesDeckView: View {
     let onClose: () -> Void
     var onArchive: (String) -> Void = { _ in }
     var onOpenLibrary: () -> Void = {}
-    var defaultColorIndex: Int = 0
     var onModalPanelVisibilityChanged: (Bool) -> Void = { _ in }
     var onSelectRow: (String) -> Void = { _ in }
     var onCollapse: () -> Void = {}
@@ -1082,7 +1081,6 @@ final class PinnedNoteManager: NSObject, NSWindowDelegate {
     private var store: StickyNotesStore?
     private var observation: AnyCancellable?
     private(set) var isHidden = false
-    var defaultColorIndex = 0
 
     var pinnedCount: Int { panels.count }
 
@@ -1146,13 +1144,12 @@ final class PinnedNoteManager: NSObject, NSWindowDelegate {
                 store.setArchived(true, id: noteID)
                 self?.dismiss(noteID)
             },
-            onOpenLibrary: { [weak self] in
+            onOpenLibrary: {
                 // Open directly from the manager so the button keeps working
                 // across ToolRegistry.reload() without a tool-owned closure.
                 StickyNotesLibraryWindow.shared(for: store.storageDir).show(
                     mode: .all,
-                    store: store,
-                    defaultColorIndex: self?.defaultColorIndex ?? 0
+                    store: store
                 )
             },
             onModalPanelVisibilityChanged: { [weak panel] visible in
@@ -1172,7 +1169,7 @@ final class PinnedNoteManager: NSObject, NSWindowDelegate {
     /// without holding closures that point at an old tool instance.
     func createPinnedNote(store: StickyNotesStore) {
         guard panels.count < Self.maximumPanels else { return }
-        let note = store.create(defaultColorIndex: defaultColorIndex)
+        let note = store.create()
         let size = CGSize(
             width: note.pinnedWidth ?? 340,
             height: note.pinnedHeight ?? 300

@@ -85,6 +85,11 @@
 
 ### 未发布（独立品牌 `KuroCat-Toolbox` & Tools 模块，macOS）
 
+#### 便签新建颜色循环与标题输入框（macOS）
+- **新建自动轮换颜色**：读取列表上一条（插入位置前一条）的颜色，使用 8 色盘的下一个并循环；空列表从 `lemon` 开始。所有入口（rail `+`、列表“新建”、`⌘N`、极速速记、全部便签、删空占位）统一走 `StickyNotesStore.nextNoteColorIndex`。
+- **移除默认颜色配置**：设置页“默认便签颜色”、`ToolPreferences` 覆盖项、`sticky-notes.json` 的 `defaultColor` 与播种值全部删除；旧配置中的该键被静默忽略。
+- **展开态标题输入框**：`StickyNoteCardView` 顶栏标题改为淡墨底 + 细描边的可见输入框，收起窄条保持纯文字。
+
 #### 独立项目重塑（`KuroCat-Toolbox`）
 - 仓库与独立品牌迁移至 `wu-starlight/KuroCat-Toolbox`，按 MIT 协议保留原作者版权声明（`LICENSE` 保留 `Copyright (c) 2026 chanke17` 并追加 `wu-starlight`）并在多语言 README 标注致谢溯源。
 - **三端应用标识与自动更新**：macOS App 改为 `KuroCat-Toolbox.app` / Bundle ID `com.wu-starlight.kurocat-toolbox`（继续兼容 `~/Library/Application Support/KuroCat` 数据目录）、LaunchAgent 改为 `com.wu-starlight.kurocat-toolbox.plist`；Windows `app.manifest` / `resource.rc` 与 Linux `build_deb.sh` / `kurocat.desktop` 同步改名；三端自动更新与 `shared/UpdateVerify.hpp` 指向 `wu-starlight/KuroCat-Toolbox` 并移除原作者 WorkBuddy 镜像与 `kurocat.cc` 官网入口，保留社区皮肤工坊（`workshop.kurocat.cc`）兼容。

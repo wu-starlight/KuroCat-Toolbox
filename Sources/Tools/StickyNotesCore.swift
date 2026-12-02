@@ -490,8 +490,6 @@ struct StickyNotesOptions: Equatable {
     static let defaultMaxVisibleTabs = 5
 
     let storageDir: URL
-    let defaultColorKey: String
-    let defaultColorIndex: Int
     let maxVisibleTabs: Int
 
     static func parse(_ config: ToolConfig) throws -> StickyNotesOptions {
@@ -512,19 +510,12 @@ struct StickyNotesOptions: Equatable {
         }
         try? FileManager.default.createDirectory(at: storageDir, withIntermediateDirectories: true)
 
-        let rawColor = (config.options["defaultColor"] as? String) ?? "lemon"
-        let colorKey = StickyNoteColor.index(forKey: rawColor) == nil
-            ? "lemon"
-            : rawColor.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-
         let rawTabs = (config.options["maxVisibleTabs"] as? NSNumber)?.intValue
             ?? defaultMaxVisibleTabs
         let maxVisibleTabs = min(8, max(3, rawTabs))
 
         return StickyNotesOptions(
             storageDir: storageDir,
-            defaultColorKey: colorKey,
-            defaultColorIndex: StickyNoteColor.index(forKey: colorKey) ?? 0,
             maxVisibleTabs: maxVisibleTabs
         )
     }
@@ -839,6 +830,19 @@ final class StickyNotesStore: ObservableObject {
         }
     }
 
+    /// The colour a new note should use: one step after the note currently at
+    /// the top of the deck, wrapping through the eight-colour palette. An empty
+    /// deck starts at the first colour.
+    var nextNoteColorIndex: Int {
+        let count = StickyNoteColor.all.count
+        guard count > 0 else { return 0 }
+        guard let previous = activeNotes.first else { return 0 }
+        // Normalise first: notes.json is decoded without validating `color`,
+        // so a hand-edited negative or Int.max value must not trap here.
+        let wrapped = ((previous.color % count) + count) % count
+        return (wrapped + 1) % count
+    }
+
     /// Every image id referenced by live notes, including a pending undo.
     func referencedImageIDs() -> Set<String> {
         var ids = Set<String>()
@@ -854,11 +858,10 @@ final class StickyNotesStore: ObservableObject {
     // MARK: Mutations
 
     @discardableResult
-    func create(defaultColorIndex: Int = 0) -> StickyNote {
+    func create() -> StickyNote {
         loadIfNeeded()
         var fresh = StickyNote()
-        fresh.color = ((defaultColorIndex % StickyNoteColor.all.count) + StickyNoteColor.all.count)
-            % StickyNoteColor.all.count
+        fresh.color = nextNoteColorIndex
         fresh.order = (activeNotes.map(\.order).min() ?? 0) - 1
         guard notes.count < Self.maximumNotes else { return fresh }
         notes.append(fresh)
@@ -974,8 +977,7 @@ final class StickyNotesStore: ObservableObject {
     func softDelete(
         id: String,
         undoWindow: TimeInterval = 10,
-        ensureNonEmptyDeck: Bool = false,
-        defaultColorIndex: Int = 0
+        ensureNonEmptyDeck: Bool = false
     ) {
         loadIfNeeded()
         commitPendingDelete()
@@ -986,7 +988,7 @@ final class StickyNotesStore: ObservableObject {
 
         var placeholderID: String?
         if ensureNonEmptyDeck, activeNotes.isEmpty {
-            let placeholder = makeBlankNote(defaultColorIndex: defaultColorIndex)
+            let placeholder = makeBlankNote()
             placeholderID = placeholder.id
         }
 
@@ -1048,10 +1050,9 @@ final class StickyNotesStore: ObservableObject {
         scheduleSave()
     }
 
-    private func makeBlankNote(defaultColorIndex: Int) -> StickyNote {
+    private func makeBlankNote() -> StickyNote {
         var fresh = StickyNote()
-        let count = StickyNoteColor.all.count
-        fresh.color = ((defaultColorIndex % count) + count) % count
+        fresh.color = nextNoteColorIndex
         fresh.order = (activeNotes.map(\.order).min() ?? 0) - 1
         guard notes.count < Self.maximumNotes else { return fresh }
         notes.append(fresh)

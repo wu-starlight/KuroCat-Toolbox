@@ -17,8 +17,7 @@ enum StickyQuickCaptureLogic {
     static func apply(
         text: String,
         intoTargetID: String?,
-        store: StickyNotesStore,
-        defaultColorIndex: Int
+        store: StickyNotesStore
     ) -> StickyNote? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
@@ -32,7 +31,7 @@ enum StickyQuickCaptureLogic {
         }
 
         let before = store.notes.count
-        let created = store.create(defaultColorIndex: defaultColorIndex)
+        let created = store.create()
         guard store.notes.count > before else { return nil }
         store.updateBody(id: created.id, body: trimmed)
         return store.note(id: created.id)
@@ -228,7 +227,6 @@ final class StickyQuickCaptureController: NSObject, NSWindowDelegate {
 
     func toggle(
         store: StickyNotesStore,
-        defaultColorIndex: Int,
         onBeforeShow: @escaping () -> Void
     ) {
         guard !environmentHidden else { return }
@@ -240,7 +238,7 @@ final class StickyQuickCaptureController: NSObject, NSWindowDelegate {
             dismiss()
         } else {
             onBeforeShow()
-            show(store: store, defaultColorIndex: defaultColorIndex)
+            show(store: store)
         }
     }
 
@@ -254,7 +252,7 @@ final class StickyQuickCaptureController: NSObject, NSWindowDelegate {
         if hidden { dismiss() }
     }
 
-    private func show(store: StickyNotesStore, defaultColorIndex: Int) {
+    private func show(store: StickyNotesStore) {
         let panel = StickyCapturePanel(
             contentRect: NSRect(x: 0, y: 0, width: 460, height: 150),
             styleMask: [.borderless, .nonactivatingPanel],
@@ -270,13 +268,11 @@ final class StickyQuickCaptureController: NSObject, NSWindowDelegate {
         panel.delegate = self
         panel.contentView = NSHostingView(rootView: StickyCaptureView(
             store: store,
-            defaultColorIndex: defaultColorIndex,
             onSave: { [weak self] text, target in
                 StickyQuickCaptureLogic.apply(
                     text: text,
                     intoTargetID: target,
-                    store: store,
-                    defaultColorIndex: defaultColorIndex
+                    store: store
                 )
                 self?.dismiss()
             },
@@ -316,7 +312,6 @@ private final class StickyCapturePanel: NSPanel {
 private struct StickyCaptureView: View {
     @ObservedObject var store: StickyNotesStore
     @ObservedObject private var prefs = StickyNotesDisplayPrefs.shared
-    let defaultColorIndex: Int
     let onSave: (String, String?) -> Void
     let onCancel: () -> Void
 
@@ -330,7 +325,7 @@ private struct StickyCaptureView: View {
         if let targetID, let note = store.note(id: targetID), !note.archived {
             return note.palette
         }
-        return StickyNoteColor.at(defaultColorIndex)
+        return StickyNoteColor.at(store.nextNoteColorIndex)
     }
 
     private func hasMarkedText() -> Bool {
@@ -474,7 +469,7 @@ final class StickyNotesLibraryWindow: NSObject, NSWindowDelegate {
 
     var isVisible: Bool { window?.isVisible ?? false }
 
-    func show(mode: StickyLibraryMode, store: StickyNotesStore, defaultColorIndex: Int) {
+    func show(mode: StickyLibraryMode, store: StickyNotesStore) {
         let window: NSWindow
         if let existing = self.window {
             window = existing
@@ -499,8 +494,7 @@ final class StickyNotesLibraryWindow: NSObject, NSWindowDelegate {
         window.level = Self.windowLevelProvider?() ?? .floating
         window.contentView = NSHostingView(rootView: StickyLibraryView(
             store: store,
-            mode: mode,
-            defaultColorIndex: defaultColorIndex
+            mode: mode
         ))
         // NEVER call NSApp.setActivationPolicy(.regular): no Dock icon.
         window.makeKeyAndOrderFront(nil)
@@ -510,16 +504,14 @@ final class StickyNotesLibraryWindow: NSObject, NSWindowDelegate {
 @available(macOS 15.0, *)
 private struct StickyLibraryView: View {
     @ObservedObject var store: StickyNotesStore
-    let defaultColorIndex: Int
 
     @State private var mode: StickyLibraryMode
     @State private var query = ""
     @State private var selection: String?
     @State private var isFinding = false
 
-    init(store: StickyNotesStore, mode: StickyLibraryMode, defaultColorIndex: Int) {
+    init(store: StickyNotesStore, mode: StickyLibraryMode) {
         self.store = store
-        self.defaultColorIndex = defaultColorIndex
         _mode = State(initialValue: mode)
     }
 
@@ -630,7 +622,7 @@ private struct StickyLibraryView: View {
             Divider()
             HStack(spacing: 12) {
                 Button {
-                    let created = store.create(defaultColorIndex: defaultColorIndex)
+                    let created = store.create()
                     guard store.note(id: created.id) != nil else { return }
                     mode = .all
                     query = ""
@@ -785,7 +777,7 @@ private struct StickyLibraryView: View {
         StickyNoteCardActions(
             onPinToggle: { togglePin(note) },
             onArchive: { store.setArchived(true, id: note.id) },
-            onNewNote: { _ = store.create(defaultColorIndex: defaultColorIndex) },
+            onNewNote: { _ = store.create() },
             onDeleteNote: { store.softDelete(id: note.id) },
             onOpenLibrary: {},
             onClose: {},
@@ -822,7 +814,6 @@ private struct StickyLibraryView: View {
             existingFrames: manager.visibleFrames,
             visibleFrame: visible
         )
-        manager.defaultColorIndex = defaultColorIndex
         let libraryLevel = StickyNotesLibraryWindow.windowLevelProvider?() ?? .floating
         manager.present(
             noteID: note.id,

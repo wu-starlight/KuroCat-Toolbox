@@ -54,21 +54,7 @@ final class StickyNotesTool: NSObject, KuroTool, KuroToolType {
     var isQuickCaptureVisible: Bool { quickCapture.isVisible }
 
     init(config: ToolConfig) throws {
-        let parsed = try StickyNotesOptions.parse(config)
-        let preferences = ToolPreferences.shared
-        let storedColor = preferences.defaultNoteColor(
-            for: config.id,
-            fallback: parsed.defaultColorKey
-        )
-        options = StickyNotesOptions(
-            storageDir: parsed.storageDir,
-            defaultColorKey: StickyNoteColor.index(forKey: storedColor) == nil
-                ? parsed.defaultColorKey
-                : storedColor.lowercased(),
-            defaultColorIndex: StickyNoteColor.index(forKey: storedColor)
-                ?? parsed.defaultColorIndex,
-            maxVisibleTabs: parsed.maxVisibleTabs
-        )
+        options = try StickyNotesOptions.parse(config)
         id = config.id
         title = config.title
         iconKey = config.iconKey
@@ -108,7 +94,7 @@ final class StickyNotesTool: NSObject, KuroTool, KuroToolType {
         let openAction: StickyDeckOpenAction
         var freshNoteID: String?
         if store.activeNotes.isEmpty {
-            let fresh = store.create(defaultColorIndex: options.defaultColorIndex)
+            let fresh = store.create()
             store.selectedNoteID = fresh.id
             freshNoteID = fresh.id
             openAction = StickyDeckExpansionPolicy.openAction(activeCount: 0)
@@ -174,7 +160,6 @@ final class StickyNotesTool: NSObject, KuroTool, KuroToolType {
             onClose: { [weak self] in self?.closeDeck(restoreFocus: true) },
             onArchive: { [weak self] noteID in self?.archiveNote(noteID: noteID) },
             onOpenLibrary: { [weak self] in self?.openLibrary(mode: .all) },
-            defaultColorIndex: options.defaultColorIndex,
             onModalPanelVisibilityChanged: { [weak self] visible in
                 self?.setModalPanelVisible(visible)
             },
@@ -200,7 +185,7 @@ final class StickyNotesTool: NSObject, KuroTool, KuroToolType {
 
     private func newDeckNote() {
         let store = ensureStore()
-        let fresh = store.create(defaultColorIndex: options.defaultColorIndex)
+        let fresh = store.create()
         store.selectedNoteID = fresh.id
         selectRow(fresh.id)
     }
@@ -283,8 +268,7 @@ final class StickyNotesTool: NSObject, KuroTool, KuroToolType {
         pinnedManager.dismiss(noteID)
         store.softDelete(
             id: noteID,
-            ensureNonEmptyDeck: true,
-            defaultColorIndex: options.defaultColorIndex
+            ensureNonEmptyDeck: true
         )
         let placeholderID = store.pendingUndo?.placeholderID
         if wasExpanded || placeholderID != nil {
@@ -306,7 +290,7 @@ final class StickyNotesTool: NSObject, KuroTool, KuroToolType {
         store.setArchived(true, id: noteID)
         var placeholderID: String?
         if store.activeNotes.isEmpty {
-            let fresh = store.create(defaultColorIndex: options.defaultColorIndex)
+            let fresh = store.create()
             store.selectedNoteID = fresh.id
             placeholderID = fresh.id
         }
@@ -366,8 +350,7 @@ final class StickyNotesTool: NSObject, KuroTool, KuroToolType {
         guard !environmentHidden else { return }
         let store = ensureStore()
         quickCapture.toggle(
-            store: store,
-            defaultColorIndex: options.defaultColorIndex
+            store: store
         ) { [weak self] in
             self?.closeDeck(restoreFocus: false, animated: false)
         }
@@ -378,8 +361,7 @@ final class StickyNotesTool: NSObject, KuroTool, KuroToolType {
         closeDeck(restoreFocus: false, animated: false)
         libraryWindow.show(
             mode: mode,
-            store: store,
-            defaultColorIndex: options.defaultColorIndex
+            store: store
         )
     }
 
@@ -450,7 +432,6 @@ final class StickyNotesTool: NSObject, KuroTool, KuroToolType {
         origin: CGPoint,
         size: CGSize
     ) {
-        pinnedManager.defaultColorIndex = options.defaultColorIndex
         pinnedManager.present(noteID: noteID, store: store, origin: origin, size: size)
         // Pinning from a deck opened during OBS/fullscreen must not surface a
         // panel into a capture or a hidden desktop.

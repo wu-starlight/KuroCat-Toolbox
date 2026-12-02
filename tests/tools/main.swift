@@ -733,7 +733,7 @@ do {
     check(false, "ignored sticky type setup failed: \(error)")
 }
 
-// Legacy ToolPreferences JSON keeps existing overrides and gains note defaults.
+// Legacy ToolPreferences JSON keeps existing overrides.
 do {
     let (prefDefaults, prefSuite) = freshDefaults("legacy-overrides")
     defer { prefDefaults.removePersistentDomain(forName: prefSuite) }
@@ -742,21 +742,6 @@ do {
     let legacyPrefs = ToolPreferences(defaults: prefDefaults)
     check(legacyPrefs.showHidden(for: "a", fallback: false), "legacy showHidden survives new key")
     check(legacyPrefs.sort(for: "a", fallback: .foldersFirst) == .name, "legacy sort survives new key")
-    check(
-        legacyPrefs.defaultNoteColor(for: "sticky-notes", fallback: "lemon") == "lemon",
-        "default note color falls back"
-    )
-    legacyPrefs.setDefaultNoteColor("sky", for: "sticky-notes")
-    check(
-        legacyPrefs.defaultNoteColor(for: "sticky-notes", fallback: "lemon") == "sky",
-        "default note color persists"
-    )
-    check(legacyPrefs.showHidden(for: "a", fallback: false), "showHidden preserved after note color write")
-    check(legacyPrefs.sort(for: "a", fallback: .foldersFirst) == .name, "sort preserved after note color write")
-    check(
-        ToolPreferences(defaults: prefDefaults).defaultNoteColor(for: "sticky-notes", fallback: "lemon") == "sky",
-        "default note color survives reload"
-    )
 }
 
 // Overlay coordinator reference counting and transition notifications.
@@ -870,8 +855,6 @@ do {
             == ToolConfigLoader.notesDirectory().standardizedFileURL.path,
         "sticky storageDir defaults to KuroCat notes directory"
     )
-    check(options.defaultColorKey == "lemon", "sticky default color is lemon")
-    check(options.defaultColorIndex == 0, "sticky default color index")
     check(options.maxVisibleTabs == 5, "sticky maxVisibleTabs defaults to 5")
 } catch {
     check(false, "sticky options defaults failed: \(error)")
@@ -881,15 +864,13 @@ do {
     let options = try StickyNotesOptions.parse(try stickyConfig(
         #"{"defaultColor":"Banana","maxVisibleTabs":1}"#
     ))
-    check(options.defaultColorKey == "lemon", "unknown default color falls back to lemon")
     check(options.maxVisibleTabs == 3, "maxVisibleTabs clamps up to 3")
 
     let high = try StickyNotesOptions.parse(try stickyConfig(#"{"maxVisibleTabs":20}"#))
     check(high.maxVisibleTabs == 8, "maxVisibleTabs clamps down to 8")
 
-    let caseInsensitive = try StickyNotesOptions.parse(try stickyConfig(#"{"defaultColor":"SKY"}"#))
-    check(caseInsensitive.defaultColorKey == "sky", "default color is case-insensitive")
-    check(caseInsensitive.defaultColorIndex == 4, "sky is color index 4")
+    let ignoredColor = try StickyNotesOptions.parse(try stickyConfig(#"{"defaultColor":"SKY"}"#))
+    check(ignoredColor.maxVisibleTabs == 5, "legacy defaultColor key is ignored")
 } catch {
     check(false, "sticky options values failed: \(error)")
 }
@@ -1004,7 +985,7 @@ if #available(macOS 15.0, *) {
         check(store.hasLoaded, "sticky store loads on demand")
         check(store.notes.isEmpty, "sticky store starts empty")
 
-        let created = store.create(defaultColorIndex: 2)
+        let created = store.create()
         store.updateBody(id: created.id, body: "hello")
         store.setColor(id: created.id, color: 4)
         store.selectedNoteID = created.id
@@ -1076,6 +1057,84 @@ if #available(macOS 15.0, *) {
         let onlyBlank = onlyStore.create()
         onlyStore.cleanupUnusedBlankNote(id: onlyBlank.id)
         check(onlyStore.notes.count == 1, "the last blank note is preserved")
+    }
+
+    // New notes continue the palette from the note at the top of the list.
+    do {
+        let dir = makeTempDir("sticky-color-cycle")
+        let store = StickyNotesStore(storageDir: dir)
+        store.loadIfNeeded()
+
+        check(store.nextNoteColorIndex == 0, "empty store previews lemon")
+        let first = store.create()
+        check(first.color == 0, "first note starts on lemon")
+        check(store.nextNoteColorIndex == 1, "next colour follows the top note")
+        let second = store.create()
+        check(second.color == 1, "second note takes the next colour")
+        let third = store.create()
+        check(third.color == 2, "third note continues the cycle")
+
+        for _ in 0..<5 { _ = store.create() }  // 3, 4, 5, 6, 7
+        let wrapped = store.create()
+        check(wrapped.color == 0, "colour cycle wraps from slate to lemon")
+    }
+
+    // The top note's current colour decides the next one.
+    do {
+        let dir = makeTempDir("sticky-color-top")
+        let store = StickyNotesStore(storageDir: dir)
+        store.loadIfNeeded()
+        _ = store.create()
+        let top = store.create()
+        store.setColor(id: top.id, color: 5)
+        check(store.create().color == 6, "manual top colour decides the next colour")
+
+        let archivedTop = store.create()
+        store.setArchived(true, id: archivedTop.id)
+        check(store.create().color == 7, "archived note is skipped and the new top decides")
+    }
+
+    // Drag reorder changes which note is “previous”.
+    do {
+        let dir = makeTempDir("sticky-color-reorder")
+        let store = StickyNotesStore(storageDir: dir)
+        store.loadIfNeeded()
+        let a = store.create()
+        let b = store.create()
+        let c = store.create()  // list is [c, b, a]
+        store.reorderActive(fromID: a.id, toID: c.id)  // list is [a, c, b]
+        check(store.create().color == 1, "reordered top note decides the next colour")
+        _ = b
+    }
+
+    // Out-of-range colours loaded from notes.json must not trap or produce
+    // an invalid next index.
+    do {
+        let hugeDir = makeTempDir("sticky-color-huge")
+        let hugePayload = """
+        {"version":1,"notes":[{"id":"huge","title":"","body":"","color":\(Int.max),"order":-1,"textDirection":"automatic","created":1,"modified":2}]}
+        """
+        try Data(hugePayload.utf8).write(
+            to: hugeDir.appendingPathComponent("notes.json"),
+            options: .atomic
+        )
+        let hugeStore = StickyNotesStore(storageDir: hugeDir)
+        hugeStore.loadIfNeeded()
+        check(hugeStore.create().color == 0, "huge colour wraps safely")
+
+        let negativeDir = makeTempDir("sticky-color-negative")
+        let negativePayload = """
+        {"version":1,"notes":[{"id":"neg","title":"","body":"","color":-5,"order":-1,"textDirection":"automatic","created":1,"modified":2}]}
+        """
+        try Data(negativePayload.utf8).write(
+            to: negativeDir.appendingPathComponent("notes.json"),
+            options: .atomic
+        )
+        let negativeStore = StickyNotesStore(storageDir: negativeDir)
+        negativeStore.loadIfNeeded()
+        check(negativeStore.create().color == 4, "negative colour wraps safely")
+    } catch {
+        check(false, "sticky colour bounds setup failed: \(error)")
     }
 }
 
@@ -2111,28 +2170,28 @@ if #available(macOS 15.0, *) {
 
         check(
             StickyQuickCaptureLogic.apply(
-                text: "   ", intoTargetID: nil, store: store, defaultColorIndex: 2
+                text: "   ", intoTargetID: nil, store: store
             ) == nil,
             "blank quick capture creates nothing"
         )
         check(store.notes.isEmpty, "blank quick capture leaves the store empty")
 
         let created = StickyQuickCaptureLogic.apply(
-            text: "Buy milk", intoTargetID: nil, store: store, defaultColorIndex: 2
+            text: "Buy milk", intoTargetID: nil, store: store
         )
         check(created?.body == "Buy milk", "quick capture creates the note body")
-        check(created?.color == 2, "quick capture uses the default colour")
+        check(created?.color == 0, "quick capture starts on the first colour")
         check(created?.archived == false, "quick capture creates an active note")
 
         if let existing = created {
             let appended = StickyQuickCaptureLogic.apply(
-                text: "Eggs", intoTargetID: existing.id, store: store, defaultColorIndex: 2
+                text: "Eggs", intoTargetID: existing.id, store: store
             )
             check(appended?.body == "Buy milk\nEggs", "quick capture appends on a new line")
 
             store.setArchived(true, id: existing.id)
             let rescued = StickyQuickCaptureLogic.apply(
-                text: "Into archived", intoTargetID: existing.id, store: store, defaultColorIndex: 3
+                text: "Into archived", intoTargetID: existing.id, store: store
             )
             check(rescued != nil, "quick capture on an archived note still saves")
             check(rescued?.id != existing.id, "archived target gets a new note")
@@ -2147,7 +2206,7 @@ if #available(macOS 15.0, *) {
 
         let before = store.notes.count
         let fallback = StickyQuickCaptureLogic.apply(
-            text: "Fallback", intoTargetID: "deleted-id", store: store, defaultColorIndex: 0
+            text: "Fallback", intoTargetID: "deleted-id", store: store
         )
         check(fallback != nil, "missing target still saves the text")
         check(store.notes.count == before + 1, "missing target creates one new note")
@@ -2399,7 +2458,6 @@ do {
     let legacyPrefs = ToolPreferences(defaults: prefDefaults)
     check(legacyPrefs.showHidden(for: "a", fallback: false), "legacy showHidden survives clipboard keys")
     check(legacyPrefs.sort(for: "a", fallback: .foldersFirst) == .name, "legacy sort survives clipboard keys")
-    check(legacyPrefs.defaultNoteColor(for: "b", fallback: "lemon") == "sky", "legacy note color survives clipboard keys")
     check(legacyPrefs.pasteByDefault(for: "clipboard", fallback: false) == false, "pasteByDefault falls back")
     check(legacyPrefs.clipboardMaxItems(for: "clipboard", fallback: 200) == 200, "clipboardMaxItems falls back")
     check(legacyPrefs.clipboardSearchMode(for: "clipboard", fallback: "mixed") == "mixed", "clipboardSearchMode falls back")
