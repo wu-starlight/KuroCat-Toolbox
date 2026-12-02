@@ -1521,6 +1521,88 @@ struct ToolRailLayout {
     }
 }
 
+struct ToolRailAnimation {
+    static let entranceDuration: TimeInterval = 0.30
+    static let entranceStagger: TimeInterval = 0.03
+    static let entranceOffset: CGFloat = 10
+    static let entranceScale: CGFloat = 0.97
+
+    static let exitDuration: TimeInterval = 0.16
+    static let exitStagger: TimeInterval = 0.025
+    static let exitOffset: CGFloat = 8
+    static let exitScale: CGFloat = 0.97
+
+    static func entranceDelay(forIndex index: Int) -> TimeInterval {
+        Double(max(0, index)) * entranceStagger
+    }
+
+    static func exitDelay(forIndex index: Int, count: Int) -> TimeInterval {
+        let total = max(0, count)
+        guard total > 0 else { return 0 }
+        let clamped = min(max(0, index), total - 1)
+        return Double(total - 1 - clamped) * exitStagger
+    }
+
+    static func totalEntranceDuration(count: Int) -> TimeInterval {
+        guard count > 0 else { return 0 }
+        return Double(count - 1) * entranceStagger + entranceDuration
+    }
+
+    static func totalExitDuration(count: Int) -> TimeInterval {
+        guard count > 0 else { return 0 }
+        return Double(count - 1) * exitStagger + exitDuration
+    }
+}
+
+struct ToolRailTipLayout {
+    static let gap: CGFloat = 6
+    static let edgeInset: CGFloat = 4
+    static let padding = CGSize(width: 8, height: 5)
+    static let minimumSize = CGSize(width: 30, height: 22)
+
+    static func tipSize(forTextWidth textWidth: CGFloat, textHeight: CGFloat) -> CGSize {
+        CGSize(
+            width: max(minimumSize.width, textWidth + padding.width * 2),
+            height: max(minimumSize.height, textHeight + padding.height * 2)
+        )
+    }
+
+    static func frame(
+        buttonFrame: CGRect,
+        railFrame: CGRect,
+        tipSize: CGSize,
+        visibleFrame: CGRect,
+        preferLeft: Bool
+    ) -> CGRect {
+        let verticalCenter = buttonFrame.midY - tipSize.height / 2
+        let preferredX = preferLeft
+            ? railFrame.minX - gap - tipSize.width
+            : railFrame.maxX + gap
+        let alternateX = preferLeft
+            ? railFrame.maxX + gap
+            : railFrame.minX - gap - tipSize.width
+        let minAllowedX = visibleFrame.minX + edgeInset
+        let maxAllowedX = visibleFrame.maxX - edgeInset - tipSize.width
+
+        let x: CGFloat
+        if preferredX >= minAllowedX, preferredX <= maxAllowedX {
+            x = preferredX
+        } else if alternateX >= minAllowedX, alternateX <= maxAllowedX {
+            x = alternateX
+        } else {
+            x = min(max(preferredX, minAllowedX), max(minAllowedX, maxAllowedX))
+        }
+
+        let minAllowedY = visibleFrame.minY + edgeInset
+        let maxAllowedY = visibleFrame.maxY - edgeInset - tipSize.height
+        let y = maxAllowedY >= minAllowedY
+            ? min(max(verticalCenter, minAllowedY), maxAllowedY)
+            : minAllowedY
+
+        return CGRect(x: x, y: y, width: tipSize.width, height: tipSize.height)
+    }
+}
+
 struct ToolRailStateMachine {
     static let showDelay: TimeInterval = 0.20
     static let hideDelay: TimeInterval = 0.40

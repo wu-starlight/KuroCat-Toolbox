@@ -560,6 +560,88 @@ check(railState.update(pointerInside: false, pointerOnRail: true, now: 1.0), "po
 check(railState.update(pointerInside: false, pointerOnRail: false, now: 1.01), "rail remains after stepping off the rail")
 check(railState.update(pointerInside: false, pointerOnRail: false, now: 1.41) == false, "rail hides 400ms after leaving the rail")
 
+// MARK: - Tool rail staggered animation + tips
+
+check(ToolRailAnimation.entranceDelay(forIndex: 0) == 0, "first rail button enters immediately")
+check(abs(ToolRailAnimation.entranceDelay(forIndex: 3) - 0.09) < 1e-9, "rail entrance cascades by 0.03s")
+check(abs(ToolRailAnimation.exitDelay(forIndex: 0, count: 4) - 0.075) < 1e-9, "top rail button exits last")
+check(ToolRailAnimation.exitDelay(forIndex: 3, count: 4) == 0, "bottom rail button exits first")
+check(ToolRailAnimation.exitDelay(forIndex: 99, count: 4) == 0, "exit delay clamps out-of-range index")
+check(ToolRailAnimation.exitDelay(forIndex: 0, count: 0) == 0, "empty rail exit delay is zero")
+check(
+    abs(ToolRailAnimation.totalEntranceDuration(count: 8) - (7 * 0.03 + 0.30)) < 1e-9,
+    "8-button entrance total"
+)
+check(
+    abs(ToolRailAnimation.totalExitDuration(count: 8) - (7 * 0.025 + 0.16)) < 1e-9,
+    "8-button exit total"
+)
+check(ToolRailAnimation.totalEntranceDuration(count: 0) == 0, "empty rail entrance total is zero")
+
+check(
+    ToolRailTipLayout.tipSize(forTextWidth: 10, textHeight: 8) == ToolRailTipLayout.minimumSize,
+    "tiny tip text uses minimum size"
+)
+check(
+    ToolRailTipLayout.tipSize(forTextWidth: 60, textHeight: 20)
+        == CGSize(width: 76, height: 30),
+    "tip size adds padding"
+)
+
+let tipVisible = CGRect(x: 0, y: 0, width: 1440, height: 900)
+let tipButton = CGRect(x: 500, y: 400, width: 44, height: 44)
+let tipRail = CGRect(x: 495, y: 300, width: 54, height: 250)
+let tipSize = CGSize(width: 80, height: 24)
+
+let rightTip = ToolRailTipLayout.frame(
+    buttonFrame: tipButton,
+    railFrame: tipRail,
+    tipSize: tipSize,
+    visibleFrame: tipVisible,
+    preferLeft: false
+)
+check(rightTip.minX == tipRail.maxX + ToolRailTipLayout.gap, "tip opens on the rail's open side")
+check(rightTip.midY == tipButton.midY, "tip is vertically centered on its button")
+check(rightTip.size == tipSize, "tip keeps its fitted size")
+
+let leftTip = ToolRailTipLayout.frame(
+    buttonFrame: tipButton,
+    railFrame: tipRail,
+    tipSize: tipSize,
+    visibleFrame: tipVisible,
+    preferLeft: true
+)
+check(leftTip.maxX == tipRail.minX - ToolRailTipLayout.gap, "tip opens left when the rail is left of the cat")
+
+let edgeRail = CGRect(x: 1380, y: 300, width: 54, height: 250)
+let flippedTip = ToolRailTipLayout.frame(
+    buttonFrame: CGRect(x: 1385, y: 400, width: 44, height: 44),
+    railFrame: edgeRail,
+    tipSize: tipSize,
+    visibleFrame: tipVisible,
+    preferLeft: false
+)
+check(flippedTip.maxX <= tipVisible.maxX - ToolRailTipLayout.edgeInset, "tip flips away from the screen edge")
+check(flippedTip.minX >= tipVisible.minX + ToolRailTipLayout.edgeInset, "flipped tip stays on screen")
+
+let topTip = ToolRailTipLayout.frame(
+    buttonFrame: CGRect(x: 500, y: 870, width: 44, height: 44),
+    railFrame: tipRail,
+    tipSize: tipSize,
+    visibleFrame: tipVisible,
+    preferLeft: false
+)
+check(topTip.maxY <= tipVisible.maxY - ToolRailTipLayout.edgeInset, "tip clamps below the top screen edge")
+
+let bottomTip = ToolRailTipLayout.frame(
+    buttonFrame: CGRect(x: 500, y: -20, width: 44, height: 44),
+    railFrame: tipRail,
+    tipSize: tipSize,
+    visibleFrame: tipVisible,
+    preferLeft: false
+)
+check(bottomTip.minY >= tipVisible.minY + ToolRailTipLayout.edgeInset, "tip clamps above the bottom screen edge")
+
 // MARK: - Final review regressions
 
 // Localized config errors (English) must not be hardcoded Chinese.
