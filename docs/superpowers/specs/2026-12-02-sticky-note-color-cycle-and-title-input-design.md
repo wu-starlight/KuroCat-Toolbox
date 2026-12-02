@@ -54,7 +54,7 @@
 在 `StickyNotesStore` 内新增统一的取色逻辑：
 
 ```swift
-private func nextColorIndex() -> Int {
+var nextNoteColorIndex: Int {
     let count = StickyNoteColor.all.count
     guard count > 0 else { return 0 }
     guard let previous = activeNotes.first else { return 0 }
@@ -62,7 +62,8 @@ private func nextColorIndex() -> Int {
 }
 ```
 
-- `create()` 不再接收颜色参数，直接使用 `nextColorIndex()`；`makeBlankNote()` 同样调用它。
+- 该属性保持 internal 而非 private：极速速记浮框的“新便签”颜色圆点需要预览与真正创建一致的颜色。
+- `create()` 不再接收颜色参数，直接使用 `nextNoteColorIndex`；`makeBlankNote()` 同样调用它。
 - `create` 仍把 `order` 设为当前最小 `order - 1`，新便签在列表顶部；因此“上一条”在创建前就是 `activeNotes.first`。
 - 已归档便签不在 `activeNotes` 中，自然不参与。
 - 用户拖拽排序或手动改色后，下一次新建按当时列表顶部的颜色继续。
