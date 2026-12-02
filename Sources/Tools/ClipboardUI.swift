@@ -10,6 +10,38 @@ import AppKit
 
 @available(macOS 14.0, *)
 enum ClipboardPanelLayout {
+    static let minimumContentWidth: CGFloat = 280
+    static let minimumHeight: CGFloat = 220
+    static let chromeHeight: CGFloat = 118
+    static let rowHeight: CGFloat = 26
+
+    static func minimumWindowSize(previewOpen: Bool, previewWidth: CGFloat) -> NSSize {
+        NSSize(
+            width: minimumContentWidth + (previewOpen ? previewWidth : 0),
+            height: minimumHeight
+        )
+    }
+
+    static func storedWindowSize(
+        from panelSize: CGSize,
+        previewOpen: Bool,
+        previewWidth: CGFloat
+    ) -> CGSize {
+        CGSize(
+            width: max(minimumContentWidth, panelSize.width - (previewOpen ? previewWidth : 0)),
+            height: max(minimumHeight, panelSize.height)
+        )
+    }
+
+    static func searchHeight(rowCount: Int, storedHeight: CGFloat) -> CGFloat {
+        let content = chromeHeight + CGFloat(max(0, rowCount)) * rowHeight
+        return min(max(minimumHeight, storedHeight), max(minimumHeight, content))
+    }
+
+    static func frameKeepingTop(_ frame: CGRect, newHeight: CGFloat) -> CGRect {
+        CGRect(x: frame.minX, y: frame.maxY - newHeight, width: frame.width, height: newHeight)
+    }
+
     /// Places the panel beside the rail button, or near the cursor, always
     /// clamped inside the screen's visible frame.
     static func frame(

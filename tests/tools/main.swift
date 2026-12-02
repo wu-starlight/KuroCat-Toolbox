@@ -3250,6 +3250,30 @@ if #available(macOS 14.0, *) {
         "unknown bundle falls back to its identifier"
     )
 
+    let minSize = ClipboardPanelLayout.minimumWindowSize(previewOpen: true, previewWidth: 300)
+    check(minSize.width == 580 && minSize.height == 220, "preview open raises minimum width")
+    check(
+        ClipboardPanelLayout.storedWindowSize(
+            from: CGSize(width: 660, height: 500),
+            previewOpen: true,
+            previewWidth: 300
+        ) == CGSize(width: 360, height: 500),
+        "stored width excludes the open preview"
+    )
+    check(
+        ClipboardPanelLayout.searchHeight(rowCount: 2, storedHeight: 440) == 220,
+        "search height clamps to minimum"
+    )
+    check(
+        ClipboardPanelLayout.searchHeight(rowCount: 20, storedHeight: 440) == 440,
+        "search height is capped by stored height"
+    )
+    let anchor = ClipboardPanelLayout.frameKeepingTop(
+        CGRect(x: 100, y: 100, width: 360, height: 440),
+        newHeight: 300
+    )
+    check(anchor.maxY == 540 && anchor.minY == 240, "height changes keep the top edge fixed")
+
     // Slideout placement.
     let slideVisible = CGRect(x: 0, y: 0, width: 1440, height: 900)
     check(

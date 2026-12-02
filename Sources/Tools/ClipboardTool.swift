@@ -12,6 +12,9 @@ import Combine
 @available(macOS 14.0, *)
 final class ClipboardFloatingPanel: NSPanel, NSWindowDelegate {
     private let onCloseRequested: () -> Void
+    var minimumSizeProvider: (() -> NSSize)?
+    var onResizeBegan: (() -> Void)?
+    var onResizeEnded: ((NSSize) -> Void)?
 
     init(contentRect: CGRect, onClose: @escaping () -> Void) {
         self.onCloseRequested = onClose
@@ -40,6 +43,22 @@ final class ClipboardFloatingPanel: NSPanel, NSWindowDelegate {
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+
+    func windowWillResize(_ sender: NSWindow, to frameSize: NSSize) -> NSSize {
+        guard let minimum = minimumSizeProvider?() else { return frameSize }
+        return NSSize(
+            width: max(minimum.width, frameSize.width),
+            height: max(minimum.height, frameSize.height)
+        )
+    }
+
+    func windowWillStartLiveResize(_ notification: Notification) {
+        onResizeBegan?()
+    }
+
+    func windowDidEndLiveResize(_ notification: Notification) {
+        onResizeEnded?(frame.size)
+    }
 
     override func resignKey() {
         super.resignKey()
@@ -333,6 +352,31 @@ final class ClipboardTool: NSObject, KuroTool, KuroToolType {
         ))
         panel.setFrame(frame, display: true)
         panel.contentView?.layoutSubtreeIfNeeded()
+        panel.minimumSizeProvider = { [weak self] in
+            guard let self else {
+                return NSSize(
+                    width: ClipboardPanelLayout.minimumContentWidth,
+                    height: ClipboardPanelLayout.minimumHeight
+                )
+            }
+            return ClipboardPanelLayout.minimumWindowSize(
+                previewOpen: self.model?.slideout.isOpen ?? false,
+                previewWidth: ToolPreferences.shared.clipboardPreviewWidth
+            )
+        }
+        panel.onResizeBegan = { [weak self] in
+            self?.model?.slideout.cancelAutoOpen()
+        }
+        panel.onResizeEnded = { [weak self] size in
+            guard let self else { return }
+            let previewOpen = self.model?.slideout.isOpen ?? false
+            let stored = ClipboardPanelLayout.storedWindowSize(
+                from: size,
+                previewOpen: previewOpen,
+                previewWidth: ToolPreferences.shared.clipboardPreviewWidth
+            )
+            ToolPreferences.shared.setClipboardWindowSize(stored)
+        }
 
         monitor.onToast = { [weak self] message in self?.onToast?(message) }
         self.model = model
@@ -364,6 +408,13 @@ final class ClipboardTool: NSObject, KuroTool, KuroToolType {
             }
             .store(in: &cancellables)
 
+        Publishers.CombineLatest(model.$visibleItemCount, model.$searchQuery)
+            .dropFirst()
+            .sink { [weak self] count, query in
+                self?.adjustHeightForSearch(visibleCount: count, query: query)
+            }
+            .store(in: &cancellables)
+
         if model.selectedID != nil {
             model.slideout.scheduleAutoOpen(delay: 1.0)
         }
@@ -379,6 +430,33 @@ final class ClipboardTool: NSObject, KuroTool, KuroToolType {
         let rows = CGFloat(min(max(store.items.count, 1), 10))
         let height = min(stored.height, max(220, 118 + rows * 26))
         return CGSize(width: stored.width, height: height)
+    }
+
+    private func adjustHeightForSearch(visibleCount: Int, query: String) {
+        guard let panel, !panel.inLiveResize else { return }
+        let stored = ToolPreferences.shared.clipboardWindowSize
+        let target: CGFloat
+        if query.isEmpty {
+            let rows = CGFloat(min(max(store.items.count, 1), 10))
+            target = min(
+                stored.height,
+                max(
+                    ClipboardPanelLayout.minimumHeight,
+                    ClipboardPanelLayout.chromeHeight + rows * ClipboardPanelLayout.rowHeight
+                )
+            )
+        } else {
+            target = ClipboardPanelLayout.searchHeight(
+                rowCount: visibleCount,
+                storedHeight: stored.height
+            )
+        }
+        guard abs(panel.frame.height - target) > 0.5 else { return }
+        let newFrame = ClipboardPanelLayout.frameKeepingTop(panel.frame, newHeight: target)
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.12
+            panel.animator().setFrame(newFrame, display: true)
+        }
     }
 
     /// Grows the whole panel by the preview width instead of shrinking the
