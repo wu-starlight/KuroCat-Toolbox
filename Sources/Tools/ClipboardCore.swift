@@ -241,6 +241,33 @@ final class ClipboardHistoryItem: Identifiable {
         "public.png", "public.tiff", "public.jpeg", "public.heic"
     ]
 
+    private static let universalTextTypes: Set<String> = [
+        "public.html", "public.tiff", "public.png", "public.jpeg",
+        "public.rtf", "public.utf8-plain-text", "public.plain-text",
+        "public.heic"
+    ]
+
+    var isUniversalClipboard: Bool {
+        contents.contains {
+            $0.type == ClipboardPasteboardFilter.universalClipboardType.rawValue
+        }
+    }
+
+    var universalClipboardImageURL: URL? {
+        guard isUniversalClipboard else { return nil }
+        let inlineLoader: (ClipboardContentRecord) -> Data? = { record in
+            record.text.map { Data($0.utf8) }
+        }
+        return fileURLs(dataLoader: inlineLoader).first {
+            $0.pathExtension.lowercased() == "jpeg"
+        }
+    }
+
+    var universalClipboardText: Bool {
+        guard isUniversalClipboard else { return false }
+        return contents.contains { Self.universalTextTypes.contains($0.type) }
+    }
+
     func supersedes(_ other: ClipboardHistoryItem, dataLoader: (ClipboardContentRecord) -> Data?) -> Bool {
         other.contents
             .filter { !Self.transientTypes.contains($0.type) }
@@ -291,10 +318,12 @@ final class ClipboardHistoryItem: Identifiable {
 
     var hasImage: Bool {
         contents.contains { Self.imageTypes.contains($0.type) }
+            || universalClipboardImageURL != nil
     }
 
     func fileURLs(dataLoader: (ClipboardContentRecord) -> Data?) -> [URL] {
-        contents
+        guard !universalClipboardText else { return [] }
+        return contents
             .filter { $0.type == "public.file-url" }
             .compactMap { record in
                 guard let data = dataLoader(record) else { return nil }
@@ -325,10 +354,11 @@ final class ClipboardHistoryItem: Identifiable {
     }
 
     func imageData(dataLoader: (ClipboardContentRecord) -> Data?) -> Data? {
-        guard let record = contents.first(where: { Self.imageTypes.contains($0.type) }) else {
-            return nil
+        if let record = contents.first(where: { Self.imageTypes.contains($0.type) }) {
+            return dataLoader(record)
         }
-        return dataLoader(record)
+        guard let url = universalClipboardImageURL else { return nil }
+        return try? Data(contentsOf: url)
     }
 
     func decodedImage(dataLoader: (ClipboardContentRecord) -> Data?) -> NSImage? {
@@ -386,6 +416,74 @@ final class ClipboardHistoryItem: Identifiable {
                 continuation.resume(returning: (text?.isEmpty ?? true) ? nil : text)
             }
         }
+    }
+}
+
+@available(macOS 14.0, *)
+enum ClipboardQuickKey {
+    /// ANSI key codes for the unshifted character. Shift changes
+    /// `charactersIgnoringModifiers` (`1` becomes `!`), so digits and symbol
+    /// pins are resolved by key code instead of by character.
+    static func baseCharacter(forKeyCode keyCode: UInt16) -> String? {
+        switch keyCode {
+        case 18: return "1"
+        case 19: return "2"
+        case 20: return "3"
+        case 21: return "4"
+        case 23: return "5"
+        case 22: return "6"
+        case 26: return "7"
+        case 28: return "8"
+        case 25: return "9"
+        case 33: return "["
+        case 30: return "]"
+        case 41: return ";"
+        case 39: return "'"
+        case 47: return "."
+        case 44: return "/"
+        case 27: return "-"
+        case 24: return "="
+        case 42: return "\\"
+        default: return nil
+        }
+    }
+
+    static func isQuickSelectModifierSet(_ flags: NSEvent.ModifierFlags) -> Bool {
+        flags == .command
+            || flags == .option
+            || flags == [.option, .shift]
+            || flags == [.command, .shift]
+    }
+}
+
+@available(macOS 14.0, *)
+enum ClipboardShortcutBadge {
+    static func symbols(
+        key: String,
+        modifiers: NSEvent.ModifierFlags,
+        pasteByDefault: Bool
+    ) -> String {
+        let flags = modifiers
+            .intersection(.deviceIndependentFlagsMask)
+            .subtracting([.capsLock, .numericPad, .function])
+        let effective: NSEvent.ModifierFlags
+        if flags.isEmpty {
+            effective = .command
+        } else if ClipboardItemAction.resolve(
+            modifiers: flags,
+            pasteByDefault: pasteByDefault
+        ) == .unknown {
+            effective = .command
+        } else {
+            effective = flags
+        }
+
+        var prefix = ""
+        if effective.contains(.control) { prefix += "⌃" }
+        if effective.contains(.option) { prefix += "⌥" }
+        if effective.contains(.command) { prefix += "⌘" }
+        if effective.contains(.shift) { prefix += "⇧" }
+        return prefix + key
     }
 }
 
@@ -584,7 +682,24 @@ final class ClipboardStore: ObservableObject {
 
     @Published private(set) var items: [ClipboardHistoryItem] = []
     @Published private(set) var pinOrder: [String] = []
-    var onToast: ((String) -> Void)?
+    private var toastHandlers: [UUID: (String) -> Void] = [:]
+
+    @discardableResult
+    func addToastHandler(_ handler: @escaping (String) -> Void) -> UUID {
+        let id = UUID()
+        toastHandlers[id] = handler
+        return id
+    }
+
+    func removeToastHandler(_ id: UUID) {
+        toastHandlers.removeValue(forKey: id)
+    }
+
+    private func emitToast(_ message: String) {
+        for handler in toastHandlers.values {
+            handler(message)
+        }
+    }
 
     private let storageDir: URL
     private var hasLoaded = false
@@ -658,7 +773,7 @@ final class ClipboardStore: ObservableObject {
             backupCorruptHistory()
             items = []
             pinOrder = []
-            onToast?(L(
+            emitToast(L(
                 "剪贴板历史已损坏，已备份并重新开始",
                 "Clipboard history was corrupt; backed it up and started fresh",
                 "История буфера обмена повреждена: создана резервная копия"

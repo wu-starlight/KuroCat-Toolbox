@@ -55,6 +55,8 @@ enum ClipboardKeyChord: Equatable {
     case togglePause
     case openSettings
     case clearSearch
+    case deleteSearchCharacter
+    case deleteLastWordFromSearch
     case close
     case quickSelect(String)
     case unknown
@@ -79,6 +81,9 @@ enum ClipboardKeyChord: Equatable {
         }
 
         if keyCode == 32 && flags == .control { return .clearSearch }
+        if keyCode == 4 && flags == .control { return .deleteSearchCharacter }
+        if keyCode == 13 && flags == .control { return .deleteLastWordFromSearch }
+        if keyCode == 49 && (flags == .control || flags == .option) { return .togglePreview }
 
         if keyCode == 125 && flags.isEmpty { return .moveNext }
         if flags == .control && (keyCode == 45 || keyCode == 38) { return .moveNext }
@@ -95,13 +100,32 @@ enum ClipboardKeyChord: Equatable {
         if keyCode == 35 && flags == .option { return .pinOrUnpin }
         if keyCode == 43 && flags == .command { return .openSettings }
 
-        if flags == .command, let character, character.count == 1,
-           let scalar = character.unicodeScalars.first,
-           CharacterSet.alphanumerics.contains(scalar) {
-            return .quickSelect(character)
+        if ClipboardQuickKey.isQuickSelectModifierSet(flags) {
+            if let base = ClipboardQuickKey.baseCharacter(forKeyCode: keyCode) {
+                return .quickSelect(base)
+            }
+            if let character, character.count == 1,
+               ClipboardHistoryItem.supportedPins.contains(character) {
+                return .quickSelect(character)
+            }
         }
 
         return .unknown
+    }
+}
+
+@available(macOS 14.0, *)
+enum ClipboardQuickSelect {
+    static func shouldConsume(
+        itemFound: Bool,
+        modifiers: NSEvent.ModifierFlags,
+        pasteByDefault: Bool
+    ) -> Bool {
+        guard itemFound else { return false }
+        return ClipboardItemAction.resolve(
+            modifiers: modifiers,
+            pasteByDefault: pasteByDefault
+        ) != .unknown
     }
 }
 
@@ -112,6 +136,13 @@ enum ClipboardKeyInterception {
     static func consume(chord: ClipboardKeyChord, handled: Bool) -> Bool {
         guard chord != .unknown else { return false }
         return handled
+    }
+}
+
+@available(macOS 14.0, *)
+enum ClipboardHoverSelection {
+    static func shouldTakeSelection(isKeyboardNavigating: Bool, pointerMoved: Bool) -> Bool {
+        pointerMoved || !isKeyboardNavigating
     }
 }
 
@@ -134,14 +165,31 @@ final class ClipboardSlideoutController: ObservableObject {
     @Published var isOpen = false
     @Published var placement: ClipboardSlideoutPlacement = .right
     @Published var width: CGFloat = 300
+    @Published private(set) var autoOpenSuppressed = false
 
     private var autoOpenWorkItem: DispatchWorkItem?
 
+    var shouldAutoOpen: Bool { !isOpen && !autoOpenSuppressed }
+
     func toggle() {
+        manualToggle()
+    }
+
+    func manualToggle() {
+        if isOpen {
+            autoOpenSuppressed = true
+        } else {
+            autoOpenSuppressed = false
+        }
         isOpen ? close() : open()
     }
 
+    func resetAutoOpenSuppression() {
+        autoOpenSuppressed = false
+    }
+
     func open() {
+        guard !isOpen else { return }
         isOpen = true
     }
 
@@ -152,8 +200,10 @@ final class ClipboardSlideoutController: ObservableObject {
 
     func scheduleAutoOpen(delay: TimeInterval) {
         cancelAutoOpen()
+        guard shouldAutoOpen else { return }
         let work = DispatchWorkItem { [weak self] in
-            self?.isOpen = true
+            guard let self, self.shouldAutoOpen else { return }
+            self.isOpen = true
         }
         autoOpenWorkItem = work
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
@@ -178,6 +228,7 @@ final class ClipboardApplicationIconCache {
     static let shared = ClipboardApplicationIconCache()
 
     private var cache: [String: NSImage] = [:]
+    private var nameCache: [String: String] = [:]
 
     func icon(for bundleIdentifier: String?) -> NSImage? {
         guard let bundleIdentifier else { return nil }
@@ -188,6 +239,17 @@ final class ClipboardApplicationIconCache {
         let icon = NSWorkspace.shared.icon(forFile: url.path)
         cache[bundleIdentifier] = icon
         return icon
+    }
+
+    func name(for bundleIdentifier: String?) -> String? {
+        guard let bundleIdentifier else { return nil }
+        if let cached = nameCache[bundleIdentifier] { return cached }
+        let resolved = NSWorkspace.shared
+            .urlForApplication(withBundleIdentifier: bundleIdentifier)
+            .map { FileManager.default.displayName(atPath: $0.path) }
+            ?? bundleIdentifier
+        nameCache[bundleIdentifier] = resolved
+        return resolved
     }
 }
 
@@ -215,6 +277,10 @@ final class ClipboardItemViewModel: Identifiable, ObservableObject {
 
     var appIcon: NSImage? {
         ClipboardApplicationIconCache.shared.icon(for: item.application)
+    }
+
+    var applicationName: String? {
+        ClipboardApplicationIconCache.shared.name(for: item.application)
     }
 
     var hexSwatch: NSImage? {
@@ -271,10 +337,21 @@ final class ClipboardPopupViewModel: ObservableObject {
     @Published var searchQuery = "" {
         didSet {
             guard searchQuery != oldValue else { return }
-            refresh()
+            if searchQuery.isEmpty {
+                cancelPendingSearch()
+                refresh()
+                searchVersion += 1
+            } else {
+                scheduleSearchRefresh()
+            }
         }
     }
     @Published var selectedID: String?
+    @Published var selectionScrollTarget: String?
+    @Published var isKeyboardNavigating = false
+    @Published private(set) var visibleItemCount = 0
+    @Published private(set) var searchVersion = 0
+    private var lastHoverPoint: CGPoint?
     @Published private(set) var pinnedItems: [ClipboardItemViewModel] = []
     @Published private(set) var unpinnedItems: [ClipboardItemViewModel] = []
     @Published var modifierFlags: NSEvent.ModifierFlags = []
@@ -285,21 +362,41 @@ final class ClipboardPopupViewModel: ObservableObject {
     var searchMode: ClipboardSearchMode
     var sortBy: ClipboardSortMode
     var pinTo: ClipboardPinPosition
+    let pasteByDefault: Bool
+    var suppressClearAlert: Bool {
+        didSet {
+            guard suppressClearAlert != oldValue else { return }
+            onSuppressClearAlertChanged?(suppressClearAlert)
+        }
+    }
+    var suppressClearAlertNextTime = false
 
     var onSelect: ((ClipboardItemViewModel, NSEvent.ModifierFlags) -> Void)?
     var onRequestClose: (() -> Void)?
     var onOpenSettings: (() -> Void)?
     var onTogglePause: (() -> Void)?
+    var onSuppressClearAlertChanged: ((Bool) -> Void)?
 
     private let store: ClipboardStore
     private var allModels: [ClipboardItemViewModel] = []
     private var cancellables = Set<AnyCancellable>()
+    static let searchDebounceInterval: TimeInterval = 0.15
+    private var searchWorkItem: DispatchWorkItem?
 
-    init(store: ClipboardStore, options: ClipboardOptions) {
+    init(
+        store: ClipboardStore,
+        options: ClipboardOptions,
+        pasteByDefault: Bool = false,
+        sortBy: ClipboardSortMode? = nil,
+        pinTo: ClipboardPinPosition? = nil,
+        suppressClearAlert: Bool = false
+    ) {
         self.store = store
+        self.pasteByDefault = pasteByDefault
         self.searchMode = options.searchMode
-        self.sortBy = options.sortBy
-        self.pinTo = options.pinTo
+        self.sortBy = sortBy ?? options.sortBy
+        self.pinTo = pinTo ?? options.pinTo
+        self.suppressClearAlert = suppressClearAlert
         store.loadIfNeeded()
         // The slideout is a nested ObservableObject; forward its changes so the
         // parent SwiftUI view re-renders when preview opens or closes.
@@ -378,6 +475,7 @@ final class ClipboardPopupViewModel: ObservableObject {
         allModels = models
         pinnedItems = pinned
         unpinnedItems = unpinned
+        visibleItemCount = visible.count
 
         if let selectedID, visible.contains(where: { $0.id == selectedID }) {
             // Keep the current selection.
@@ -386,26 +484,70 @@ final class ClipboardPopupViewModel: ObservableObject {
         }
     }
 
+    func flushPendingSearch() {
+        cancelPendingSearch()
+        refresh()
+        searchVersion += 1
+    }
+
+    private func scheduleSearchRefresh() {
+        cancelPendingSearch()
+        let work = DispatchWorkItem { [weak self] in
+            self?.refresh()
+            self?.searchVersion += 1
+        }
+        searchWorkItem = work
+        DispatchQueue.main.asyncAfter(
+            deadline: .now() + Self.searchDebounceInterval,
+            execute: work
+        )
+    }
+
+    private func cancelPendingSearch() {
+        searchWorkItem?.cancel()
+        searchWorkItem = nil
+    }
+
     func moveSelection(_ direction: ClipboardMoveDirection) {
         let ids = orderedItemIDs
         guard !ids.isEmpty else {
             selectedID = nil
+            selectionScrollTarget = nil
             return
         }
-        guard let selectedID, let index = ids.firstIndex(of: selectedID) else {
-            self.selectedID = ids.first
-            return
+        let target: String
+        if let selectedID, let index = ids.firstIndex(of: selectedID) {
+            switch direction {
+            case .next:
+                target = ids[(index + 1) % ids.count]
+            case .previous:
+                target = ids[(index - 1 + ids.count) % ids.count]
+            case .first:
+                target = ids.first!
+            case .last:
+                target = ids.last!
+            }
+        } else {
+            target = ids.first!
         }
-        switch direction {
-        case .next:
-            self.selectedID = ids[(index + 1) % ids.count]
-        case .previous:
-            self.selectedID = ids[(index - 1 + ids.count) % ids.count]
-        case .first:
-            self.selectedID = ids.first
-        case .last:
-            self.selectedID = ids.last
-        }
+        self.selectedID = target
+        isKeyboardNavigating = true
+        selectionScrollTarget = target
+    }
+
+    func clearScrollTarget() {
+        selectionScrollTarget = nil
+    }
+
+    func hoverSelect(id: String, screenPoint: CGPoint) {
+        let moved = lastHoverPoint.map { $0 != screenPoint } ?? true
+        lastHoverPoint = screenPoint
+        guard ClipboardHoverSelection.shouldTakeSelection(
+            isKeyboardNavigating: isKeyboardNavigating,
+            pointerMoved: moved
+        ) else { return }
+        isKeyboardNavigating = false
+        selectedID = id
     }
 
     func item(forQuickKey key: String) -> ClipboardItemViewModel? {
@@ -444,6 +586,11 @@ final class ClipboardPopupViewModel: ObservableObject {
             return true
         case .quickSelect(let key):
             guard let item = item(forQuickKey: key) else { return false }
+            guard ClipboardQuickSelect.shouldConsume(
+                itemFound: true,
+                modifiers: modifiers,
+                pasteByDefault: pasteByDefault
+            ) else { return false }
             selectedID = item.id
             onSelect?(item, modifiers)
             return true
@@ -458,10 +605,20 @@ final class ClipboardPopupViewModel: ObservableObject {
             refresh()
             return true
         case .clearUnpinned:
-            pendingClearAll = false
+            if suppressClearAlert {
+                store.clearUnpinned()
+                refresh()
+            } else {
+                pendingClearAll = false
+            }
             return true
         case .clearAll:
-            pendingClearAll = true
+            if suppressClearAlert {
+                store.clearAll()
+                refresh()
+            } else {
+                pendingClearAll = true
+            }
             return true
         case .togglePreview:
             slideout.toggle()
@@ -474,6 +631,16 @@ final class ClipboardPopupViewModel: ObservableObject {
             return true
         case .clearSearch:
             searchQuery = ""
+            return true
+        case .deleteSearchCharacter:
+            searchQuery = String(searchQuery.dropLast())
+            return true
+        case .deleteLastWordFromSearch:
+            let newQuery = searchQuery
+                .split(separator: " ")
+                .dropLast()
+                .joined(separator: " ")
+            searchQuery = newQuery.isEmpty ? "" : "\(newQuery) "
             return true
         case .close:
             // First Esc clears a non-empty query; a second Esc closes.
@@ -495,6 +662,10 @@ final class ClipboardPopupViewModel: ObservableObject {
         } else {
             store.clearUnpinned()
         }
+        if suppressClearAlertNextTime {
+            suppressClearAlert = true
+        }
+        suppressClearAlertNextTime = false
         self.pendingClearAll = nil
         refresh()
     }

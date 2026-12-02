@@ -937,6 +937,9 @@ final class ToolPreferences {
         var pasteByDefault: [String: Bool] = [:]
         var clipboardMaxItems: [String: Int] = [:]
         var clipboardSearchMode: [String: String] = [:]
+        var clipboardSortBy: [String: String] = [:]
+        var clipboardPinTo: [String: String] = [:]
+        var clipboardSuppressClearAlert: [String: Bool] = [:]
         var screenshotSaveDirectory: [String: String] = [:]
         var screenshotImageFormat: [String: String] = [:]
         var screenshotIncludeKuroCat: [String: Bool] = [:]
@@ -947,6 +950,7 @@ final class ToolPreferences {
         enum CodingKeys: String, CodingKey {
             case showHidden, sort
             case pasteByDefault, clipboardMaxItems, clipboardSearchMode
+            case clipboardSortBy, clipboardPinTo, clipboardSuppressClearAlert
             case screenshotSaveDirectory, screenshotImageFormat, screenshotIncludeKuroCat
             case imageDefaultFormat, imageDefaultQuality, imageOutputSuffix
         }
@@ -964,6 +968,11 @@ final class ToolPreferences {
             pasteByDefault = (try? container.decode([String: Bool].self, forKey: .pasteByDefault)) ?? [:]
             clipboardMaxItems = (try? container.decode([String: Int].self, forKey: .clipboardMaxItems)) ?? [:]
             clipboardSearchMode = (try? container.decode([String: String].self, forKey: .clipboardSearchMode)) ?? [:]
+            clipboardSortBy = (try? container.decode([String: String].self, forKey: .clipboardSortBy)) ?? [:]
+            clipboardPinTo = (try? container.decode([String: String].self, forKey: .clipboardPinTo)) ?? [:]
+            clipboardSuppressClearAlert = (try? container.decode(
+                [String: Bool].self, forKey: .clipboardSuppressClearAlert
+            )) ?? [:]
             screenshotSaveDirectory = (try? container.decode(
                 [String: String].self, forKey: .screenshotSaveDirectory
             )) ?? [:]
@@ -1066,6 +1075,44 @@ final class ToolPreferences {
     func setClipboardSearchMode(_ value: String, for id: String) {
         var overrides = loadOverrides()
         overrides.clipboardSearchMode[id] = value
+        save(overrides)
+    }
+
+    func clipboardSortBy(for id: String, fallback: String) -> String {
+        guard let value = loadOverrides().clipboardSortBy[id],
+              ["lastCopiedAt", "firstCopiedAt", "numberOfCopies"].contains(value) else {
+            return fallback
+        }
+        return value
+    }
+
+    func setClipboardSortBy(_ value: String, for id: String) {
+        var overrides = loadOverrides()
+        overrides.clipboardSortBy[id] = value
+        save(overrides)
+    }
+
+    func clipboardPinTo(for id: String, fallback: String) -> String {
+        guard let value = loadOverrides().clipboardPinTo[id],
+              ["top", "bottom"].contains(value) else {
+            return fallback
+        }
+        return value
+    }
+
+    func setClipboardPinTo(_ value: String, for id: String) {
+        var overrides = loadOverrides()
+        overrides.clipboardPinTo[id] = value
+        save(overrides)
+    }
+
+    func clipboardSuppressClearAlert(for id: String, fallback: Bool) -> Bool {
+        loadOverrides().clipboardSuppressClearAlert[id] ?? fallback
+    }
+
+    func setClipboardSuppressClearAlert(_ value: Bool, for id: String) {
+        var overrides = loadOverrides()
+        overrides.clipboardSuppressClearAlert[id] = value
         save(overrides)
     }
 

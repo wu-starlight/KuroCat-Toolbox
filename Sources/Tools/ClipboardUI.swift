@@ -10,6 +10,38 @@ import AppKit
 
 @available(macOS 14.0, *)
 enum ClipboardPanelLayout {
+    static let minimumContentWidth: CGFloat = 280
+    static let minimumHeight: CGFloat = 220
+    static let chromeHeight: CGFloat = 118
+    static let rowHeight: CGFloat = 26
+
+    static func minimumWindowSize(previewOpen: Bool, previewWidth: CGFloat) -> NSSize {
+        NSSize(
+            width: minimumContentWidth + (previewOpen ? previewWidth : 0),
+            height: minimumHeight
+        )
+    }
+
+    static func storedWindowSize(
+        from panelSize: CGSize,
+        previewOpen: Bool,
+        previewWidth: CGFloat
+    ) -> CGSize {
+        CGSize(
+            width: max(minimumContentWidth, panelSize.width - (previewOpen ? previewWidth : 0)),
+            height: max(minimumHeight, panelSize.height)
+        )
+    }
+
+    static func searchHeight(rowCount: Int, storedHeight: CGFloat) -> CGFloat {
+        let content = chromeHeight + CGFloat(max(0, rowCount)) * rowHeight
+        return min(max(minimumHeight, storedHeight), max(minimumHeight, content))
+    }
+
+    static func frameKeepingTop(_ frame: CGRect, newHeight: CGFloat) -> CGRect {
+        CGRect(x: frame.minX, y: frame.maxY - newHeight, width: frame.width, height: newHeight)
+    }
+
     /// Places the panel beside the rail button, or near the cursor, always
     /// clamped inside the screen's visible frame.
     static func frame(
@@ -68,6 +100,40 @@ enum ClipboardPanelLayout {
 }
 
 @available(macOS 14.0, *)
+struct ClipboardResizeTracker {
+    private(set) var programmaticDepth = 0
+    private(set) var isProgrammaticResize = false
+
+    mutating func beginProgrammaticAnimation() {
+        programmaticDepth += 1
+    }
+
+    mutating func endProgrammaticAnimation() {
+        programmaticDepth = max(0, programmaticDepth - 1)
+    }
+
+    /// Returns whether the delegate should notify the tool that a resize began.
+    mutating func willStartLiveResize() -> Bool {
+        isProgrammaticResize = programmaticDepth > 0
+        return !isProgrammaticResize
+    }
+
+    /// Returns whether the end of a resize should persist the new size.
+    mutating func didEndLiveResize() -> Bool {
+        let shouldPersist = !isProgrammaticResize
+        isProgrammaticResize = false
+        return shouldPersist
+    }
+}
+
+@available(macOS 14.0, *)
+enum ClipboardSlideoutIcon {
+    static func systemName(isOpen: Bool, placement: ClipboardSlideoutPlacement) -> String {
+        placement == .left ? "sidebar.left" : "sidebar.right"
+    }
+}
+
+@available(macOS 14.0, *)
 struct ClipboardVisualEffectView: NSViewRepresentable {
     func makeNSView(context: Context) -> NSVisualEffectView {
         let view = NSVisualEffectView()
@@ -108,11 +174,16 @@ struct ClipboardContentView: View {
                 Divider().opacity(0.35)
 
                 HStack(spacing: 0) {
-                    historyList
-                    if model.slideout.isOpen {
+                    if model.slideout.isOpen, model.slideout.placement == .left {
+                        slideoutPreview
                         Divider().opacity(0.35)
-                        ClipboardSlideoutPreviewView(model: model)
-                            .frame(width: model.slideout.width)
+                        historyList
+                    } else {
+                        historyList
+                        if model.slideout.isOpen {
+                            Divider().opacity(0.35)
+                            slideoutPreview
+                        }
                     }
                 }
 
@@ -187,9 +258,12 @@ struct ClipboardContentView: View {
             )
 
             Button {
-                model.slideout.toggle()
+                model.slideout.manualToggle()
             } label: {
-                Image(systemName: model.slideout.placement == .right ? "sidebar.left" : "sidebar.right")
+                Image(systemName: ClipboardSlideoutIcon.systemName(
+                    isOpen: model.slideout.isOpen,
+                    placement: model.slideout.placement
+                ))
                     .font(.system(size: 12))
                     .frame(width: 26, height: 26)
             }
@@ -198,6 +272,12 @@ struct ClipboardContentView: View {
         .padding(.horizontal, 10)
         .padding(.top, 8)
         .padding(.bottom, 5)
+    }
+
+    @ViewBuilder
+    private var slideoutPreview: some View {
+        ClipboardSlideoutPreviewView(model: model)
+            .frame(width: model.slideout.width)
     }
 
     private var historyList: some View {
@@ -221,11 +301,12 @@ struct ClipboardContentView: View {
                 .padding(.horizontal, 6)
                 .padding(.vertical, 4)
             }
-            .onChange(of: model.selectedID) { _, newValue in
+            .onChange(of: model.selectionScrollTarget) { _, newValue in
                 guard let newValue else { return }
                 withAnimation(.easeOut(duration: 0.1)) {
                     proxy.scrollTo(newValue, anchor: .center)
                 }
+                model.clearScrollTarget()
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -255,6 +336,11 @@ struct ClipboardContentView: View {
         ClipboardHistoryRowView(
             model: item,
             isSelected: model.selectedID == item.id,
+            pasteByDefault: model.pasteByDefault,
+            modifierFlags: model.modifierFlags,
+            onHover: { point in
+                model.hoverSelect(id: item.id, screenPoint: point)
+            },
             onActivate: { onActivate(item) }
         )
         .id(item.id)
@@ -265,6 +351,11 @@ struct ClipboardContentView: View {
             Text(message)
                 .font(.system(size: 11))
                 .lineLimit(2)
+            Toggle(isOn: $model.suppressClearAlertNextTime) {
+                Text(L("不再提示", "Don't ask again", "Не спрашивать снова"))
+                    .font(.system(size: 11))
+            }
+            .toggleStyle(.checkbox)
             Spacer()
             Button(L("取消", "Cancel", "Отмена")) {
                 model.cancelPendingClear()
@@ -320,6 +411,9 @@ struct ClipboardContentView: View {
 private struct ClipboardHistoryRowView: View {
     @ObservedObject var model: ClipboardItemViewModel
     let isSelected: Bool
+    let pasteByDefault: Bool
+    let modifierFlags: NSEvent.ModifierFlags
+    let onHover: (CGPoint) -> Void
     let onActivate: () -> Void
 
     var body: some View {
@@ -357,9 +451,19 @@ private struct ClipboardHistoryRowView: View {
                 Spacer(minLength: 4)
 
                 if let shortcut = model.shortcutLabel, !shortcut.isEmpty {
-                    Text(shortcut.uppercased())
+                    HStack(spacing: 2) {
+                        if model.isPinned {
+                            Image(systemName: "pin.fill")
+                                .font(.system(size: 8))
+                        }
+                        Text(ClipboardShortcutBadge.symbols(
+                            key: shortcut,
+                            modifiers: modifierFlags,
+                            pasteByDefault: pasteByDefault
+                        ))
                         .font(.system(size: 9.5, weight: .medium))
-                        .opacity(isSelected ? 0.9 : 0.55)
+                    }
+                    .opacity(isSelected ? 0.9 : 0.55)
                 }
             }
             .padding(.horizontal, 8)
@@ -376,6 +480,63 @@ private struct ClipboardHistoryRowView: View {
             in: RoundedRectangle(cornerRadius: 6, style: .continuous)
         )
         .onAppear { model.ensureThumbnail() }
+        .onContinuousHover { phase in
+            if case .active = phase {
+                onHover(NSEvent.mouseLocation)
+            }
+        }
+    }
+}
+
+@available(macOS 14.0, *)
+enum ClipboardPreview {
+    static let largeTextThreshold = 1_000
+
+    static func usesLargeText(_ text: String) -> Bool {
+        text.utf8.count >= largeTextThreshold
+    }
+}
+
+@available(macOS 14.0, *)
+struct ClipboardLargeTextView: NSViewRepresentable {
+    let text: String
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let textView = NSTextView()
+        textView.isEditable = false
+        textView.isSelectable = true
+        textView.isRichText = false
+        textView.drawsBackground = false
+        textView.font = .systemFont(ofSize: 11.5)
+        textView.textColor = .labelColor
+        textView.textContainerInset = .zero
+        textView.minSize = .zero
+        textView.maxSize = NSSize(
+            width: CGFloat.greatestFiniteMagnitude,
+            height: CGFloat.greatestFiniteMagnitude
+        )
+        textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = false
+        textView.autoresizingMask = [.width]
+        textView.textContainer?.lineFragmentPadding = 0
+        textView.textContainer?.widthTracksTextView = true
+        textView.textContainer?.heightTracksTextView = false
+        textView.string = text
+
+        let scrollView = NSScrollView()
+        scrollView.documentView = textView
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = false
+        scrollView.autohidesScrollers = true
+        scrollView.drawsBackground = false
+        return scrollView
+    }
+
+    func updateNSView(_ scrollView: NSScrollView, context: Context) {
+        guard let textView = scrollView.documentView as? NSTextView else { return }
+        if textView.string != text {
+            textView.string = text
+        }
     }
 }
 
@@ -394,6 +555,8 @@ struct ClipboardSlideoutPreviewView: View {
                         .aspectRatio(contentMode: .fit)
                         .frame(maxWidth: .infinity, maxHeight: 220)
                         .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                } else if ClipboardPreview.usesLargeText(selected.previewText) {
+                    ClipboardLargeTextView(text: selected.previewText)
                 } else {
                     ScrollView {
                         Text(selected.previewText)
@@ -422,8 +585,18 @@ struct ClipboardSlideoutPreviewView: View {
     @ViewBuilder
     private func metadata(_ item: ClipboardItemViewModel) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            if let application = item.item.application {
-                metadataRow(L("来源", "Application", "Источник"), application)
+            if let application = item.applicationName {
+                HStack(spacing: 4) {
+                    Text(L("来源", "Application", "Источник"))
+                    if let icon = item.appIcon {
+                        Image(nsImage: icon)
+                            .resizable()
+                            .frame(width: 11, height: 11)
+                    }
+                    Text(application)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
             }
             if let size = item.imagePixelSize {
                 metadataRow(

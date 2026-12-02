@@ -2593,6 +2593,51 @@ do {
     check(legacyPrefs.clipboardPreviewWidth == 360, "clipboard preview width persists")
 }
 
+// Clipboard sort/pin/clear-alert overrides.
+do {
+    let (clipPrefsDefaults, clipPrefsSuite) = freshDefaults("clipboard-parity-prefs")
+    defer { clipPrefsDefaults.removePersistentDomain(forName: clipPrefsSuite) }
+    let clipPrefs = ToolPreferences(defaults: clipPrefsDefaults)
+    check(
+        clipPrefs.clipboardSortBy(for: "clip", fallback: "lastCopiedAt") == "lastCopiedAt",
+        "sort fallback"
+    )
+    clipPrefs.setClipboardSortBy("numberOfCopies", for: "clip")
+    check(
+        clipPrefs.clipboardSortBy(for: "clip", fallback: "lastCopiedAt") == "numberOfCopies",
+        "sort override"
+    )
+    clipPrefs.setClipboardPinTo("bottom", for: "clip")
+    check(clipPrefs.clipboardPinTo(for: "clip", fallback: "top") == "bottom", "pin override")
+    clipPrefs.setClipboardSuppressClearAlert(true, for: "clip")
+    check(
+        clipPrefs.clipboardSuppressClearAlert(for: "clip", fallback: false),
+        "clear suppression override"
+    )
+
+    let legacy = Data(
+        #"{"showHidden":{"a":true},"sort":{"a":"name"},"defaultColor":{"b":"sky"}}"#.utf8
+    )
+    clipPrefsDefaults.set(legacy, forKey: "KuroCat.ToolOverrides")
+    let legacyClipPrefs = ToolPreferences(defaults: clipPrefsDefaults)
+    check(
+        legacyClipPrefs.showHidden(for: "a", fallback: false),
+        "legacy overrides survive new clipboard keys"
+    )
+    check(
+        legacyClipPrefs.clipboardSortBy(for: "clip", fallback: "lastCopiedAt") == "lastCopiedAt",
+        "new sort key falls back"
+    )
+    check(
+        legacyClipPrefs.clipboardPinTo(for: "clip", fallback: "top") == "top",
+        "new pin key falls back"
+    )
+    check(
+        legacyClipPrefs.clipboardSuppressClearAlert(for: "clip", fallback: false) == false,
+        "new clear-alert key falls back"
+    )
+}
+
 // Default clipboard shortcut and seeding.
 check(
     KeyComboValidator.defaultClipboardCombo
@@ -2776,6 +2821,29 @@ if #available(macOS 14.0, *) {
         check((persisted?["version"] as? Int) == 1, "history.json uses version 1")
     }
 
+    // Toast multicast: every registered store handler hears corruption.
+    do {
+        let corruptDir = makeTempDir("clipboard-toast")
+        try Data("not json".utf8).write(to: corruptDir.appendingPathComponent("history.json"))
+        let toastStore = ClipboardStore.shared(for: corruptDir)
+        var first = 0
+        var second = 0
+        let firstToken = toastStore.addToastHandler { _ in first += 1 }
+        _ = toastStore.addToastHandler { _ in second += 1 }
+        toastStore.loadIfNeeded()
+        check(first == 1 && second == 1, "every store toast handler receives corruption notice")
+        toastStore.removeToastHandler(firstToken)
+
+        let silentDir = makeTempDir("clipboard-toast-removed")
+        try Data("not json".utf8).write(to: silentDir.appendingPathComponent("history.json"))
+        let silentStore = ClipboardStore.shared(for: silentDir)
+        var removedCount = 0
+        let removedToken = silentStore.addToastHandler { _ in removedCount += 1 }
+        silentStore.removeToastHandler(removedToken)
+        silentStore.loadIfNeeded()
+        check(removedCount == 0, "removed toast handler is not called")
+    }
+
     // Pinning: valid letters, stable item-id pinOrder, unpin recycling.
     do {
         let dir = makeTempDir("clipboard-pins")
@@ -2883,7 +2951,7 @@ if #available(macOS 14.0, *) {
         )
         let store = ClipboardStore.shared(for: dir)
         var toast: String?
-        store.onToast = { toast = $0 }
+        _ = store.addToastHandler { toast = $0 }
         store.loadIfNeeded()
         check(store.items.isEmpty, "corrupt clipboard store starts empty")
         check(toast != nil, "corrupt clipboard store notifies the user")
@@ -2973,6 +3041,18 @@ if #available(macOS 14.0, *) {
     check(ClipboardPasteboardFilter.isPersistable(pngType), "png is persistable")
     check(ClipboardPasteboardFilter.isPersistable(rtfType), "rtf is persistable")
     check(ClipboardPasteboardFilter.isPersistable(fileURLType), "file url is persistable")
+
+    let dynType = NSPasteboard.PasteboardType("dyn.ah62d4rv4ge81g6pq")
+    check(
+        ClipboardPasteboardFilter.shouldIgnore(types: [stringType, .safariWebArchive, dynType]) == false,
+        "valid string survives dyn/webarchive companions"
+    )
+    let cleanedCompanions = ClipboardPasteboardFilter.sanitizedTypes([stringType, .safariWebArchive, dynType])
+    check(cleanedCompanions == [stringType], "sanitized types keep only the persistable string")
+    check(
+        ClipboardPasteboardFilter.shouldIgnore(types: [.safariWebArchive]),
+        "webarchive-only pasteboard is ignored"
+    )
 
     let wordTypes: Set<NSPasteboard.PasteboardType> = [
         stringType, .microsoftLinkSource, .microsoftObjectLink, .pdf
@@ -3120,6 +3200,212 @@ if #available(macOS 14.0, *) {
     check(chord(116, nil, []) == .moveFirst, "page up moves first")
     check(chord(121, nil, []) == .moveLast, "page down moves last")
     check(chord(32, "u", .control) == .clearSearch, "control-u clears search")
+    check(chord(49, " ", .control) == .togglePreview, "control-space toggles preview")
+    check(chord(49, " ", .option) == .togglePreview, "option-space toggles preview")
+    check(chord(18, "1", .option) == .quickSelect("1"), "option-1 quick selects")
+    check(chord(18, "!", [.option, .shift]) == .quickSelect("1"), "option-shift-1 quick selects")
+    check(chord(18, "!", [.command, .shift]) == .quickSelect("1"), "command-shift-1 quick selects")
+    check(chord(33, "[", .command) == .quickSelect("["), "command-[ quick selects a symbol pin")
+    check(chord(41, ";", .option) == .quickSelect(";"), "option-; quick selects a symbol pin")
+    check(chord(11, "b", .option) == .quickSelect("b"), "option-letter quick selects a pin")
+    check(chord(0, "a", .command) == .unknown, "command-a is not a quick key")
+    check(
+        ClipboardQuickSelect.shouldConsume(
+            itemFound: true,
+            modifiers: [.command, .shift],
+            pasteByDefault: false
+        ) == false,
+        "command-shift is not consumed in copy mode"
+    )
+    check(
+        ClipboardQuickSelect.shouldConsume(
+            itemFound: true,
+            modifiers: [.command, .shift],
+            pasteByDefault: true
+        ),
+        "command-shift is consumed in paste mode"
+    )
+    check(
+        ClipboardQuickSelect.shouldConsume(
+            itemFound: false,
+            modifiers: .command,
+            pasteByDefault: false
+        ) == false,
+        "no matching item leaves the event to the editor"
+    )
+    check(chord(4, "h", .control) == .deleteSearchCharacter, "control-h deletes a search character")
+    check(chord(13, "w", .control) == .deleteLastWordFromSearch, "control-w deletes a search word")
+
+    let debounceDir = makeTempDir("clipboard-debounce")
+    let debounceStore = ClipboardStore.shared(for: debounceDir)
+    debounceStore.loadIfNeeded()
+    _ = debounceStore.add(
+        captured: [ClipboardCapturedContent(
+            type: NSPasteboard.PasteboardType.string.rawValue,
+            data: Data("alpha".utf8)
+        )],
+        application: nil,
+        maxItems: 200,
+        runOCR: false
+    )
+    _ = debounceStore.add(
+        captured: [ClipboardCapturedContent(
+            type: NSPasteboard.PasteboardType.string.rawValue,
+            data: Data("beta".utf8)
+        )],
+        application: nil,
+        maxItems: 200,
+        runOCR: false
+    )
+    let debounceConfig = try parse(
+        #"{"schemaVersion":1,"id":"clipboard","type":"clipboard","config":{}}"#,
+        filename: "clipboard-debounce.json",
+        base: optionsBase
+    )
+    let debounceOptions = try ClipboardOptions.parse(debounceConfig)
+    let debounceModel = ClipboardPopupViewModel(store: debounceStore, options: debounceOptions)
+    let initialCount = debounceModel.visibleItemCount
+    debounceModel.searchQuery = "alpha"
+    check(debounceModel.visibleItemCount == initialCount, "search waits for debounce")
+    debounceModel.flushPendingSearch()
+    check(debounceModel.visibleItemCount == 1, "flushing search filters immediately")
+    debounceModel.searchQuery = ""
+    check(debounceModel.visibleItemCount == initialCount, "clearing search refreshes immediately")
+    let versionAfterClear = debounceModel.searchVersion
+    debounceModel.refresh()
+    check(
+        debounceModel.searchVersion == versionAfterClear,
+        "store-driven refresh does not bump the search version"
+    )
+
+    let pinDir = makeTempDir("clipboard-pin-consume")
+    let pinStore = ClipboardStore.shared(for: pinDir)
+    pinStore.loadIfNeeded()
+    _ = pinStore.add(
+        captured: [ClipboardCapturedContent(
+            type: NSPasteboard.PasteboardType.string.rawValue,
+            data: Data("pinned".utf8)
+        )],
+        application: nil,
+        maxItems: 200,
+        runOCR: false
+    )
+    let pinModel = ClipboardPopupViewModel(store: pinStore, options: debounceOptions)
+    check(
+        pinModel.handleKeyChord(.quickSelect("c"), modifiers: .command) == false,
+        "cmd-c with no c pin reaches the editor"
+    )
+    pinStore.items[0].pin = "c"
+    pinModel.refresh()
+    check(
+        pinModel.handleKeyChord(.quickSelect("c"), modifiers: .command),
+        "cmd-c with a c pin is consumed and selected"
+    )
+
+    let clearDir = makeTempDir("clipboard-suppress-clear")
+    let clearStore = ClipboardStore.shared(for: clearDir)
+    clearStore.loadIfNeeded()
+    _ = clearStore.add(
+        captured: [ClipboardCapturedContent(
+            type: NSPasteboard.PasteboardType.string.rawValue,
+            data: Data("clear-me".utf8)
+        )],
+        application: nil,
+        maxItems: 200,
+        runOCR: false
+    )
+    let clearModel = ClipboardPopupViewModel(
+        store: clearStore,
+        options: debounceOptions,
+        suppressClearAlert: true
+    )
+    check(clearModel.handleKeyChord(.clearAll, modifiers: []), "suppressed clear is handled")
+    check(clearStore.items.isEmpty, "suppressed clear executes without confirmation")
+    check(clearModel.pendingClearAll == nil, "suppressed clear does not set pending confirmation")
+
+    let nextTimeModel = ClipboardPopupViewModel(
+        store: clearStore,
+        options: debounceOptions
+    )
+    _ = clearStore.add(
+        captured: [ClipboardCapturedContent(
+            type: NSPasteboard.PasteboardType.string.rawValue,
+            data: Data("confirm-me".utf8)
+        )],
+        application: nil,
+        maxItems: 200,
+        runOCR: false
+    )
+    nextTimeModel.refresh()
+    var persistedSuppression: Bool?
+    nextTimeModel.onSuppressClearAlertChanged = { persistedSuppression = $0 }
+    _ = nextTimeModel.handleKeyChord(.clearAll, modifiers: [])
+    check(nextTimeModel.pendingClearAll == true, "confirmation is pending before confirm")
+    nextTimeModel.suppressClearAlertNextTime = true
+    check(persistedSuppression == nil, "checking the box alone does not persist")
+    nextTimeModel.confirmPendingClear()
+    check(persistedSuppression == true, "confirming with the box checked persists suppression")
+
+    check(
+        ClipboardPreview.usesLargeText(String(repeating: "a", count: 999)) == false,
+        "999 bytes uses lightweight text"
+    )
+    check(
+        ClipboardPreview.usesLargeText(String(repeating: "a", count: 1000)),
+        "1000 bytes uses the native text view"
+    )
+    check(
+        ClipboardPreview.usesLargeText(String(repeating: "猫", count: 334)),
+        "multibyte text is measured in UTF-8 bytes"
+    )
+
+    check(
+        ClipboardApplicationIconCache.shared.name(for: nil) == nil,
+        "nil bundle has no application name"
+    )
+    check(
+        ClipboardApplicationIconCache.shared.name(for: "not.a.real.bundle.identifier")
+            == "not.a.real.bundle.identifier",
+        "unknown bundle falls back to its identifier"
+    )
+
+    let minSize = ClipboardPanelLayout.minimumWindowSize(previewOpen: true, previewWidth: 300)
+    check(minSize.width == 580 && minSize.height == 220, "preview open raises minimum width")
+    check(
+        ClipboardPanelLayout.storedWindowSize(
+            from: CGSize(width: 660, height: 500),
+            previewOpen: true,
+            previewWidth: 300
+        ) == CGSize(width: 360, height: 500),
+        "stored width excludes the open preview"
+    )
+    check(
+        ClipboardPanelLayout.searchHeight(rowCount: 2, storedHeight: 440) == 220,
+        "search height clamps to minimum"
+    )
+    check(
+        ClipboardPanelLayout.searchHeight(rowCount: 20, storedHeight: 440) == 440,
+        "search height is capped by stored height"
+    )
+    let anchor = ClipboardPanelLayout.frameKeepingTop(
+        CGRect(x: 100, y: 100, width: 360, height: 440),
+        newHeight: 300
+    )
+    check(anchor.maxY == 540 && anchor.minY == 240, "height changes keep the top edge fixed")
+
+    var resizeTracker = ClipboardResizeTracker()
+    resizeTracker.beginProgrammaticAnimation()
+    check(
+        resizeTracker.willStartLiveResize() == false,
+        "programmatic animation does not notify resize begin"
+    )
+    check(
+        resizeTracker.didEndLiveResize() == false,
+        "programmatic animation does not persist size"
+    )
+    resizeTracker.endProgrammaticAnimation()
+    check(resizeTracker.willStartLiveResize(), "real live resize notifies begin")
+    check(resizeTracker.didEndLiveResize(), "real live resize persists size")
 
     // Slideout placement.
     let slideVisible = CGRect(x: 0, y: 0, width: 1440, height: 900)
@@ -3138,6 +3424,75 @@ if #available(macOS 14.0, *) {
             visibleFrame: slideVisible
         ) == .left,
         "slideout flips left at the right screen edge"
+    )
+
+    // Hover selection and auto preview suppression.
+    check(
+        ClipboardHoverSelection.shouldTakeSelection(isKeyboardNavigating: true, pointerMoved: false) == false,
+        "stationary pointer cannot steal keyboard selection"
+    )
+    check(
+        ClipboardHoverSelection.shouldTakeSelection(isKeyboardNavigating: true, pointerMoved: true),
+        "moving pointer takes selection after keyboard navigation"
+    )
+    check(
+        ClipboardHoverSelection.shouldTakeSelection(isKeyboardNavigating: false, pointerMoved: false),
+        "normal hover selects without keyboard state"
+    )
+
+    let slide = ClipboardSlideoutController()
+    slide.open()
+    check(slide.autoOpenSuppressed == false, "new slideout starts unsuppressed")
+    slide.manualToggle()
+    check(slide.isOpen == false && slide.shouldAutoOpen == false, "manual close suppresses auto open")
+    slide.resetAutoOpenSuppression()
+    check(slide.shouldAutoOpen, "reset re-enables auto open")
+    slide.isOpen = true
+    check(slide.shouldAutoOpen == false, "already open does not auto open")
+    slide.isOpen = false
+
+    check(
+        ClipboardSlideoutIcon.systemName(isOpen: false, placement: .right) == "sidebar.right",
+        "closed preview icon points right"
+    )
+    check(
+        ClipboardSlideoutIcon.systemName(isOpen: true, placement: .left) == "sidebar.left",
+        "left preview icon points left"
+    )
+    check(
+        ClipboardSlideoutIcon.systemName(isOpen: true, placement: .right) == "sidebar.right",
+        "right preview icon points right"
+    )
+
+    check(
+        ClipboardShortcutBadge.symbols(key: "1", modifiers: [], pasteByDefault: false) == "⌘1",
+        "base badge is command"
+    )
+    check(
+        ClipboardShortcutBadge.symbols(key: "1", modifiers: .option, pasteByDefault: false) == "⌥1",
+        "option badge"
+    )
+    check(
+        ClipboardShortcutBadge.symbols(
+            key: "1", modifiers: [.option, .shift], pasteByDefault: false
+        ) == "⌥⇧1",
+        "option-shift badge"
+    )
+    check(
+        ClipboardShortcutBadge.symbols(
+            key: "1", modifiers: [.command, .shift], pasteByDefault: false
+        ) == "⌘1",
+        "illegal command-shift falls back in copy mode"
+    )
+    check(
+        ClipboardShortcutBadge.symbols(
+            key: "1", modifiers: [.command, .shift], pasteByDefault: true
+        ) == "⌘⇧1",
+        "command-shift badge in paste mode"
+    )
+    check(
+        ClipboardShortcutBadge.symbols(key: "[", modifiers: .command, pasteByDefault: false) == "⌘[",
+        "symbol pin badge"
     )
 
     // Popup navigation and Esc behavior.
@@ -3359,6 +3714,69 @@ if #available(macOS 14.0, *) {
     } catch {
         check(false, "ClipboardTool config setup failed: \(error)")
     }
+}
+
+// MARK: - Clipboard universal clipboard
+
+if #available(macOS 14.0, *) {
+    let universalDir = makeTempDir("clipboard-universal")
+    let jpegURL = universalDir.appendingPathComponent("handoff.jpeg")
+    let bitmap = NSBitmapImageRep(
+        bitmapDataPlanes: nil, pixelsWide: 2, pixelsHigh: 2, bitsPerSample: 8,
+        samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+        colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+    )!
+    bitmap.setColor(.red, atX: 0, y: 0)
+    try! bitmap.representation(using: .jpeg, properties: [:])!.write(to: jpegURL)
+    let fileURLData = jpegURL.absoluteString.data(using: .utf8)!
+
+    let universalImageItem = ClipboardHistoryItem(contents: [
+        ClipboardContentRecord(
+            type: ClipboardPasteboardFilter.universalClipboardType.rawValue
+        ),
+        ClipboardContentRecord(type: "public.file-url", text: jpegURL.absoluteString)
+    ])
+    check(universalImageItem.hasImage, "universal JPEG file URL counts as an image")
+    check(
+        universalImageItem.imageData { _ in fileURLData } != nil,
+        "universal JPEG bytes are read from the file"
+    )
+
+    let universalTextItem = ClipboardHistoryItem(contents: [
+        ClipboardContentRecord(
+            type: ClipboardPasteboardFilter.universalClipboardType.rawValue
+        ),
+        ClipboardContentRecord(type: "public.utf8-plain-text", text: "handoff"),
+        ClipboardContentRecord(type: "public.file-url", text: jpegURL.absoluteString)
+    ])
+    check(universalTextItem.universalClipboardText, "universal text is detected")
+    check(
+        universalTextItem.fileURLs { _ in fileURLData }.isEmpty,
+        "universal text does not expose file paths"
+    )
+    check(
+        universalTextItem.previewableText { _ in fileURLData } == "handoff",
+        "universal text previews the text"
+    )
+
+    let missingUniversalItem = ClipboardHistoryItem(contents: [
+        ClipboardContentRecord(
+            type: ClipboardPasteboardFilter.universalClipboardType.rawValue
+        ),
+        ClipboardContentRecord(
+            type: "public.file-url",
+            text: "file:///tmp/does-not-exist-\(UUID().uuidString).jpeg"
+        )
+    ])
+    check(missingUniversalItem.hasImage, "missing universal file still identifies as an image")
+    check(
+        missingUniversalItem.imageData { _ in nil } == nil,
+        "missing universal file yields no image data"
+    )
+    check(
+        missingUniversalItem.decodedImage { _ in nil } == nil,
+        "missing universal file yields no decoded image"
+    )
 }
 
 // MARK: - Clipboard final review fixes

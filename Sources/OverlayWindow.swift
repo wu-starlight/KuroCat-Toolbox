@@ -2466,7 +2466,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                         for: toolID,
                         fallback: clipTool.options.pasteByDefault
                     )
-                    addCard(rows: 6) { card, rh in
+                    addCard(rows: 9) { card, rh in
                         let r0: CGFloat = 3
                         card.addSubview(makeLabel(tr("启用", "Enable", "Включить"), yPos: r0, width: 120))
                         let enableSw = makeSwitch(
@@ -2583,6 +2583,61 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                             action: #selector(onClearClipboardUnpinned),
                             frame: NSRect(x: 312, y: r5 + 8, width: 152, height: 24),
                             fontSize: 11
+                        ))
+                        addRowDivider(card, yPos: r5 + rh)
+
+                        let r6 = r5 + rh
+                        card.addSubview(makeLabel(
+                            tr("排序方式", "Sort By", "Сортировка"),
+                            yPos: r6,
+                            width: 120
+                        ))
+                        let sortP = NSPopUpButton(
+                            frame: NSRect(x: 144, y: r6 + 8, width: 320, height: 24),
+                            pullsDown: false
+                        )
+                        let sortModes = ClipboardSortMode.allCases
+                        sortP.addItems(withTitles: [
+                            tr("最近复制", "Last Copied", "Последнее копирование"),
+                            tr("首次复制", "First Copied", "Первое копирование"),
+                            tr("复制次数", "Most Copied", "Число копий")
+                        ])
+                        sortP.selectItem(at: sortModes.firstIndex(of: clipTool.effectiveSortBy) ?? 0)
+                        sortP.target = self
+                        sortP.action = #selector(onClipboardSortChanged(_:))
+                        card.addSubview(sortP)
+                        addRowDivider(card, yPos: r6 + rh)
+
+                        let r7 = r6 + rh
+                        card.addSubview(makeLabel(
+                            tr("置顶位置", "Pin Position", "Позиция закреплённых"),
+                            yPos: r7,
+                            width: 120
+                        ))
+                        let pinP = NSPopUpButton(
+                            frame: NSRect(x: 144, y: r7 + 8, width: 320, height: 24),
+                            pullsDown: false
+                        )
+                        pinP.addItems(withTitles: [
+                            tr("列表顶部", "Top of List", "Вверху списка"),
+                            tr("列表底部", "Bottom of List", "Внизу списка")
+                        ])
+                        pinP.selectItem(at: clipTool.effectivePinTo == .bottom ? 1 : 0)
+                        pinP.target = self
+                        pinP.action = #selector(onClipboardPinToChanged(_:))
+                        card.addSubview(pinP)
+                        addRowDivider(card, yPos: r7 + rh)
+
+                        let r8 = r7 + rh
+                        card.addSubview(makeLabel(
+                            tr("清空时不再提示", "Suppress Clear Alert", "Не спрашивать при очистке"),
+                            yPos: r8,
+                            width: 260
+                        ))
+                        card.addSubview(makeSwitch(
+                            clipTool.effectiveSuppressClearAlert,
+                            action: #selector(onClipboardSuppressClearChanged(_:)),
+                            yPos: r8
                         ))
                     }
 
@@ -3273,6 +3328,29 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         let modes = ClipboardSearchMode.allCases
         let index = min(max(sender.indexOfSelectedItem, 0), modes.count - 1)
         ToolPreferences.shared.setClipboardSearchMode(modes[index].rawValue, for: tool.id)
+        notifyToolPreferencesChanged()
+    }
+
+    @objc private func onClipboardSortChanged(_ sender: NSPopUpButton) {
+        guard #available(macOS 14.0, *), let tool = selectedTool as? ClipboardTool else { return }
+        let modes = ClipboardSortMode.allCases
+        let index = min(max(sender.indexOfSelectedItem, 0), modes.count - 1)
+        ToolPreferences.shared.setClipboardSortBy(modes[index].rawValue, for: tool.id)
+        notifyToolPreferencesChanged()
+    }
+
+    @objc private func onClipboardPinToChanged(_ sender: NSPopUpButton) {
+        guard #available(macOS 14.0, *), let tool = selectedTool as? ClipboardTool else { return }
+        let positions = ClipboardPinPosition.allCases
+        let index = min(max(sender.indexOfSelectedItem, 0), positions.count - 1)
+        ToolPreferences.shared.setClipboardPinTo(positions[index].rawValue, for: tool.id)
+        notifyToolPreferencesChanged()
+    }
+
+    @objc private func onClipboardSuppressClearChanged(_ sender: KuroSwitchControl) {
+        guard #available(macOS 14.0, *), let tool = selectedTool as? ClipboardTool else { return }
+        ToolPreferences.shared.setClipboardSuppressClearAlert(sender.isOn, for: tool.id)
+        tool.refreshClearAlertSuppression()
         notifyToolPreferencesChanged()
     }
 
