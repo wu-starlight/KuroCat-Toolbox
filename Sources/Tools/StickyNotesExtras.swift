@@ -421,6 +421,7 @@ private struct StickyCaptureView: View {
             .contentShape(Circle().inset(by: -4))
         }
         .buttonStyle(.plain)
+        .pointerStyle(.link)
         .help(id.flatMap { store.note(id: $0)?.displayTitle }
               ?? L("未命名便签", "Untitled Note", "Заметка без названия"))
     }

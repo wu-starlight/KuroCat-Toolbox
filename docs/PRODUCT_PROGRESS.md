@@ -90,6 +90,10 @@
 - **移除默认颜色配置**：设置页“默认便签颜色”、`ToolPreferences` 覆盖项、`sticky-notes.json` 的 `defaultColor` 与播种值全部删除；旧配置中的该键被静默忽略。
 - **展开态标题输入框**：`StickyNoteCardView` 顶栏标题改为淡墨底 + 细描边的可见输入框，收起窄条保持纯文字。
 
+#### 便签悬停预览与指针（macOS）
+- **修复悬停预览黑边**：预览卡片自身的 9pt SwiftUI 阴影在紧贴卡片的浮窗内被硬裁切成一圈矩形黑线；改为只保留浮窗窗口阴影，卡片不再自绘阴影。
+- **可点击控件手型指针**：叠卡窄条、底部“新建 / +N / 全部”、溢出列表项、展开卡顶栏与底栏按钮、色卡圆点、极速速记目标圆点统一使用 `.pointerStyle(.link)`。
+
 #### 独立项目重塑（`KuroCat-Toolbox`）
 - 仓库与独立品牌迁移至 `wu-starlight/KuroCat-Toolbox`，按 MIT 协议保留原作者版权声明（`LICENSE` 保留 `Copyright (c) 2026 chanke17` 并追加 `wu-starlight`）并在多语言 README 标注致谢溯源。
 - **三端应用标识与自动更新**：macOS App 改为 `KuroCat-Toolbox.app` / Bundle ID `com.wu-starlight.kurocat-toolbox`（继续兼容 `~/Library/Application Support/KuroCat` 数据目录）、LaunchAgent 改为 `com.wu-starlight.kurocat-toolbox.plist`；Windows `app.manifest` / `resource.rc` 与 Linux `build_deb.sh` / `kurocat.desktop` 同步改名；三端自动更新与 `shared/UpdateVerify.hpp` 指向 `wu-starlight/KuroCat-Toolbox` 并移除原作者 WorkBuddy 镜像与 `kurocat.cc` 官网入口，保留社区皮肤工坊（`workshop.kurocat.cc`）兼容。

@@ -1409,6 +1409,7 @@ struct StickyNoteCardView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .pointerStyle(.link)
         .foregroundStyle(ink.opacity(0.55))
         .help(help)
     }
@@ -1469,6 +1470,7 @@ struct StickyNoteCardView: View {
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
+                .pointerStyle(.link)
                 .disabled(isReadOnlyArchive)
                 .help(color.localizedName)
             }
@@ -1532,6 +1534,7 @@ struct StickyNoteCardView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .pointerStyle(.link)
         .help(help)
     }
 

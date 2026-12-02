@@ -484,6 +484,7 @@ struct StickyNotesDeckView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .pointerStyle(.link)
             .help(L("新建便签", "New Note", "Новая заметка"))
 
             Spacer(minLength: 0)
@@ -505,6 +506,7 @@ struct StickyNotesDeckView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .pointerStyle(.link)
                 .popover(isPresented: $model.showOverflow, arrowEdge: .top) {
                     overflowPicker
                 }
@@ -533,6 +535,7 @@ struct StickyNotesDeckView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .pointerStyle(.link)
             .help(L("全部便签与归档…", "All Notes & Archive…", "Все заметки и архив…"))
         }
         .padding(.horizontal, 6)
@@ -601,6 +604,7 @@ struct StickyNotesDeckView: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .pointerStyle(.link)
                     }
                 }
             }
@@ -623,6 +627,7 @@ struct StickyNotesDeckView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .pointerStyle(.link)
         }
         .frame(width: 260)
         .onAppear { overflowQuery = "" }
@@ -769,6 +774,7 @@ private struct StickyAccordionRow: View {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .strokeBorder(note.palette.ink.opacity(0.10), lineWidth: 0.75)
         )
+        .pointerStyle(.link)
     }
 }
 
@@ -830,7 +836,6 @@ struct StickyNotePreviewCard: View {
         .background(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(note.palette.paper)
-                .shadow(color: .black.opacity(0.28), radius: 9, y: 2)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
