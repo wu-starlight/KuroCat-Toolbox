@@ -921,7 +921,10 @@ final class StickyPreviewPanelController {
         )
         panel.isOpaque = false
         panel.backgroundColor = .clear
-        panel.hasShadow = true
+        // The transparent panel's window shadow draws a hard rim around the
+        // tight preview frame; the card must stay flat rather than show a
+        // rectangular black edge.
+        panel.hasShadow = false
         panel.ignoresMouseEvents = true
         panel.isReleasedWhenClosed = false
         panel.isMovable = false
