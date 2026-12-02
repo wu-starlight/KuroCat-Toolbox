@@ -68,6 +68,13 @@ enum ClipboardPanelLayout {
 }
 
 @available(macOS 14.0, *)
+enum ClipboardSlideoutIcon {
+    static func systemName(isOpen: Bool, placement: ClipboardSlideoutPlacement) -> String {
+        placement == .left ? "sidebar.left" : "sidebar.right"
+    }
+}
+
+@available(macOS 14.0, *)
 struct ClipboardVisualEffectView: NSViewRepresentable {
     func makeNSView(context: Context) -> NSVisualEffectView {
         let view = NSVisualEffectView()
@@ -108,11 +115,16 @@ struct ClipboardContentView: View {
                 Divider().opacity(0.35)
 
                 HStack(spacing: 0) {
-                    historyList
-                    if model.slideout.isOpen {
+                    if model.slideout.isOpen, model.slideout.placement == .left {
+                        slideoutPreview
                         Divider().opacity(0.35)
-                        ClipboardSlideoutPreviewView(model: model)
-                            .frame(width: model.slideout.width)
+                        historyList
+                    } else {
+                        historyList
+                        if model.slideout.isOpen {
+                            Divider().opacity(0.35)
+                            slideoutPreview
+                        }
                     }
                 }
 
@@ -189,7 +201,10 @@ struct ClipboardContentView: View {
             Button {
                 model.slideout.manualToggle()
             } label: {
-                Image(systemName: model.slideout.placement == .right ? "sidebar.left" : "sidebar.right")
+                Image(systemName: ClipboardSlideoutIcon.systemName(
+                    isOpen: model.slideout.isOpen,
+                    placement: model.slideout.placement
+                ))
                     .font(.system(size: 12))
                     .frame(width: 26, height: 26)
             }
@@ -198,6 +213,12 @@ struct ClipboardContentView: View {
         .padding(.horizontal, 10)
         .padding(.top, 8)
         .padding(.bottom, 5)
+    }
+
+    @ViewBuilder
+    private var slideoutPreview: some View {
+        ClipboardSlideoutPreviewView(model: model)
+            .frame(width: model.slideout.width)
     }
 
     private var historyList: some View {

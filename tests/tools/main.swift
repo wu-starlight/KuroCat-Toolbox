@@ -3233,6 +3233,19 @@ if #available(macOS 14.0, *) {
     check(slide.shouldAutoOpen == false, "already open does not auto open")
     slide.isOpen = false
 
+    check(
+        ClipboardSlideoutIcon.systemName(isOpen: false, placement: .right) == "sidebar.right",
+        "closed preview icon points right"
+    )
+    check(
+        ClipboardSlideoutIcon.systemName(isOpen: true, placement: .left) == "sidebar.left",
+        "left preview icon points left"
+    )
+    check(
+        ClipboardSlideoutIcon.systemName(isOpen: true, placement: .right) == "sidebar.right",
+        "right preview icon points right"
+    )
+
     // Popup navigation and Esc behavior.
     do {
         let dir = makeTempDir("clipboard-popup-state")
