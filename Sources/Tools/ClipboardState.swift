@@ -55,6 +55,8 @@ enum ClipboardKeyChord: Equatable {
     case togglePause
     case openSettings
     case clearSearch
+    case deleteSearchCharacter
+    case deleteLastWordFromSearch
     case close
     case quickSelect(String)
     case unknown
@@ -79,6 +81,8 @@ enum ClipboardKeyChord: Equatable {
         }
 
         if keyCode == 32 && flags == .control { return .clearSearch }
+        if keyCode == 4 && flags == .control { return .deleteSearchCharacter }
+        if keyCode == 13 && flags == .control { return .deleteLastWordFromSearch }
         if keyCode == 49 && (flags == .control || flags == .option) { return .togglePreview }
 
         if keyCode == 125 && flags.isEmpty { return .moveNext }
@@ -317,12 +321,18 @@ final class ClipboardPopupViewModel: ObservableObject {
     @Published var searchQuery = "" {
         didSet {
             guard searchQuery != oldValue else { return }
-            refresh()
+            if searchQuery.isEmpty {
+                cancelPendingSearch()
+                refresh()
+            } else {
+                scheduleSearchRefresh()
+            }
         }
     }
     @Published var selectedID: String?
     @Published var selectionScrollTarget: String?
     @Published var isKeyboardNavigating = false
+    @Published private(set) var visibleItemCount = 0
     private var lastHoverPoint: CGPoint?
     @Published private(set) var pinnedItems: [ClipboardItemViewModel] = []
     @Published private(set) var unpinnedItems: [ClipboardItemViewModel] = []
@@ -345,6 +355,8 @@ final class ClipboardPopupViewModel: ObservableObject {
     private let store: ClipboardStore
     private var allModels: [ClipboardItemViewModel] = []
     private var cancellables = Set<AnyCancellable>()
+    static let searchDebounceInterval: TimeInterval = 0.15
+    private var searchWorkItem: DispatchWorkItem?
 
     init(
         store: ClipboardStore,
@@ -438,12 +450,35 @@ final class ClipboardPopupViewModel: ObservableObject {
         allModels = models
         pinnedItems = pinned
         unpinnedItems = unpinned
+        visibleItemCount = visible.count
 
         if let selectedID, visible.contains(where: { $0.id == selectedID }) {
             // Keep the current selection.
         } else {
             selectedID = visible.first?.id
         }
+    }
+
+    func flushPendingSearch() {
+        cancelPendingSearch()
+        refresh()
+    }
+
+    private func scheduleSearchRefresh() {
+        cancelPendingSearch()
+        let work = DispatchWorkItem { [weak self] in
+            self?.refresh()
+        }
+        searchWorkItem = work
+        DispatchQueue.main.asyncAfter(
+            deadline: .now() + Self.searchDebounceInterval,
+            execute: work
+        )
+    }
+
+    private func cancelPendingSearch() {
+        searchWorkItem?.cancel()
+        searchWorkItem = nil
     }
 
     func moveSelection(_ direction: ClipboardMoveDirection) {
@@ -559,6 +594,16 @@ final class ClipboardPopupViewModel: ObservableObject {
             return true
         case .clearSearch:
             searchQuery = ""
+            return true
+        case .deleteSearchCharacter:
+            searchQuery = String(searchQuery.dropLast())
+            return true
+        case .deleteLastWordFromSearch:
+            let newQuery = searchQuery
+                .split(separator: " ")
+                .dropLast()
+                .joined(separator: " ")
+            searchQuery = newQuery.isEmpty ? "" : "\(newQuery) "
             return true
         case .close:
             // First Esc clears a non-empty query; a second Esc closes.

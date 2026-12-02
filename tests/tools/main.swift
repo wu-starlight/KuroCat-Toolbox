@@ -3188,6 +3188,44 @@ if #available(macOS 14.0, *) {
         ) == false,
         "no matching item leaves the event to the editor"
     )
+    check(chord(4, "h", .control) == .deleteSearchCharacter, "control-h deletes a search character")
+    check(chord(13, "w", .control) == .deleteLastWordFromSearch, "control-w deletes a search word")
+
+    let debounceDir = makeTempDir("clipboard-debounce")
+    let debounceStore = ClipboardStore.shared(for: debounceDir)
+    debounceStore.loadIfNeeded()
+    _ = debounceStore.add(
+        captured: [ClipboardCapturedContent(
+            type: NSPasteboard.PasteboardType.string.rawValue,
+            data: Data("alpha".utf8)
+        )],
+        application: nil,
+        maxItems: 200,
+        runOCR: false
+    )
+    _ = debounceStore.add(
+        captured: [ClipboardCapturedContent(
+            type: NSPasteboard.PasteboardType.string.rawValue,
+            data: Data("beta".utf8)
+        )],
+        application: nil,
+        maxItems: 200,
+        runOCR: false
+    )
+    let debounceConfig = try parse(
+        #"{"schemaVersion":1,"id":"clipboard","type":"clipboard","config":{}}"#,
+        filename: "clipboard-debounce.json",
+        base: optionsBase
+    )
+    let debounceOptions = try ClipboardOptions.parse(debounceConfig)
+    let debounceModel = ClipboardPopupViewModel(store: debounceStore, options: debounceOptions)
+    let initialCount = debounceModel.visibleItemCount
+    debounceModel.searchQuery = "alpha"
+    check(debounceModel.visibleItemCount == initialCount, "search waits for debounce")
+    debounceModel.flushPendingSearch()
+    check(debounceModel.visibleItemCount == 1, "flushing search filters immediately")
+    debounceModel.searchQuery = ""
+    check(debounceModel.visibleItemCount == initialCount, "clearing search refreshes immediately")
 
     // Slideout placement.
     let slideVisible = CGRect(x: 0, y: 0, width: 1440, height: 900)
