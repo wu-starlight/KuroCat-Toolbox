@@ -521,8 +521,18 @@ struct ClipboardSlideoutPreviewView: View {
     @ViewBuilder
     private func metadata(_ item: ClipboardItemViewModel) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            if let application = item.item.application {
-                metadataRow(L("来源", "Application", "Источник"), application)
+            if let application = item.applicationName {
+                HStack(spacing: 4) {
+                    Text(L("来源", "Application", "Источник"))
+                    if let icon = item.appIcon {
+                        Image(nsImage: icon)
+                            .resizable()
+                            .frame(width: 11, height: 11)
+                    }
+                    Text(application)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
             }
             if let size = item.imagePixelSize {
                 metadataRow(

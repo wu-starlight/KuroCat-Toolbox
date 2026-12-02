@@ -228,6 +228,7 @@ final class ClipboardApplicationIconCache {
     static let shared = ClipboardApplicationIconCache()
 
     private var cache: [String: NSImage] = [:]
+    private var nameCache: [String: String] = [:]
 
     func icon(for bundleIdentifier: String?) -> NSImage? {
         guard let bundleIdentifier else { return nil }
@@ -238,6 +239,17 @@ final class ClipboardApplicationIconCache {
         let icon = NSWorkspace.shared.icon(forFile: url.path)
         cache[bundleIdentifier] = icon
         return icon
+    }
+
+    func name(for bundleIdentifier: String?) -> String? {
+        guard let bundleIdentifier else { return nil }
+        if let cached = nameCache[bundleIdentifier] { return cached }
+        let resolved = NSWorkspace.shared
+            .urlForApplication(withBundleIdentifier: bundleIdentifier)
+            .map { FileManager.default.displayName(atPath: $0.path) }
+            ?? bundleIdentifier
+        nameCache[bundleIdentifier] = resolved
+        return resolved
     }
 }
 
@@ -265,6 +277,10 @@ final class ClipboardItemViewModel: Identifiable, ObservableObject {
 
     var appIcon: NSImage? {
         ClipboardApplicationIconCache.shared.icon(for: item.application)
+    }
+
+    var applicationName: String? {
+        ClipboardApplicationIconCache.shared.name(for: item.application)
     }
 
     var hexSwatch: NSImage? {

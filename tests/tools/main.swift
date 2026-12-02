@@ -3240,6 +3240,16 @@ if #available(macOS 14.0, *) {
         "multibyte text is measured in UTF-8 bytes"
     )
 
+    check(
+        ClipboardApplicationIconCache.shared.name(for: nil) == nil,
+        "nil bundle has no application name"
+    )
+    check(
+        ClipboardApplicationIconCache.shared.name(for: "not.a.real.bundle.identifier")
+            == "not.a.real.bundle.identifier",
+        "unknown bundle falls back to its identifier"
+    )
+
     // Slideout placement.
     let slideVisible = CGRect(x: 0, y: 0, width: 1440, height: 900)
     check(
