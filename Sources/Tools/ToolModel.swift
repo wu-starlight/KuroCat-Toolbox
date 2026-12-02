@@ -144,7 +144,6 @@ enum ToolConfigLoader {
             "enabled": true,
             "config": [
                 "storageDir": notesDirectory.path,
-                "defaultColor": "lemon",
                 "maxVisibleTabs": 5
             ]
         ]
@@ -935,7 +934,6 @@ final class ToolPreferences {
     private struct Overrides: Codable {
         var showHidden: [String: Bool] = [:]
         var sort: [String: String] = [:]
-        var defaultColor: [String: String] = [:]
         var pasteByDefault: [String: Bool] = [:]
         var clipboardMaxItems: [String: Int] = [:]
         var clipboardSearchMode: [String: String] = [:]
@@ -948,7 +946,7 @@ final class ToolPreferences {
 
         enum CodingKeys: String, CodingKey {
             case showHidden, sort
-            case defaultColor, pasteByDefault, clipboardMaxItems, clipboardSearchMode
+            case pasteByDefault, clipboardMaxItems, clipboardSearchMode
             case screenshotSaveDirectory, screenshotImageFormat, screenshotIncludeKuroCat
             case imageDefaultFormat, imageDefaultQuality, imageOutputSuffix
         }
@@ -963,7 +961,6 @@ final class ToolPreferences {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             showHidden = (try? container.decode([String: Bool].self, forKey: .showHidden)) ?? [:]
             sort = (try? container.decode([String: String].self, forKey: .sort)) ?? [:]
-            defaultColor = (try? container.decode([String: String].self, forKey: .defaultColor)) ?? [:]
             pasteByDefault = (try? container.decode([String: Bool].self, forKey: .pasteByDefault)) ?? [:]
             clipboardMaxItems = (try? container.decode([String: Int].self, forKey: .clipboardMaxItems)) ?? [:]
             clipboardSearchMode = (try? container.decode([String: String].self, forKey: .clipboardSearchMode)) ?? [:]
@@ -1037,16 +1034,6 @@ final class ToolPreferences {
     func setSort(_ value: ToolSortMode, for id: String) {
         var overrides = loadOverrides()
         overrides.sort[id] = value.rawValue
-        save(overrides)
-    }
-
-    func defaultNoteColor(for id: String, fallback: String) -> String {
-        loadOverrides().defaultColor[id] ?? fallback
-    }
-
-    func setDefaultNoteColor(_ value: String, for id: String) {
-        var overrides = loadOverrides()
-        overrides.defaultColor[id] = value
         save(overrides)
     }
 

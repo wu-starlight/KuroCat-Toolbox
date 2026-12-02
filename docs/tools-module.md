@@ -72,7 +72,6 @@ Windows / Linux 将按同一配置协议后续移植；图片处理的 `shared/i
 | 字段 | 默认 | 说明 |
 |---|---|---|
 | `storageDir` | `~/Library/Application Support/KuroCat/notes` | 便签存储目录。支持 `~`，必须是绝对路径；不存在时自动创建。 |
-| `defaultColor` | `lemon` | 新建便签默认色卡：`lemon` / `peach` / `rose` / `lilac` / `sky` / `mint` / `sand` / `slate`（忽略大小写，未知值回退 `lemon`）。 |
 | `maxVisibleTabs` | `5` | 叠卡顶部同时展示的便签条数，钳制到 `3...8`。 |
 
 首次启动（包括从旧版本升级）且尚未存在 `stickyNotes` 配置时，KuroCat 会写入一次 `sticky-notes.json`（`order: 10`，紧跟 SuperMenu 下方），并用 `UserDefaults` 键 `KuroCat.DefaultStickyNotesSeeded` 保证只写一次；之后删除或隐藏该工具都不会自动复活。
@@ -88,7 +87,6 @@ Windows / Linux 将按同一配置协议后续移植；图片处理的 `shared/i
   "enabled": true,
   "config": {
     "storageDir": "~/Library/Application Support/KuroCat/notes",
-    "defaultColor": "lemon",
     "maxVisibleTabs": 5
   }
 }
@@ -238,7 +236,7 @@ Windows / Linux 将按同一配置协议后续移植；图片处理的 `shared/i
 选中便签时：
 
 - **启用**：关闭后隐藏按钮并收起叠卡、取消全部钉住。
-- **默认便签颜色**：8 种 Noty 纸感色卡，覆盖该工具 JSON 里的 `defaultColor`。
+- **新建便签颜色**：按列表上一条自动轮换 8 色，空列表从柠檬色开始。
 - **字体 / 字号 / Markdown 排版**：9 种精选字体（按本机已安装过滤）、`10–24 pt`（步进 `1.5`）与 Markdown 开关；直接写入共享显示偏好，不重载工具注册表，已打开的叠卡不会被关闭。
 - **打开文件夹 / 全部便签与归档… / 取消全部钉住**。
 - **显示便签（全局快捷键）**：`150 pt` 录制框，默认 `⌃⌥N`。

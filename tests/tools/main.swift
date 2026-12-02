@@ -733,7 +733,7 @@ do {
     check(false, "ignored sticky type setup failed: \(error)")
 }
 
-// Legacy ToolPreferences JSON keeps existing overrides and gains note defaults.
+// Legacy ToolPreferences JSON keeps existing overrides.
 do {
     let (prefDefaults, prefSuite) = freshDefaults("legacy-overrides")
     defer { prefDefaults.removePersistentDomain(forName: prefSuite) }
@@ -742,21 +742,6 @@ do {
     let legacyPrefs = ToolPreferences(defaults: prefDefaults)
     check(legacyPrefs.showHidden(for: "a", fallback: false), "legacy showHidden survives new key")
     check(legacyPrefs.sort(for: "a", fallback: .foldersFirst) == .name, "legacy sort survives new key")
-    check(
-        legacyPrefs.defaultNoteColor(for: "sticky-notes", fallback: "lemon") == "lemon",
-        "default note color falls back"
-    )
-    legacyPrefs.setDefaultNoteColor("sky", for: "sticky-notes")
-    check(
-        legacyPrefs.defaultNoteColor(for: "sticky-notes", fallback: "lemon") == "sky",
-        "default note color persists"
-    )
-    check(legacyPrefs.showHidden(for: "a", fallback: false), "showHidden preserved after note color write")
-    check(legacyPrefs.sort(for: "a", fallback: .foldersFirst) == .name, "sort preserved after note color write")
-    check(
-        ToolPreferences(defaults: prefDefaults).defaultNoteColor(for: "sticky-notes", fallback: "lemon") == "sky",
-        "default note color survives reload"
-    )
 }
 
 // Overlay coordinator reference counting and transition notifications.
@@ -2084,7 +2069,6 @@ do {
     let legacyPrefs = ToolPreferences(defaults: prefDefaults)
     check(legacyPrefs.showHidden(for: "a", fallback: false), "legacy showHidden survives clipboard keys")
     check(legacyPrefs.sort(for: "a", fallback: .foldersFirst) == .name, "legacy sort survives clipboard keys")
-    check(legacyPrefs.defaultNoteColor(for: "b", fallback: "lemon") == "sky", "legacy note color survives clipboard keys")
     check(legacyPrefs.pasteByDefault(for: "clipboard", fallback: false) == false, "pasteByDefault falls back")
     check(legacyPrefs.clipboardMaxItems(for: "clipboard", fallback: 200) == 200, "clipboardMaxItems falls back")
     check(legacyPrefs.clipboardSearchMode(for: "clipboard", fallback: "mixed") == "mixed", "clipboardSearchMode falls back")

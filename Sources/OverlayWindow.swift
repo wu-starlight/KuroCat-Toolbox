@@ -1570,7 +1570,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private var shortcutRecorders: [(id: String, view: ShortcutRecorderView, status: NSTextField)] = []
     private var selectedToolID: String?
     private var toolPickerIDs: [String] = []
-    private var noteColorPopup: NSPopUpButton?
     private var toolEnabledSwitch: KuroSwitchControl?
     private var screenshotIncludeKuroCatSwitch: KuroSwitchControl?
     private var showHiddenSwitch: KuroSwitchControl?
@@ -1664,7 +1663,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         obsPopup = nil; langSeg = nil
         terminalPopup = nil; toolsEnabledSwitch = nil; shortcutRecorders = []
         toolPickerIDs = []; toolEnabledSwitch = nil; showHiddenSwitch = nil
-        noteColorPopup = nil
         iconSizeSeg = nil; sortSeg = nil
         globalHotkeyRecorder = nil; hotkeyStatusLabel = nil
         copyPathRecorder = nil; terminalModifierRecorder = nil
@@ -2295,7 +2293,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                     }
                 } else if #available(macOS 15.0, *), let noteTool = selected as? StickyNotesTool {
                     let displayPrefs = StickyNotesDisplayPrefs.shared
-                    addCard(rows: 6) { card, rh in
+                    addCard(rows: 5) { card, rh in
                         let r0: CGFloat = 3
                         card.addSubview(makeLabel(tr("启用", "Enable", "Включить"), yPos: r0, width: 120))
                         let enableSw = makeSwitch(
@@ -2308,41 +2306,27 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                         addRowDivider(card, yPos: r0 + rh)
 
                         let r1 = r0 + rh
-                        card.addSubview(makeLabel(tr("默认便签颜色", "Default Note Color", "Цвет заметки по умолчанию"), yPos: r1, width: 200))
-                        let colorP = NSPopUpButton(frame: NSRect(x: 220, y: r1 + 8, width: 244, height: 24), pullsDown: false)
-                        colorP.addItems(withTitles: StickyNoteColor.all.map(\.localizedName))
-                        let currentKey = preferences.defaultNoteColor(
-                            for: toolID,
-                            fallback: noteTool.options.defaultColorKey
-                        )
-                        colorP.selectItem(at: StickyNoteColor.index(forKey: currentKey) ?? 0)
-                        colorP.target = self
-                        colorP.action = #selector(onNoteColorChanged(_:))
-                        card.addSubview(colorP); noteColorPopup = colorP
-                        addRowDivider(card, yPos: r1 + rh)
-
-                        let r2 = r1 + rh
-                        card.addSubview(makeLabel(tr("字体", "Note Font", "Шрифт заметок"), yPos: r2, width: 200))
+                        card.addSubview(makeLabel(tr("字体", "Note Font", "Шрифт заметок"), yPos: r1, width: 200))
                         let faces = StickyNotesInk.faces
-                        let fontP = NSPopUpButton(frame: NSRect(x: 220, y: r2 + 8, width: 244, height: 24), pullsDown: false)
+                        let fontP = NSPopUpButton(frame: NSRect(x: 220, y: r1 + 8, width: 244, height: 24), pullsDown: false)
                         fontP.addItems(withTitles: faces.map(\.localizedName))
                         let currentFace = StickyNotesInk.face(for: displayPrefs.fontName)
                         fontP.selectItem(at: faces.firstIndex(of: currentFace) ?? 0)
                         fontP.target = self
                         fontP.action = #selector(onNoteFontChanged(_:))
                         card.addSubview(fontP); noteFontPopup = fontP
-                        addRowDivider(card, yPos: r2 + rh)
+                        addRowDivider(card, yPos: r1 + rh)
 
-                        let r3 = r2 + rh
-                        card.addSubview(makeLabel(tr("字号", "Font Size", "Размер шрифта"), yPos: r3, width: 200))
+                        let r2 = r1 + rh
+                        card.addSubview(makeLabel(tr("字号", "Font Size", "Размер шрифта"), yPos: r2, width: 200))
                         let sizeLabel = NSTextField(labelWithString: String(
                             format: "%.1f pt", displayPrefs.fontSize
                         ))
                         sizeLabel.font = .systemFont(ofSize: 11.5)
                         sizeLabel.textColor = .secondaryLabelColor
-                        sizeLabel.frame = NSRect(x: 220, y: r3 + 9, width: 62, height: 20)
+                        sizeLabel.frame = NSRect(x: 220, y: r2 + 9, width: 62, height: 20)
                         card.addSubview(sizeLabel); noteFontSizeLabel = sizeLabel
-                        let stepper = NSStepper(frame: NSRect(x: 286, y: r3 + 6, width: 19, height: 27))
+                        let stepper = NSStepper(frame: NSRect(x: 286, y: r2 + 6, width: 19, height: 27))
                         stepper.minValue = Double(StickyNotesDisplayPrefs.minimumFontSize)
                         stepper.maxValue = Double(StickyNotesDisplayPrefs.maximumFontSize)
                         stepper.increment = Double(StickyNotesDisplayPrefs.fontStep)
@@ -2357,46 +2341,46 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                         ))
                         sizeHint.font = .systemFont(ofSize: 10.5)
                         sizeHint.textColor = .secondaryLabelColor
-                        sizeHint.frame = NSRect(x: 314, y: r3 + 9, width: 150, height: 20)
+                        sizeHint.frame = NSRect(x: 314, y: r2 + 9, width: 150, height: 20)
                         card.addSubview(sizeHint)
-                        addRowDivider(card, yPos: r3 + rh)
+                        addRowDivider(card, yPos: r2 + rh)
 
-                        let r4 = r3 + rh
-                        card.addSubview(makeLabel(tr("Markdown 排版", "Markdown Styling", "Стиль Markdown"), yPos: r4, width: 200))
+                        let r3 = r2 + rh
+                        card.addSubview(makeLabel(tr("Markdown 排版", "Markdown Styling", "Стиль Markdown"), yPos: r3, width: 200))
                         let mdSwitch = makeSwitch(
                             displayPrefs.markdownEnabled,
                             action: #selector(onNoteMarkdownChanged),
-                            yPos: r4
+                            yPos: r3
                         )
                         card.addSubview(mdSwitch); noteMarkdownSwitch = mdSwitch
-                        addRowDivider(card, yPos: r4 + rh)
+                        addRowDivider(card, yPos: r3 + rh)
 
-                        let r5 = r4 + rh
-                        card.addSubview(makeLabel(tr("便签数据", "Notes Data", "Данные заметок"), yPos: r5, width: 120))
+                        let r4 = r3 + rh
+                        card.addSubview(makeLabel(tr("便签数据", "Notes Data", "Данные заметок"), yPos: r4, width: 120))
                         card.addSubview(makeBtn(
                             tr("打开文件夹", "Open Folder", "Открыть папку"),
                             variant: .secondary,
                             action: #selector(onOpenNotesFolder),
-                            frame: NSRect(x: 140, y: r5 + 8, width: 100, height: 24),
+                            frame: NSRect(x: 140, y: r4 + 8, width: 100, height: 24),
                             fontSize: 10.5
                         ))
                         card.addSubview(makeBtn(
                             tr("全部便签与归档…", "All Notes & Archive…", "Все заметки и архив…"),
                             variant: .secondary,
                             action: #selector(onOpenNotesLibrary),
-                            frame: NSRect(x: 246, y: r5 + 8, width: 122, height: 24),
+                            frame: NSRect(x: 246, y: r4 + 8, width: 122, height: 24),
                             fontSize: 10.5
                         ))
                         let unpin = makeBtn(
                             tr("取消全部钉住", "Unpin All", "Открепить все"),
                             variant: .secondary,
                             action: #selector(onUnpinAllNotes),
-                            frame: NSRect(x: 374, y: r5 + 8, width: 90, height: 24),
+                            frame: NSRect(x: 374, y: r4 + 8, width: 90, height: 24),
                             fontSize: 10.5
                         )
                         unpin.isEnabled = noteTool.pinnedCount > 0
                         card.addSubview(unpin)
-                        addRowDivider(card, yPos: r5 + rh)
+                        addRowDivider(card, yPos: r4 + rh)
                     }
 
                     addCard(rows: 3) { card, rh in
@@ -3305,14 +3289,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         guard #available(macOS 14.0, *), let tool = selectedTool as? ClipboardTool else { return }
         tool.clearUnpinnedHistory()
         rebuildUI()
-    }
-
-    @objc private func onNoteColorChanged(_ sender: NSPopUpButton) {
-        guard let tool = selectedTool else { return }
-        let keys = StickyNoteColor.all.map(\.key)
-        let index = min(max(sender.indexOfSelectedItem, 0), keys.count - 1)
-        ToolPreferences.shared.setDefaultNoteColor(keys[index], for: tool.id)
-        notifyToolPreferencesChanged()
     }
 
     @objc private func onNoteFontChanged(_ sender: NSPopUpButton) {
