@@ -684,6 +684,32 @@ struct StickyDeckShrinkState {
     }
 }
 
+// MARK: - Dismissal timing
+
+/// Reverse cascade used when the deck closes: the footer leaves first and the
+/// top row last. An expanded card collapses before the cascade begins.
+enum StickyDeckDismissal {
+    static let collapseDelay: TimeInterval = 0.26
+    static let exitDuration: TimeInterval = 0.18
+    static let exitStep: TimeInterval = 0.03
+
+    static func startDelay(wasExpanded: Bool) -> TimeInterval {
+        wasExpanded ? collapseDelay : 0
+    }
+
+    /// Position 0 is the top row, `count` is the footer.
+    static func exitDelay(position: Int, count: Int) -> TimeInterval {
+        let total = max(0, count) + 1
+        let clamped = min(max(0, position), max(0, total - 1))
+        return Double(total - 1 - clamped) * exitStep
+    }
+
+    static func finishDelay(wasExpanded: Bool, visibleCount: Int) -> TimeInterval {
+        let cascade = Double(max(0, visibleCount)) * exitStep
+        return startDelay(wasExpanded: wasExpanded) + exitDuration + cascade
+    }
+}
+
 // MARK: - Store
 
 /// Lazy, debounced, atomic persistence for the deck. The app does no sticky

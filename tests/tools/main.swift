@@ -1612,6 +1612,41 @@ do {
     )
 }
 
+// Reverse exit timing: bottom rows leave first; expanded cards collapse first.
+do {
+    func close(_ value: TimeInterval) -> Bool {
+        abs(value) < 0.0001
+    }
+    check(
+        close(StickyDeckDismissal.startDelay(wasExpanded: false)),
+        "collapsed list starts the reverse exit immediately"
+    )
+    check(
+        close(StickyDeckDismissal.startDelay(wasExpanded: true) - 0.26),
+        "an expanded card waits for its collapse before exiting"
+    )
+    check(
+        close(StickyDeckDismissal.exitDelay(position: 3, count: 3)),
+        "the footer leaves first in the reverse cascade"
+    )
+    check(
+        close(StickyDeckDismissal.exitDelay(position: 2, count: 3) - 0.03),
+        "reverse exit staggers from the bottom up"
+    )
+    check(
+        close(StickyDeckDismissal.exitDelay(position: 0, count: 3) - 0.09),
+        "the top row leaves last in the reverse cascade"
+    )
+    check(
+        close(StickyDeckDismissal.finishDelay(wasExpanded: false, visibleCount: 3) - 0.27),
+        "collapsed exit finishes after the reverse cascade"
+    )
+    check(
+        close(StickyDeckDismissal.finishDelay(wasExpanded: true, visibleCount: 3) - 0.53),
+        "expanded exit includes the collapse before the cascade"
+    )
+}
+
 if #available(macOS 15.0, *) {
     // Accordion deck model and card actions.
     do {
@@ -1619,6 +1654,7 @@ if #available(macOS 15.0, *) {
         check(model.expandedNoteID == nil, "deck model starts collapsed")
         check(model.isFinding == false, "deck model starts without the find bar")
         check(model.showOverflow == false, "deck model starts without the overflow picker")
+        check(model.isDismissing == false, "deck model starts without a dismissal animation")
 
         let prefilled = StickyNotesDeckModel(maxVisibleTabs: 5, initialExpandedID: "n1")
         check(prefilled.expandedNoteID == "n1", "deck model can start with an expanded note")

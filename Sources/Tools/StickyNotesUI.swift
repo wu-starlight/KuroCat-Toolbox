@@ -265,6 +265,8 @@ final class StickyNotesDeckModel: ObservableObject {
     @Published var expandedNoteID: String?
     @Published var isFinding = false
     @Published var showOverflow = false
+    /// Drives the reverse cascade while the deck closes.
+    @Published var isDismissing = false
     let maxVisibleTabs: Int
     let initialExpandedID: String?
 
@@ -322,33 +324,48 @@ struct StickyNotesDeckView: View {
         NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
     }
 
+    private func entranceAnimation(index: Int) -> Animation? {
+        reduceMotion
+            ? nil
+            : .spring(response: 0.34, dampingFraction: 0.84)
+                .delay(Double(index) * 0.045)
+    }
+
+    private func dismissAnimation(position: Int, count: Int) -> Animation? {
+        guard !reduceMotion else { return nil }
+        return .easeIn(duration: StickyDeckDismissal.exitDuration)
+            .delay(StickyDeckDismissal.exitDelay(position: position, count: count))
+    }
+
     var body: some View {
         let visible = slice.visibleNotes
         VStack(alignment: .leading, spacing: StickyNotesDeckLayout.rowSpacing) {
             ForEach(Array(visible.enumerated()), id: \.element.id) { index, note in
                 rowView(note: note, index: index, visibleCount: visible.count)
-                    .opacity(appeared ? 1 : 0)
-                    .offset(y: appeared ? 0 : -10)
-                    .scaleEffect(appeared ? 1 : 0.97, anchor: .topLeading)
+                    .opacity(model.isDismissing ? 0 : (appeared ? 1 : 0))
+                    .offset(y: model.isDismissing ? -8 : (appeared ? 0 : -10))
+                    .scaleEffect(
+                        model.isDismissing ? 0.97 : (appeared ? 1 : 0.97),
+                        anchor: .topLeading
+                    )
+                    .animation(entranceAnimation(index: index), value: appeared)
                     .animation(
-                        reduceMotion
-                            ? nil
-                            : .spring(response: 0.34, dampingFraction: 0.84)
-                                .delay(Double(index) * 0.045),
-                        value: appeared
+                        dismissAnimation(position: index, count: visible.count),
+                        value: model.isDismissing
                     )
             }
 
             footer(overflowCount: slice.overflowCount)
-                .opacity(appeared ? 1 : 0)
-                .offset(y: appeared ? 0 : -10)
-                .scaleEffect(appeared ? 1 : 0.97, anchor: .topLeading)
+                .opacity(model.isDismissing ? 0 : (appeared ? 1 : 0))
+                .offset(y: model.isDismissing ? -8 : (appeared ? 0 : -10))
+                .scaleEffect(
+                    model.isDismissing ? 0.97 : (appeared ? 1 : 0.97),
+                    anchor: .topLeading
+                )
+                .animation(entranceAnimation(index: visible.count), value: appeared)
                 .animation(
-                    reduceMotion
-                        ? nil
-                        : .spring(response: 0.34, dampingFraction: 0.84)
-                            .delay(Double(visible.count) * 0.045),
-                    value: appeared
+                    dismissAnimation(position: visible.count, count: visible.count),
+                    value: model.isDismissing
                 )
         }
         .frame(width: contentWidth, alignment: .leading)
@@ -356,6 +373,7 @@ struct StickyNotesDeckView: View {
             reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.86),
             value: expandedIndex
         )
+        .allowsHitTesting(!model.isDismissing)
         .padding(EdgeInsets(
             top: StickyNotesDeckLayout.shadowInset.top,
             leading: StickyNotesDeckLayout.shadowInset.left,
@@ -410,7 +428,9 @@ struct StickyNotesDeckView: View {
                     insertion: .opacity.combined(
                         with: .scale(scale: 0.96, anchor: .topLeading)
                     ),
-                    removal: .opacity
+                    removal: .opacity.combined(
+                        with: .scale(scale: 0.94, anchor: .topLeading)
+                    )
                 )
             )
         } else {
