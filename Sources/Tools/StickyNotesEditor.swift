@@ -1308,7 +1308,7 @@ struct StickyNoteCardView: View {
             ZStack(alignment: .leading) {
                 if note.title.isEmpty {
                     Text(note.displayTitle)
-                        .foregroundStyle(note.palette.ink.opacity(titleFocused ? 0.32 : 0.9))
+                        .foregroundStyle(note.palette.ink.opacity(titleFocused ? 0.32 : 0.55))
                         .lineLimit(1)
                         .allowsHitTesting(false)
                 }
@@ -1318,6 +1318,17 @@ struct StickyNoteCardView: View {
                     .focused($titleFocused)
                     .disabled(isReadOnlyArchive)
             }
+            .padding(.horizontal, 7)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(height: 22)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(note.palette.ink.opacity(0.06))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(note.palette.ink.opacity(0.16), lineWidth: 1)
+            )
             .font(StickyNotesInk.bodyFont(12.5, fontName: prefs.fontName).weight(.semibold))
             .tint(note.palette.ink)
             .onSubmit { bridge.focusText() }
