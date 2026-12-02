@@ -3246,6 +3246,37 @@ if #available(macOS 14.0, *) {
         "right preview icon points right"
     )
 
+    check(
+        ClipboardShortcutBadge.symbols(key: "1", modifiers: [], pasteByDefault: false) == "⌘1",
+        "base badge is command"
+    )
+    check(
+        ClipboardShortcutBadge.symbols(key: "1", modifiers: .option, pasteByDefault: false) == "⌥1",
+        "option badge"
+    )
+    check(
+        ClipboardShortcutBadge.symbols(
+            key: "1", modifiers: [.option, .shift], pasteByDefault: false
+        ) == "⌥⇧1",
+        "option-shift badge"
+    )
+    check(
+        ClipboardShortcutBadge.symbols(
+            key: "1", modifiers: [.command, .shift], pasteByDefault: false
+        ) == "⌘1",
+        "illegal command-shift falls back in copy mode"
+    )
+    check(
+        ClipboardShortcutBadge.symbols(
+            key: "1", modifiers: [.command, .shift], pasteByDefault: true
+        ) == "⌘⇧1",
+        "command-shift badge in paste mode"
+    )
+    check(
+        ClipboardShortcutBadge.symbols(key: "[", modifiers: .command, pasteByDefault: false) == "⌘[",
+        "symbol pin badge"
+    )
+
     // Popup navigation and Esc behavior.
     do {
         let dir = makeTempDir("clipboard-popup-state")

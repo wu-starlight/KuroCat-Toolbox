@@ -277,6 +277,8 @@ struct ClipboardContentView: View {
         ClipboardHistoryRowView(
             model: item,
             isSelected: model.selectedID == item.id,
+            pasteByDefault: model.pasteByDefault,
+            modifierFlags: model.modifierFlags,
             onHover: { point in
                 model.hoverSelect(id: item.id, screenPoint: point)
             },
@@ -345,6 +347,8 @@ struct ClipboardContentView: View {
 private struct ClipboardHistoryRowView: View {
     @ObservedObject var model: ClipboardItemViewModel
     let isSelected: Bool
+    let pasteByDefault: Bool
+    let modifierFlags: NSEvent.ModifierFlags
     let onHover: (CGPoint) -> Void
     let onActivate: () -> Void
 
@@ -383,9 +387,19 @@ private struct ClipboardHistoryRowView: View {
                 Spacer(minLength: 4)
 
                 if let shortcut = model.shortcutLabel, !shortcut.isEmpty {
-                    Text(shortcut.uppercased())
+                    HStack(spacing: 2) {
+                        if model.isPinned {
+                            Image(systemName: "pin.fill")
+                                .font(.system(size: 8))
+                        }
+                        Text(ClipboardShortcutBadge.symbols(
+                            key: shortcut,
+                            modifiers: modifierFlags,
+                            pasteByDefault: pasteByDefault
+                        ))
                         .font(.system(size: 9.5, weight: .medium))
-                        .opacity(isSelected ? 0.9 : 0.55)
+                    }
+                    .opacity(isSelected ? 0.9 : 0.55)
                 }
             }
             .padding(.horizontal, 8)

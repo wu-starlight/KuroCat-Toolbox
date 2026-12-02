@@ -427,6 +427,37 @@ enum ClipboardQuickKey {
 }
 
 @available(macOS 14.0, *)
+enum ClipboardShortcutBadge {
+    static func symbols(
+        key: String,
+        modifiers: NSEvent.ModifierFlags,
+        pasteByDefault: Bool
+    ) -> String {
+        let flags = modifiers
+            .intersection(.deviceIndependentFlagsMask)
+            .subtracting([.capsLock, .numericPad, .function])
+        let effective: NSEvent.ModifierFlags
+        if flags.isEmpty {
+            effective = .command
+        } else if ClipboardItemAction.resolve(
+            modifiers: flags,
+            pasteByDefault: pasteByDefault
+        ) == .unknown {
+            effective = .command
+        } else {
+            effective = flags
+        }
+
+        var prefix = ""
+        if effective.contains(.control) { prefix += "⌃" }
+        if effective.contains(.option) { prefix += "⌥" }
+        if effective.contains(.command) { prefix += "⌘" }
+        if effective.contains(.shift) { prefix += "⇧" }
+        return prefix + key
+    }
+}
+
+@available(macOS 14.0, *)
 enum ClipboardColorImage {
     static func swatch(for hexText: String) -> NSImage? {
         guard let color = parseColor(hexText) else { return nil }
