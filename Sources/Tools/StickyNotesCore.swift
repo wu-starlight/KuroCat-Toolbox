@@ -681,7 +681,10 @@ final class StickyNotesStore: ObservableObject {
         let count = StickyNoteColor.all.count
         guard count > 0 else { return 0 }
         guard let previous = activeNotes.first else { return 0 }
-        return (previous.color + 1) % count
+        // Normalise first: notes.json is decoded without validating `color`,
+        // so a hand-edited negative or Int.max value must not trap here.
+        let wrapped = ((previous.color % count) + count) % count
+        return (wrapped + 1) % count
     }
 
     /// Every image id referenced by live notes, including a pending undo.

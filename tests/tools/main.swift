@@ -1082,6 +1082,36 @@ if #available(macOS 15.0, *) {
         check(store.create().color == 1, "reordered top note decides the next colour")
         _ = b
     }
+
+    // Out-of-range colours loaded from notes.json must not trap or produce
+    // an invalid next index.
+    do {
+        let hugeDir = makeTempDir("sticky-color-huge")
+        let hugePayload = """
+        {"version":1,"notes":[{"id":"huge","title":"","body":"","color":\(Int.max),"order":-1,"textDirection":"automatic","created":1,"modified":2}]}
+        """
+        try Data(hugePayload.utf8).write(
+            to: hugeDir.appendingPathComponent("notes.json"),
+            options: .atomic
+        )
+        let hugeStore = StickyNotesStore(storageDir: hugeDir)
+        hugeStore.loadIfNeeded()
+        check(hugeStore.create().color == 0, "huge colour wraps safely")
+
+        let negativeDir = makeTempDir("sticky-color-negative")
+        let negativePayload = """
+        {"version":1,"notes":[{"id":"neg","title":"","body":"","color":-5,"order":-1,"textDirection":"automatic","created":1,"modified":2}]}
+        """
+        try Data(negativePayload.utf8).write(
+            to: negativeDir.appendingPathComponent("notes.json"),
+            options: .atomic
+        )
+        let negativeStore = StickyNotesStore(storageDir: negativeDir)
+        negativeStore.loadIfNeeded()
+        check(negativeStore.create().color == 4, "negative colour wraps safely")
+    } catch {
+        check(false, "sticky colour bounds setup failed: \(error)")
+    }
 }
 
 // MARK: - Sticky Notes Task 3: live Markdown engine

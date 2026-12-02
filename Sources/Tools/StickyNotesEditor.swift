@@ -1343,7 +1343,7 @@ struct StickyNoteCardView: View {
             .font(StickyNotesInk.bodyFont(9.5))
             .foregroundStyle(note.palette.ink.opacity(0.4))
             .lineLimit(1)
-            .layoutPriority(-1)
+            .layoutPriority(0)
 
             if !isReadOnlyArchive {
                 StickyNoteTextDirectionMenu(
