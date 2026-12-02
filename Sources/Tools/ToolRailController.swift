@@ -259,6 +259,14 @@ final class ToolRailController {
     private var stateMachine = ToolRailStateMachine()
     private var lastFrame: CGRect = .zero
     private var isDragHovering = false
+    private var railIsShown = false
+    private var isDismissingRail = false
+    private var presentationGeneration = 0
+    private var pendingHideWork: DispatchWorkItem?
+
+    private var reduceMotion: Bool {
+        NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
 
     var isEnabled = true {
         didSet {
@@ -288,11 +296,17 @@ final class ToolRailController {
     }
 
     func hideNow() {
+        presentationGeneration += 1
+        pendingHideWork?.cancel()
+        pendingHideWork = nil
+        railIsShown = false
+        isDismissingRail = false
         stateMachine.reset()
         isDragHovering = false
         for button in buttons {
             button.cancelDragHighlight()
         }
+        resetButtonPresentation(presented: false)
         panel.ignoresMouseEvents = true
         if panel.isVisible {
             panel.alphaValue = 0
@@ -352,7 +366,7 @@ final class ToolRailController {
         }
 
         if ToolMenuPresenter.isTracking {
-            applyVisibility(stateMachine.isVisible)
+            setRailVisible(stateMachine.isVisible)
             return
         }
 
@@ -360,7 +374,7 @@ final class ToolRailController {
         // a second click on the same button can toggle the deck closed. The rail
         // sits one level below the deck and never overlaps its anchor button.
         if ToolOverlayCoordinator.shared.isPresenting {
-            applyVisibility(stateMachine.isVisible)
+            setRailVisible(stateMachine.isVisible)
             return
         }
 
@@ -379,7 +393,7 @@ final class ToolRailController {
             pointerOnRail: onRail,
             now: now
         )
-        applyVisibility(shouldShow)
+        setRailVisible(shouldShow)
     }
 
     private func rebuildIfNeeded(tools: [any KuroTool]) {
@@ -422,6 +436,7 @@ final class ToolRailController {
             return button
         }
         layoutButtons()
+        resetButtonPresentation(presented: railIsShown)
     }
 
     private func layoutButtons() {
@@ -559,29 +574,120 @@ final class ToolRailController {
         onPreferencesChanged?()
     }
 
-    private func applyVisibility(_ visible: Bool) {
+    private func setRailVisible(_ visible: Bool) {
+        guard visible != railIsShown else { return }
+        pendingHideWork?.cancel()
+        pendingHideWork = nil
+        presentationGeneration += 1
+        let generation = presentationGeneration
+        let wasDismissing = isDismissingRail
+        railIsShown = visible
+
         if visible {
+            isDismissingRail = false
             panel.ignoresMouseEvents = false
             if !panel.isVisible {
-                panel.alphaValue = 0
+                panel.alphaValue = 1
                 panel.orderFrontRegardless()
             }
-            if panel.alphaValue < 1 {
+            panel.alphaValue = 1
+            animateButtonsIn(generation: generation, reset: !wasDismissing)
+        } else {
+            isDismissingRail = true
+            panel.ignoresMouseEvents = true
+            animateButtonsOut(generation: generation)
+        }
+    }
+
+    private func buttonTransform(offsetY: CGFloat, scale: CGFloat) -> CATransform3D {
+        CATransform3DScale(CATransform3DMakeTranslation(0, offsetY, 0), scale, scale, 1)
+    }
+
+    private func animateButtonsIn(generation: Int, reset: Bool) {
+        guard !buttons.isEmpty else { return }
+        guard !reduceMotion else {
+            resetButtonPresentation(presented: true)
+            return
+        }
+        for (index, button) in buttons.enumerated() {
+            button.layer?.removeAllAnimations()
+            if reset {
+                button.alphaValue = 0
+                button.layer?.transform = buttonTransform(
+                    offsetY: ToolRailAnimation.entranceOffset,
+                    scale: ToolRailAnimation.entranceScale
+                )
+            }
+            let delay = ToolRailAnimation.entranceDelay(forIndex: index)
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self, weak button] in
+                guard let self, let button, self.presentationGeneration == generation else { return }
                 NSAnimationContext.runAnimationGroup { context in
-                    context.duration = 0.12
-                    panel.animator().alphaValue = 1
+                    context.duration = ToolRailAnimation.entranceDuration
+                    context.timingFunction = CAMediaTimingFunction(controlPoints: 0.20, 0.90, 0.32, 1.00)
+                    context.allowsImplicitAnimation = true
+                    button.animator().alphaValue = 1
+                    button.layer?.transform = CATransform3DIdentity
                 }
             }
-        } else {
-            panel.ignoresMouseEvents = true
-            guard panel.isVisible else { return }
-            NSAnimationContext.runAnimationGroup({ context in
-                context.duration = 0.12
-                panel.animator().alphaValue = 0
-            }, completionHandler: { [weak self] in
-                guard let self, !self.stateMachine.isVisible else { return }
-                self.panel.orderOut(nil)
-            })
+        }
+    }
+
+    private func animateButtonsOut(generation: Int) {
+        guard !buttons.isEmpty else {
+            finishDismissal()
+            return
+        }
+        guard !reduceMotion else {
+            resetButtonPresentation(presented: false)
+            finishDismissal()
+            return
+        }
+        let count = buttons.count
+        for (index, button) in buttons.enumerated() {
+            button.layer?.removeAllAnimations()
+            let delay = ToolRailAnimation.exitDelay(forIndex: index, count: count)
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self, weak button] in
+                guard let self, let button, self.presentationGeneration == generation else { return }
+                NSAnimationContext.runAnimationGroup { context in
+                    context.duration = ToolRailAnimation.exitDuration
+                    context.timingFunction = CAMediaTimingFunction(name: .easeIn)
+                    context.allowsImplicitAnimation = true
+                    button.animator().alphaValue = 0
+                    button.layer?.transform = self.buttonTransform(
+                        offsetY: ToolRailAnimation.exitOffset,
+                        scale: ToolRailAnimation.exitScale
+                    )
+                }
+            }
+        }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.presentationGeneration == generation, !self.railIsShown else { return }
+            self.finishDismissal()
+        }
+        pendingHideWork = work
+        DispatchQueue.main.asyncAfter(
+            deadline: .now() + ToolRailAnimation.totalExitDuration(count: count),
+            execute: work
+        )
+    }
+
+    private func finishDismissal() {
+        isDismissingRail = false
+        panel.orderOut(nil)
+        panel.alphaValue = 1
+        resetButtonPresentation(presented: false)
+    }
+
+    private func resetButtonPresentation(presented: Bool) {
+        for button in buttons {
+            button.layer?.removeAllAnimations()
+            button.alphaValue = presented ? 1 : 0
+            button.layer?.transform = presented
+                ? CATransform3DIdentity
+                : buttonTransform(
+                    offsetY: ToolRailAnimation.entranceOffset,
+                    scale: ToolRailAnimation.entranceScale
+                )
         }
     }
 
