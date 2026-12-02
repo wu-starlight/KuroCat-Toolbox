@@ -602,12 +602,36 @@ enum StickyDeckExpansionPolicy {
         nextActiveNotes: [StickyNote],
         placeholderID: String?
     ) -> String? {
-        guard removedExpandedID != nil else { return nil }
         if let placeholderID,
            nextActiveNotes.contains(where: { $0.id == placeholderID }) {
             return placeholderID
         }
         return nil
+    }
+
+    /// After undo/delete/archive, keep the deck anchored to a live note when
+    /// the previously expanded id disappeared. Only the store selection may
+    /// take over (undo restores it); otherwise collapse to the pure list.
+    static func reconciledExpandedID(
+        current: String?,
+        activeNotes: [StickyNote],
+        selectedID: String?
+    ) -> String? {
+        guard let current else { return nil }
+        if activeNotes.contains(where: { $0.id == current }) { return current }
+        if let selectedID,
+           activeNotes.contains(where: { $0.id == selectedID }) {
+            return selectedID
+        }
+        return nil
+    }
+
+    /// Reopening a deck whose only note is an untouched blank should expand it
+    /// (ready to type) instead of showing a lone unexpanded "Untitled" row.
+    static func shouldExpandOnlyBlankNote(_ notes: [StickyNote]) -> Bool {
+        guard notes.count == 1, let note = notes.first else { return false }
+        return note.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && note.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     static func resizeDecision(
@@ -630,6 +654,33 @@ enum StickyDeckExpansionPolicy {
             shouldResizeImmediately: true,
             shouldScheduleShrink: false
         )
+    }
+}
+
+// MARK: - Shrink gate
+
+/// Tracks the delayed shrink after a collapse animation. `complete()` must
+/// clear the flag; otherwise the collapsed deck would defer resizes forever.
+struct StickyDeckShrinkState {
+    private(set) var isPending = false
+
+    mutating func schedule() {
+        isPending = true
+    }
+
+    mutating func cancel() {
+        isPending = false
+    }
+
+    /// Returns true only for the run that actually owned the pending shrink.
+    mutating func complete() -> Bool {
+        guard isPending else { return false }
+        isPending = false
+        return true
+    }
+
+    func shouldDeferResize(expandedID: String?) -> Bool {
+        expandedID == nil && isPending
     }
 }
 

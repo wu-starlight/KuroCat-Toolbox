@@ -1289,6 +1289,17 @@ check(StickyNotesDeckLayout.footerHeight == 30, "accordion footer height")
 check(StickyNotesDeckLayout.expandedExtraSpacing == 4, "expanded card breathing space")
 check(StickyNotesDeckLayout.previewWidth == 224, "hover preview width")
 check(StickyNotesDeckLayout.previewGap == 10, "hover preview gap")
+check(StickyNotesDeckLayout.cardShadowRadius == 8, "expanded card shadow radius fits the inset")
+check(StickyNotesDeckLayout.cardShadowY == 2, "expanded card shadow offset fits the inset")
+check(
+    StickyNotesDeckLayout.shadowInset.left >= StickyNotesDeckLayout.cardShadowRadius
+        && StickyNotesDeckLayout.shadowInset.right >= StickyNotesDeckLayout.cardShadowRadius
+        && StickyNotesDeckLayout.shadowInset.top
+            >= StickyNotesDeckLayout.cardShadowRadius - StickyNotesDeckLayout.cardShadowY
+        && StickyNotesDeckLayout.shadowInset.bottom
+            >= StickyNotesDeckLayout.cardShadowRadius + StickyNotesDeckLayout.cardShadowY,
+    "shadow inset accommodates the whole card shadow"
+)
 
 do {
     let plain = StickyNotesDeckLayout.panelSize(visibleCount: 4, expandedIndex: nil)
@@ -1485,6 +1496,119 @@ do {
     check(
         !unchanged.shouldScheduleShrink && !unchanged.shouldResizeImmediately,
         "re-selecting the expanded row needs no resize"
+    )
+}
+
+// Reconcile the expanded id after undo, delete or archive.
+do {
+    let restored = stickyNotes(count: 1)
+    check(
+        StickyDeckExpansionPolicy.reconciledExpandedID(
+            current: "gone",
+            activeNotes: restored,
+            selectedID: "note-0"
+        ) == "note-0",
+        "undoing a last-note delete re-expands the restored note"
+    )
+    check(
+        StickyDeckExpansionPolicy.reconciledExpandedID(
+            current: "note-0",
+            activeNotes: restored,
+            selectedID: nil
+        ) == "note-0",
+        "a live expanded note survives reconciliation"
+    )
+    check(
+        StickyDeckExpansionPolicy.reconciledExpandedID(
+            current: nil,
+            activeNotes: restored,
+            selectedID: "note-0"
+        ) == nil,
+        "a collapsed deck stays collapsed during reconciliation"
+    )
+    check(
+        StickyDeckExpansionPolicy.reconciledExpandedID(
+            current: "gone",
+            activeNotes: restored,
+            selectedID: nil
+        ) == nil,
+        "a removed expanded note with no valid selection collapses"
+    )
+    check(
+        StickyDeckExpansionPolicy.reconciledExpandedID(
+            current: "gone",
+            activeNotes: [],
+            selectedID: nil
+        ) == nil,
+        "reconciling with no notes returns nil"
+    )
+}
+
+// A lone untouched blank note reopens expanded.
+do {
+    var blank = StickyNote()
+    blank.id = "blank"
+    check(
+        StickyDeckExpansionPolicy.shouldExpandOnlyBlankNote([blank]),
+        "a lone blank note reopens expanded"
+    )
+    var written = blank
+    written.body = "hello"
+    check(
+        !StickyDeckExpansionPolicy.shouldExpandOnlyBlankNote([written]),
+        "a lone written note reopens as a list"
+    )
+    check(
+        !StickyDeckExpansionPolicy.shouldExpandOnlyBlankNote(stickyNotes(count: 3)),
+        "multiple notes reopen as a list"
+    )
+    check(
+        !StickyDeckExpansionPolicy.shouldExpandOnlyBlankNote([]),
+        "an empty store is not a lone blank note"
+    )
+}
+
+// Deleting the last note expands the placeholder even when it was collapsed.
+do {
+    var placeholder = StickyNote()
+    placeholder.id = "placeholder"
+    check(
+        StickyDeckExpansionPolicy.expandedIDAfterRemoval(
+            removedExpandedID: nil,
+            nextActiveNotes: [placeholder],
+            placeholderID: "placeholder"
+        ) == "placeholder",
+        "deleting the last collapsed note expands the placeholder"
+    )
+}
+
+// The shrink gate must clear itself after the timer fires.
+do {
+    var state = StickyDeckShrinkState()
+    check(
+        !state.shouldDeferResize(expandedID: nil),
+        "no resize is deferred before a shrink is scheduled"
+    )
+    state.schedule()
+    check(
+        state.shouldDeferResize(expandedID: nil),
+        "a pending shrink defers collapsed-list resizes"
+    )
+    check(
+        !state.shouldDeferResize(expandedID: "n1"),
+        "a pending shrink never blocks an expanded deck"
+    )
+    check(state.complete(), "completing a pending shrink succeeds")
+    check(
+        !state.shouldDeferResize(expandedID: nil),
+        "a completed shrink no longer defers resizes"
+    )
+    check(!state.complete(), "completing an idle shrink does nothing")
+    state.schedule()
+    state.cancel()
+    check(
+        !state.shouldDeferResize(expandedID: nil),
+        "cancelling clears the pending shrink"
     )
 }
 

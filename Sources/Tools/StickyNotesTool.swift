@@ -26,6 +26,7 @@ final class StickyNotesTool: NSObject, KuroTool, KuroToolType {
     private var deckModel: StickyNotesDeckModel?
     private var previewController = StickyPreviewPanelController()
     private var pendingShrinkWork: DispatchWorkItem?
+    private var shrinkState = StickyDeckShrinkState()
     private var previousApp: NSRunningApplication?
     private var anchorScreenRect: CGRect?
     private var monitors: [Any] = []
@@ -118,10 +119,14 @@ final class StickyNotesTool: NSObject, KuroTool, KuroToolType {
                 activeCount: store.activeNotes.count
             )
         }
-        let initialExpandedID = StickyDeckExpansionPolicy.initialExpandedID(
+        var initialExpandedID = StickyDeckExpansionPolicy.initialExpandedID(
             action: openAction,
             freshNoteID: freshNoteID
         )
+        if initialExpandedID == nil,
+           StickyDeckExpansionPolicy.shouldExpandOnlyBlankNote(store.activeNotes) {
+            initialExpandedID = store.activeNotes.first?.id
+        }
 
         let slice = StickyNoteDeckPagination.accordionSlice(
             notes: store.activeNotes,
@@ -223,9 +228,10 @@ final class StickyNotesTool: NSObject, KuroTool, KuroToolType {
 
         // Shrink only after the collapse animation. Re-opening another row
         // cancels this work so the panel never clips a 360pt card.
+        shrinkState.schedule()
         let work = DispatchWorkItem { [weak self] in
-            guard let self, let model = self.deckModel else { return }
-            guard model.expandedNoteID == nil else { return }
+            guard let self, self.shrinkState.complete() else { return }
+            guard let model = self.deckModel, model.expandedNoteID == nil else { return }
             self.resizePanelImmediately(expandedID: nil)
         }
         pendingShrinkWork = work
@@ -235,6 +241,7 @@ final class StickyNotesTool: NSObject, KuroTool, KuroToolType {
     private func cancelPendingShrink() {
         pendingShrinkWork?.cancel()
         pendingShrinkWork = nil
+        shrinkState.cancel()
     }
 
     private func resizePanelImmediately(expandedID: String?) {
@@ -275,11 +282,12 @@ final class StickyNotesTool: NSObject, KuroTool, KuroToolType {
             ensureNonEmptyDeck: true,
             defaultColorIndex: options.defaultColorIndex
         )
-        if wasExpanded {
+        let placeholderID = store.pendingUndo?.placeholderID
+        if wasExpanded || placeholderID != nil {
             let nextID = StickyDeckExpansionPolicy.expandedIDAfterRemoval(
                 removedExpandedID: noteID,
                 nextActiveNotes: store.activeNotes,
-                placeholderID: store.pendingUndo?.placeholderID
+                placeholderID: placeholderID
             )
             applyExpandedID(nextID)
         }
@@ -535,8 +543,25 @@ final class StickyNotesTool: NSObject, KuroTool, KuroToolType {
 
     private func resizeDeckIfNeeded() {
         guard let panel = deckPanel, let store, let model = deckModel else { return }
+        // Undo/delete/archive can remove the expanded note. Keep the deck
+        // anchored to a live note instead of leaving a dangling id behind.
+        if let current = model.expandedNoteID {
+            let reconciled = StickyDeckExpansionPolicy.reconciledExpandedID(
+                current: current,
+                activeNotes: store.activeNotes,
+                selectedID: store.selectedNoteID
+            )
+            if reconciled != current {
+                if let reconciled {
+                    selectRow(reconciled)
+                } else {
+                    collapseExpandedRow()
+                }
+                return
+            }
+        }
         // A collapse transition owns the frame for its 0.34s shrink delay.
-        if model.expandedNoteID == nil, pendingShrinkWork != nil { return }
+        if shrinkState.shouldDeferResize(expandedID: model.expandedNoteID) { return }
         let slice = StickyNoteDeckPagination.accordionSlice(
             notes: store.activeNotes,
             expandedID: model.expandedNoteID,

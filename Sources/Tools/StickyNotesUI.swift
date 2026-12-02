@@ -53,6 +53,11 @@ enum StickyNotesDeckLayout {
     static let shadowInset = NSEdgeInsets(top: 10, left: 12, bottom: 16, right: 12)
     static let previewWidth: CGFloat = 224
     static let previewGap: CGFloat = 10
+    /// The expanded card draws its shadow outside the clipped card shape, at a
+    /// size that fits inside `shadowInset` so the transparent panel never cuts
+    /// it off.
+    static let cardShadowRadius: CGFloat = 8
+    static let cardShadowY: CGFloat = 2
     static let screenInset: CGFloat = 8
     static let cascadeStep: CGFloat = 24
 
@@ -377,6 +382,7 @@ struct StickyNotesDeckView: View {
                 store: store,
                 isFinding: $model.isFinding,
                 autofocus: true,
+                showsShadow: false,
                 actions: StickyNoteCardActions(
                     onPinToggle: { onPinToggle(note.id) },
                     onArchive: { onArchive(note.id) },
@@ -390,6 +396,13 @@ struct StickyNotesDeckView: View {
             )
             .frame(width: StickyNotesDeckLayout.cardWidth,
                    height: StickyNotesDeckLayout.cardHeight)
+            // The card clips its own background, so the shadow is applied to
+            // the already-clipped card at this level, inside `shadowInset`.
+            .shadow(
+                color: .black.opacity(0.24),
+                radius: StickyNotesDeckLayout.cardShadowRadius,
+                y: StickyNotesDeckLayout.cardShadowY
+            )
             .padding(.top, index > 0 ? StickyNotesDeckLayout.expandedExtraSpacing : 0)
             .padding(.bottom, StickyNotesDeckLayout.expandedExtraSpacing)
             .transition(
