@@ -197,6 +197,7 @@ final class ClipboardTool: NSObject, KuroTool, KuroToolType {
     private var anchorScreenRect: CGRect?
     private var isClosing = false
     private var environmentHidden = false
+    private var storeToastToken: UUID?
 
     var settingsFolderURL: URL? { options.storageDir }
     var openFolderMenuTitle: String {
@@ -246,6 +247,9 @@ final class ClipboardTool: NSObject, KuroTool, KuroToolType {
         order = config.order
         isEnabled = config.enabled
         super.init()
+        storeToastToken = store.addToastHandler { [weak self] message in
+            self?.onToast?(message)
+        }
     }
 
     static func make(config: ToolConfig) throws -> any KuroTool {
@@ -253,6 +257,9 @@ final class ClipboardTool: NSObject, KuroTool, KuroToolType {
     }
 
     deinit {
+        if let storeToastToken {
+            store.removeToastHandler(storeToastToken)
+        }
         removeMonitors()
         if panel != nil {
             panel?.orderOut(nil)

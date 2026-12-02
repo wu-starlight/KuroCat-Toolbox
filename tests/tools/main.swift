@@ -2776,6 +2776,29 @@ if #available(macOS 14.0, *) {
         check((persisted?["version"] as? Int) == 1, "history.json uses version 1")
     }
 
+    // Toast multicast: every registered store handler hears corruption.
+    do {
+        let corruptDir = makeTempDir("clipboard-toast")
+        try Data("not json".utf8).write(to: corruptDir.appendingPathComponent("history.json"))
+        let toastStore = ClipboardStore.shared(for: corruptDir)
+        var first = 0
+        var second = 0
+        let firstToken = toastStore.addToastHandler { _ in first += 1 }
+        _ = toastStore.addToastHandler { _ in second += 1 }
+        toastStore.loadIfNeeded()
+        check(first == 1 && second == 1, "every store toast handler receives corruption notice")
+        toastStore.removeToastHandler(firstToken)
+
+        let silentDir = makeTempDir("clipboard-toast-removed")
+        try Data("not json".utf8).write(to: silentDir.appendingPathComponent("history.json"))
+        let silentStore = ClipboardStore.shared(for: silentDir)
+        var removedCount = 0
+        let removedToken = silentStore.addToastHandler { _ in removedCount += 1 }
+        silentStore.removeToastHandler(removedToken)
+        silentStore.loadIfNeeded()
+        check(removedCount == 0, "removed toast handler is not called")
+    }
+
     // Pinning: valid letters, stable item-id pinOrder, unpin recycling.
     do {
         let dir = makeTempDir("clipboard-pins")
@@ -2883,7 +2906,7 @@ if #available(macOS 14.0, *) {
         )
         let store = ClipboardStore.shared(for: dir)
         var toast: String?
-        store.onToast = { toast = $0 }
+        _ = store.addToastHandler { toast = $0 }
         store.loadIfNeeded()
         check(store.items.isEmpty, "corrupt clipboard store starts empty")
         check(toast != nil, "corrupt clipboard store notifies the user")

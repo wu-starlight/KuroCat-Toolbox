@@ -621,7 +621,24 @@ final class ClipboardStore: ObservableObject {
 
     @Published private(set) var items: [ClipboardHistoryItem] = []
     @Published private(set) var pinOrder: [String] = []
-    var onToast: ((String) -> Void)?
+    private var toastHandlers: [UUID: (String) -> Void] = [:]
+
+    @discardableResult
+    func addToastHandler(_ handler: @escaping (String) -> Void) -> UUID {
+        let id = UUID()
+        toastHandlers[id] = handler
+        return id
+    }
+
+    func removeToastHandler(_ id: UUID) {
+        toastHandlers.removeValue(forKey: id)
+    }
+
+    private func emitToast(_ message: String) {
+        for handler in toastHandlers.values {
+            handler(message)
+        }
+    }
 
     private let storageDir: URL
     private var hasLoaded = false
@@ -695,7 +712,7 @@ final class ClipboardStore: ObservableObject {
             backupCorruptHistory()
             items = []
             pinOrder = []
-            onToast?(L(
+            emitToast(L(
                 "剪贴板历史已损坏，已备份并重新开始",
                 "Clipboard history was corrupt; backed it up and started fresh",
                 "История буфера обмена повреждена: создана резервная копия"
