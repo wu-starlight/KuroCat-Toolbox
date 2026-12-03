@@ -1175,6 +1175,8 @@ struct StickyNoteCardView: View {
     @State private var now = Date()
     @FocusState private var titleFocused: Bool
     @FocusState private var findFocused: Bool
+    @State private var titleHovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private let statusTimer = Timer.publish(every: 30, on: .main, in: .common).autoconnect()
 
@@ -1194,6 +1196,17 @@ struct StickyNoteCardView: View {
         Binding(
             get: { store.note(id: noteID)?.body ?? "" },
             set: { store.updateBody(id: noteID, body: $0) }
+        )
+    }
+
+    private var showsTitleBox: Bool {
+        titleHovered || titleFocused
+    }
+
+    private func titleBoxWidth(for note: StickyNote) -> CGFloat {
+        StickyNoteTitleBox.width(
+            for: note.title.isEmpty ? note.displayTitle : note.title,
+            fontName: prefs.fontName
         )
     }
 
@@ -1336,31 +1349,25 @@ struct StickyNoteCardView: View {
                     .disabled(isReadOnlyArchive)
             }
             .padding(.horizontal, 7)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(width: titleBoxWidth(for: note), alignment: .leading)
             .frame(height: 22)
             .background(
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .fill(note.palette.ink.opacity(0.06))
+                    .opacity(showsTitleBox ? 1 : 0)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .strokeBorder(note.palette.ink.opacity(0.16), lineWidth: 1)
+                    .opacity(showsTitleBox ? 1 : 0)
             )
+            .onHover { titleHovered = $0 }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: showsTitleBox)
             .font(StickyNotesInk.bodyFont(12.5, fontName: prefs.fontName).weight(.semibold))
             .tint(note.palette.ink)
             .onSubmit { bridge.focusText() }
 
             Spacer(minLength: 4)
-
-            Text(StickySaveStatus.text(
-                isSaving: store.isSaving,
-                modified: note.modified,
-                now: now.timeIntervalSince1970
-            ))
-            .font(StickyNotesInk.bodyFont(9.5))
-            .foregroundStyle(note.palette.ink.opacity(0.4))
-            .lineLimit(1)
-            .layoutPriority(0)
 
             if !isReadOnlyArchive {
                 StickyNoteTextDirectionMenu(
@@ -1486,7 +1493,17 @@ struct StickyNoteCardView: View {
                 .disabled(isReadOnlyArchive)
                 .help(color.localizedName)
             }
-            Spacer(minLength: 3)
+            Spacer(minLength: 4)
+            Text(StickySaveStatus.text(
+                isSaving: store.isSaving,
+                modified: note.modified,
+                now: now.timeIntervalSince1970
+            ))
+            .font(StickyNotesInk.bodyFont(9.5))
+            .foregroundStyle(note.palette.ink.opacity(0.4))
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+            Spacer(minLength: 4)
             if !note.archived && !isReadOnlyArchive {
                 footerButton(
                     note,
