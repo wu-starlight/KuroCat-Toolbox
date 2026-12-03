@@ -5854,6 +5854,34 @@ for face in StickyNotesInk.faces {
     )
 }
 
+// MARK: - Sticky note panels
+
+if #available(macOS 15.0, *) {
+    let pinnedPanel = PinnedNotePanel(
+        contentRect: NSRect(x: 0, y: 0, width: 340, height: 300)
+    )
+    check(
+        pinnedPanel.hasShadow == false,
+        "pinned note panel draws no hard window shadow"
+    )
+
+    let card = CGRect(x: 120, y: 240, width: 340, height: 300)
+    let window = PinnedNotePanel.windowFrame(forCardFrame: card)
+    check(
+        PinnedNotePanel.cardFrame(forWindowFrame: window) == card,
+        "pinned card and window frames round-trip"
+    )
+    check(
+        window.width == card.width
+            + PinnedNotePanel.shadowInset.left
+            + PinnedNotePanel.shadowInset.right
+            && window.height == card.height
+            + PinnedNotePanel.shadowInset.top
+            + PinnedNotePanel.shadowInset.bottom,
+        "pinned window expands by the shadow inset"
+    )
+}
+
 if failures > 0 {
     print("\(failures) failure(s)")
     exit(1)
