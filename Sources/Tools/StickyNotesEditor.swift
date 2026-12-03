@@ -17,7 +17,7 @@ enum StickySaveStatus {
         }
         let elapsed = max(0, now - modified)
         if elapsed < 60 {
-            return L("刚刚保存", "Saved · just now", "Сохранено только что")
+            return L("刚刚保存", "Saved just now", "Сохранено")
         }
         let minutes = Int(elapsed / 60)
         if minutes < 60 {
@@ -36,7 +36,8 @@ enum StickyNoteTitleBox {
     static let horizontalPadding: CGFloat = 22
 
     static func width(for text: String, fontName: String) -> CGFloat {
-        let font = StickyNotesInk.body(12.5, fontName: fontName)
+        let base = StickyNotesInk.body(12.5, fontName: fontName)
+        let font = NSFontManager.shared.convert(base, toHaveTrait: .boldFontMask)
         let measured = (text as NSString).size(withAttributes: [.font: font]).width
         return min(max(measured + horizontalPadding, minWidth), maxWidth)
     }
@@ -1334,7 +1335,8 @@ struct StickyNoteCardView: View {
     }
 
     private func header(_ note: StickyNote) -> some View {
-        HStack(spacing: 6) {
+        let titleBox = titleBoxWidth(for: note)
+        return HStack(spacing: 6) {
             ZStack(alignment: .leading) {
                 if note.title.isEmpty {
                     Text(note.displayTitle)
@@ -1349,7 +1351,12 @@ struct StickyNoteCardView: View {
                     .disabled(isReadOnlyArchive)
             }
             .padding(.horizontal, 7)
-            .frame(width: titleBoxWidth(for: note), alignment: .leading)
+            .frame(
+                minWidth: StickyNoteTitleBox.minWidth,
+                idealWidth: titleBox,
+                maxWidth: titleBox,
+                alignment: .leading
+            )
             .frame(height: 22)
             .background(
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
@@ -1472,7 +1479,7 @@ struct StickyNoteCardView: View {
     }
 
     private func footer(_ note: StickyNote) -> some View {
-        HStack(spacing: 3) {
+        HStack(spacing: 2) {
             ForEach(Array(StickyNoteColor.all.enumerated()), id: \.offset) { index, color in
                 Button { store.setColor(id: noteID, color: index) } label: {
                     Circle()
@@ -1541,7 +1548,7 @@ struct StickyNoteCardView: View {
                 )
             }
         }
-        .padding(.horizontal, 10)
+        .padding(.horizontal, 8)
         .frame(height: 30)
     }
 
