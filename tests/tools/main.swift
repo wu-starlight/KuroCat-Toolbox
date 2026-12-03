@@ -5816,6 +5816,44 @@ check(
     "disabled button never highlights"
 )
 
+// MARK: - Sticky note title box width
+
+check(
+    StickyNoteTitleBox.width(for: "", fontName: "") == StickyNoteTitleBox.minWidth,
+    "empty title box clamps to minimum width"
+)
+check(
+    StickyNoteTitleBox.width(for: "ab", fontName: "") == StickyNoteTitleBox.minWidth,
+    "very short title box clamps to minimum width"
+)
+check(
+    StickyNoteTitleBox.width(for: "Hello world", fontName: "") > StickyNoteTitleBox.minWidth
+        && StickyNoteTitleBox.width(for: "Hello world", fontName: "") < StickyNoteTitleBox.maxWidth,
+    "medium title box sits between bounds"
+)
+check(
+    StickyNoteTitleBox.width(
+        for: String(repeating: "长标题", count: 30),
+        fontName: ""
+    ) == StickyNoteTitleBox.maxWidth,
+    "long title box clamps to maximum width"
+)
+
+// The title is rendered with `.weight(.semibold)`; the box must leave room
+// for the bold face SwiftUI resolves for every selectable font.
+for face in StickyNotesInk.faces {
+    let bold = NSFontManager.shared.convert(
+        StickyNotesInk.body(12.5, fontName: face.bodyName),
+        toHaveTrait: .boldFontMask
+    )
+    let needed = ("Hello world" as NSString).size(withAttributes: [.font: bold]).width
+    let box = StickyNoteTitleBox.width(for: "Hello world", fontName: face.bodyName)
+    check(
+        box - 14 >= needed,
+        "title box leaves room for semibold face (\(face.name))"
+    )
+}
+
 if failures > 0 {
     print("\(failures) failure(s)")
     exit(1)

@@ -17,7 +17,7 @@ enum StickySaveStatus {
         }
         let elapsed = max(0, now - modified)
         if elapsed < 60 {
-            return L("刚刚保存", "Saved · just now", "Сохранено только что")
+            return L("刚刚保存", "Saved just now", "Сохранено")
         }
         let minutes = Int(elapsed / 60)
         if minutes < 60 {
@@ -25,6 +25,21 @@ enum StickySaveStatus {
         }
         let hours = minutes / 60
         return L("\(hours) 小时前", "\(hours) h ago", "\(hours) ч назад")
+    }
+}
+
+// MARK: - Title box width
+
+enum StickyNoteTitleBox {
+    static let minWidth: CGFloat = 72
+    static let maxWidth: CGFloat = 180
+    static let horizontalPadding: CGFloat = 22
+
+    static func width(for text: String, fontName: String) -> CGFloat {
+        let base = StickyNotesInk.body(12.5, fontName: fontName)
+        let font = NSFontManager.shared.convert(base, toHaveTrait: .boldFontMask)
+        let measured = (text as NSString).size(withAttributes: [.font: font]).width
+        return min(max(measured + horizontalPadding, minWidth), maxWidth)
     }
 }
 
@@ -1161,6 +1176,8 @@ struct StickyNoteCardView: View {
     @State private var now = Date()
     @FocusState private var titleFocused: Bool
     @FocusState private var findFocused: Bool
+    @State private var titleHovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private let statusTimer = Timer.publish(every: 30, on: .main, in: .common).autoconnect()
 
@@ -1180,6 +1197,17 @@ struct StickyNoteCardView: View {
         Binding(
             get: { store.note(id: noteID)?.body ?? "" },
             set: { store.updateBody(id: noteID, body: $0) }
+        )
+    }
+
+    private var showsTitleBox: Bool {
+        titleHovered || titleFocused
+    }
+
+    private func titleBoxWidth(for note: StickyNote) -> CGFloat {
+        StickyNoteTitleBox.width(
+            for: note.title.isEmpty ? note.displayTitle : note.title,
+            fontName: prefs.fontName
         )
     }
 
@@ -1307,7 +1335,8 @@ struct StickyNoteCardView: View {
     }
 
     private func header(_ note: StickyNote) -> some View {
-        HStack(spacing: 6) {
+        let titleBox = titleBoxWidth(for: note)
+        return HStack(spacing: 6) {
             ZStack(alignment: .leading) {
                 if note.title.isEmpty {
                     Text(note.displayTitle)
@@ -1322,31 +1351,30 @@ struct StickyNoteCardView: View {
                     .disabled(isReadOnlyArchive)
             }
             .padding(.horizontal, 7)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(
+                minWidth: StickyNoteTitleBox.minWidth,
+                idealWidth: titleBox,
+                maxWidth: titleBox,
+                alignment: .leading
+            )
             .frame(height: 22)
             .background(
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .fill(note.palette.ink.opacity(0.06))
+                    .opacity(showsTitleBox ? 1 : 0)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .strokeBorder(note.palette.ink.opacity(0.16), lineWidth: 1)
+                    .opacity(showsTitleBox ? 1 : 0)
             )
+            .onHover { titleHovered = $0 }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: showsTitleBox)
             .font(StickyNotesInk.bodyFont(12.5, fontName: prefs.fontName).weight(.semibold))
             .tint(note.palette.ink)
             .onSubmit { bridge.focusText() }
 
             Spacer(minLength: 4)
-
-            Text(StickySaveStatus.text(
-                isSaving: store.isSaving,
-                modified: note.modified,
-                now: now.timeIntervalSince1970
-            ))
-            .font(StickyNotesInk.bodyFont(9.5))
-            .foregroundStyle(note.palette.ink.opacity(0.4))
-            .lineLimit(1)
-            .layoutPriority(0)
 
             if !isReadOnlyArchive {
                 StickyNoteTextDirectionMenu(
@@ -1451,7 +1479,7 @@ struct StickyNoteCardView: View {
     }
 
     private func footer(_ note: StickyNote) -> some View {
-        HStack(spacing: 3) {
+        HStack(spacing: 2) {
             ForEach(Array(StickyNoteColor.all.enumerated()), id: \.offset) { index, color in
                 Button { store.setColor(id: noteID, color: index) } label: {
                     Circle()
@@ -1472,7 +1500,17 @@ struct StickyNoteCardView: View {
                 .disabled(isReadOnlyArchive)
                 .help(color.localizedName)
             }
-            Spacer(minLength: 3)
+            Spacer(minLength: 4)
+            Text(StickySaveStatus.text(
+                isSaving: store.isSaving,
+                modified: note.modified,
+                now: now.timeIntervalSince1970
+            ))
+            .font(StickyNotesInk.bodyFont(9.5))
+            .foregroundStyle(note.palette.ink.opacity(0.4))
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+            Spacer(minLength: 4)
             if !note.archived && !isReadOnlyArchive {
                 footerButton(
                     note,
@@ -1510,7 +1548,7 @@ struct StickyNoteCardView: View {
                 )
             }
         }
-        .padding(.horizontal, 10)
+        .padding(.horizontal, 8)
         .frame(height: 30)
     }
 
