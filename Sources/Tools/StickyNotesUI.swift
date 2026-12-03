@@ -1053,6 +1053,33 @@ final class StickyNotesDeckPanel: NSPanel {
 
 @available(macOS 15.0, *)
 final class PinnedNotePanel: NSPanel {
+    static let shadowInset = StickyNotesDeckLayout.shadowInset
+    static let minCardSize = NSSize(width: 280, height: 220)
+    static let minWindowSize = NSSize(
+        width: minCardSize.width + shadowInset.left + shadowInset.right,
+        height: minCardSize.height + shadowInset.top + shadowInset.bottom
+    )
+
+    /// The panel owns a transparent margin for the self-drawn card shadow, so
+    /// window frames and card frames differ by `shadowInset`.
+    static func windowFrame(forCardFrame card: CGRect) -> CGRect {
+        CGRect(
+            x: card.minX - shadowInset.left,
+            y: card.minY - shadowInset.bottom,
+            width: card.width + shadowInset.left + shadowInset.right,
+            height: card.height + shadowInset.top + shadowInset.bottom
+        )
+    }
+
+    static func cardFrame(forWindowFrame window: CGRect) -> CGRect {
+        CGRect(
+            x: window.minX + shadowInset.left,
+            y: window.minY + shadowInset.bottom,
+            width: window.width - shadowInset.left - shadowInset.right,
+            height: window.height - shadowInset.top - shadowInset.bottom
+        )
+    }
+
     var noteID: String = ""
     var onEscape: (() -> Void)?
     override var canBecomeKey: Bool { true }
@@ -1072,10 +1099,13 @@ final class PinnedNotePanel: NSPanel {
             backing: .buffered,
             defer: false
         )
-        minSize = NSSize(width: 280, height: 220)
+        minSize = Self.minWindowSize
         isOpaque = false
         backgroundColor = .clear
-        hasShadow = true
+        // The transparent borderless panel's window shadow draws a hard rim
+        // around the rounded card, the same way it did for the hover preview.
+        // The card draws its own soft shadow inside `shadowInset` instead.
+        hasShadow = false
         hidesOnDeactivate = false
         becomesKeyOnlyIfNeeded = false
         isReleasedWhenClosed = false
@@ -1135,6 +1165,17 @@ struct PinnedNoteView: View {
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .strokeBorder(note.palette.ink.opacity(0.14), lineWidth: 1)
             )
+            .shadow(
+                color: .black.opacity(0.24),
+                radius: StickyNotesDeckLayout.cardShadowRadius,
+                y: StickyNotesDeckLayout.cardShadowY
+            )
+            .padding(EdgeInsets(
+                top: PinnedNotePanel.shadowInset.top,
+                leading: PinnedNotePanel.shadowInset.left,
+                bottom: PinnedNotePanel.shadowInset.bottom,
+                trailing: PinnedNotePanel.shadowInset.right
+            ))
         }
     }
 }
@@ -1175,7 +1216,9 @@ final class PinnedNoteManager: NSObject, NSWindowDelegate {
     var pinnedCount: Int { panels.count }
 
     var visibleFrames: [CGRect] {
-        panels.values.filter(\.isVisible).map(\.frame)
+        panels.values.filter(\.isVisible).map {
+            PinnedNotePanel.cardFrame(forWindowFrame: $0.frame)
+        }
     }
 
     var hasKeyPanel: Bool {
@@ -1206,7 +1249,9 @@ final class PinnedNoteManager: NSObject, NSWindowDelegate {
         let frame = CGRect(origin: origin, size: size)
         let model = PinnedNoteModel()
         models[noteID] = model
-        let panel = PinnedNotePanel(contentRect: frame)
+        let panel = PinnedNotePanel(
+            contentRect: PinnedNotePanel.windowFrame(forCardFrame: frame)
+        )
         panel.noteID = noteID
         panel.level = level
         panel.delegate = self
@@ -1352,6 +1397,9 @@ final class PinnedNoteManager: NSObject, NSWindowDelegate {
 
     private func persistFrame(for panel: PinnedNotePanel?) {
         guard let panel else { return }
-        store?.updatePinnedFrame(id: panel.noteID, frame: panel.frame)
+        store?.updatePinnedFrame(
+            id: panel.noteID,
+            frame: PinnedNotePanel.cardFrame(forWindowFrame: panel.frame)
+        )
     }
 }
