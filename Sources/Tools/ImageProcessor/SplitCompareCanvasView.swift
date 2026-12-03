@@ -109,7 +109,7 @@ enum ImageSizeDeltaFormatter {
         let source = "\(srcFormat.uppercased()) \(srcSize.0)×\(srcSize.1)"
             + " · \(byteText(originalBytes))"
 
-        var destination = dstFormat.rawValue.uppercased()
+        var destination = dstFormat.displayName
         if dstSize.0 > 0, dstSize.1 > 0,
            dstSize.0 != srcSize.0 || dstSize.1 != srcSize.1 {
             destination += " \(dstSize.0)×\(dstSize.1)"
@@ -165,13 +165,30 @@ enum ImageSizeDeltaFormatter {
 /// Native split-compare surface: checkerboard backdrop, clipped original /
 /// processed halves, draggable divider, pan/zoom and floating overlays.
 final class SplitCompareCanvasView: NSView {
-    static let handleHitRadius: CGFloat = 16
+    /// Half-width of the always-draggable vertical divider hit strip.
+    static let dividerHitHalfWidth: CGFloat = 10
+
+    /// Preview backdrop only; never changes exported pixels or alpha.
+    enum BackgroundStyle: Int {
+        case checkerboard = 0
+        case white
+        case black
+        case darkGray
+
+        init(popupIndex: Int) {
+            self = BackgroundStyle(rawValue: popupIndex) ?? .checkerboard
+        }
+    }
 
     var onOpenFilesRequested: (() -> Void)?
     var onFilesDropped: (([URL]) -> Void)?
     var onZoomChanged: ((Int) -> Void)?
 
     private(set) var viewport = SplitCompareViewport()
+    private(set) var backgroundStyle: BackgroundStyle = .checkerboard
+    /// Applied to the left-hand original only; the right-hand preview is
+    /// already rotated by the encoder.
+    private(set) var originalRotationQuarterTurns = 0
 
     private var originalImage: CGImage?
     private var processedImage: CGImage?
@@ -214,6 +231,10 @@ final class SplitCompareCanvasView: NSView {
 
     private func setup() {
         wantsLayer = true
+        // macOS 14+ NSView no longer clips by default; without this, a zoomed
+        // and panned image paints over the inspector and top bar.
+        clipsToBounds = true
+        layer?.masksToBounds = true
         registerForDraggedTypes([.fileURL])
 
         spinner.style = .spinning
@@ -239,6 +260,22 @@ final class SplitCompareCanvasView: NSView {
             isEmpty = false
         }
         window?.invalidateCursorRects(for: self)
+        notifyZoomChanged()
+        needsDisplay = true
+    }
+
+    func setBackgroundStyle(_ style: BackgroundStyle) {
+        guard style != backgroundStyle else { return }
+        backgroundStyle = style
+        needsDisplay = true
+    }
+
+    func setOriginalRotation(_ quarterTurns: Int) {
+        let normalized = ((quarterTurns % 4) + 4) % 4
+        guard normalized != originalRotationQuarterTurns else { return }
+        originalRotationQuarterTurns = normalized
+        window?.invalidateCursorRects(for: self)
+        notifyZoomChanged()
         needsDisplay = true
     }
 
@@ -279,6 +316,7 @@ final class SplitCompareCanvasView: NSView {
         viewport.fitMode = true
         viewport.panOffset = .zero
         notifyZoomChanged()
+        window?.invalidateCursorRects(for: self)
         needsDisplay = true
     }
 
@@ -287,6 +325,7 @@ final class SplitCompareCanvasView: NSView {
         viewport.zoom = 1
         viewport.panOffset = .zero
         notifyZoomChanged()
+        window?.invalidateCursorRects(for: self)
         needsDisplay = true
     }
 
@@ -303,7 +342,11 @@ final class SplitCompareCanvasView: NSView {
 
     private var currentImageSize: CGSize {
         if let original = originalImage {
-            return CGSize(width: original.width, height: original.height)
+            let swapped = originalRotationQuarterTurns % 2 == 1
+            return CGSize(
+                width: swapped ? original.height : original.width,
+                height: swapped ? original.width : original.height
+            )
         }
         if let processed = processedImage {
             return CGSize(width: processed.width, height: processed.height)
@@ -320,19 +363,22 @@ final class SplitCompareCanvasView: NSView {
         return rect.minX + rect.width * viewport.dividerFraction
     }
 
-    private var handleCenter: CGPoint {
-        let rect = currentImageRect
-        return CGPoint(x: dividerX, y: rect.midY)
-    }
-
     private func notifyZoomChanged() {
         onZoomChanged?(currentZoomPercent)
     }
 
     // MARK: Layout
 
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        window?.invalidateCursorRects(for: self)
+        // Fit mode's effective scale depends on the view size.
+        notifyZoomChanged()
+    }
+
     override func layout() {
         super.layout()
+        window?.invalidateCursorRects(for: self)
         let capsule = comparisonCapsuleRect()
         if capsule.isEmpty {
             spinner.frame = .zero
@@ -351,8 +397,13 @@ final class SplitCompareCanvasView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         guard let context = NSGraphicsContext.current?.cgContext else { return }
-        NSColor.windowBackgroundColor.setFill()
-        NSBezierPath(rect: bounds).fill()
+        context.saveGState()
+        defer { context.restoreGState() }
+        // Belt-and-braces with clipsToBounds/masksToBounds: a panned image can
+        // extend far past the view's bounds.
+        context.clip(to: bounds)
+
+        drawCanvasBackground()
 
         if isEmpty || (originalImage == nil && processedImage == nil) {
             drawEmptyState()
@@ -361,7 +412,7 @@ final class SplitCompareCanvasView: NSView {
         }
 
         let rect = currentImageRect
-        drawCheckerboard(in: rect, context: context)
+        drawBackdrop(in: rect, context: context)
         drawImages(in: rect, context: context)
         drawDivider(in: rect)
         drawTopPills()
@@ -372,11 +423,38 @@ final class SplitCompareCanvasView: NSView {
         drawDropHighlight()
     }
 
-    private func drawCheckerboard(in rect: CGRect, context: CGContext) {
+    /// The selected solid backdrop also tints the canvas around the image, so
+    /// switching it gives immediate feedback even for fully opaque images.
+    /// The checkerboard stays subtle outside the image and only fills the
+    /// transparent image box.
+    private func drawCanvasBackground() {
+        switch backgroundStyle {
+        case .checkerboard:
+            NSColor.windowBackgroundColor.setFill()
+        case .white:
+            NSColor.white.setFill()
+        case .black:
+            NSColor.black.setFill()
+        case .darkGray:
+            NSColor(white: 0.22, alpha: 1).setFill()
+        }
+        NSBezierPath(rect: bounds).fill()
+    }
+
+    private func drawBackdrop(in rect: CGRect, context: CGContext) {
         guard rect.width > 0, rect.height > 0 else { return }
         context.saveGState()
         context.clip(to: rect)
-        NSColor(patternImage: Self.checkerTile).setFill()
+        switch backgroundStyle {
+        case .checkerboard:
+            NSColor(patternImage: Self.checkerTile).setFill()
+        case .white:
+            NSColor.white.setFill()
+        case .black:
+            NSColor.black.setFill()
+        case .darkGray:
+            NSColor(white: 0.22, alpha: 1).setFill()
+        }
         NSBezierPath(rect: rect).fill()
         context.restoreGState()
     }
@@ -387,7 +465,6 @@ final class SplitCompareCanvasView: NSView {
             imageSize: currentImageSize
         )
         let splitX = rect.minX + rect.width * viewport.dividerFraction
-        let rightImage = processedImage ?? originalImage
 
         context.saveGState()
         context.interpolationQuality = scale >= 2.0 ? .none : .high
@@ -401,11 +478,16 @@ final class SplitCompareCanvasView: NSView {
             )
             context.saveGState()
             context.clip(to: left)
-            context.draw(original, in: rect)
+            drawImage(
+                original,
+                quarterTurns: originalRotationQuarterTurns,
+                in: rect,
+                context: context
+            )
             context.restoreGState()
         }
 
-        if let rightImage {
+        if let processed = processedImage {
             let right = CGRect(
                 x: splitX,
                 y: rect.minY,
@@ -414,11 +496,60 @@ final class SplitCompareCanvasView: NSView {
             )
             context.saveGState()
             context.clip(to: right)
-            context.draw(rightImage, in: rect)
+            // The encoder already applied the rotation to the processed bytes.
+            drawImage(processed, quarterTurns: 0, in: rect, context: context)
+            context.restoreGState()
+        } else if let original = originalImage {
+            // While the first rotated preview is encoding, the fallback must
+            // match the rotated left pane instead of stretching the unrotated
+            // original into a swapped-aspect rect.
+            let right = CGRect(
+                x: splitX,
+                y: rect.minY,
+                width: max(0, rect.maxX - splitX),
+                height: rect.height
+            )
+            context.saveGState()
+            context.clip(to: right)
+            drawImage(
+                original,
+                quarterTurns: originalRotationQuarterTurns,
+                in: rect,
+                context: context
+            )
             context.restoreGState()
         }
 
         context.restoreGState()
+    }
+
+    /// Draws `image` rotated about the centre of `rect`. Rotation happens at
+    /// draw time so 100 MP originals never need a second full-size copy.
+    private func drawImage(
+        _ image: CGImage,
+        quarterTurns: Int,
+        in rect: CGRect,
+        context: CGContext
+    ) {
+        let turns = ((quarterTurns % 4) + 4) % 4
+        guard turns != 0 else {
+            context.draw(image, in: rect)
+            return
+        }
+        context.translateBy(x: rect.midX, y: rect.midY)
+        context.rotate(by: -CGFloat.pi / 2 * CGFloat(turns))
+        let sourceSize = turns % 2 == 1
+            ? CGSize(width: rect.height, height: rect.width)
+            : rect.size
+        context.draw(
+            image,
+            in: CGRect(
+                x: -sourceSize.width / 2,
+                y: -sourceSize.height / 2,
+                width: sourceSize.width,
+                height: sourceSize.height
+            )
+        )
     }
 
     private func drawDivider(in rect: CGRect) {
@@ -686,16 +817,21 @@ final class SplitCompareCanvasView: NSView {
             return
         }
         addCursorRect(bounds, cursor: .openHand)
-        let center = handleCenter
-        addCursorRect(
-            CGRect(
-                x: center.x - Self.handleHitRadius,
-                y: center.y - Self.handleHitRadius,
-                width: Self.handleHitRadius * 2,
-                height: Self.handleHitRadius * 2
-            ),
-            cursor: .resizeLeftRight
-        )
+        // The entire vertical divider is draggable at any height, not just the
+        // centre knob, so zooming cannot move the grabbable knob out of view.
+        let x = dividerX
+        if x >= bounds.minX - Self.dividerHitHalfWidth,
+           x <= bounds.maxX + Self.dividerHitHalfWidth {
+            addCursorRect(
+                CGRect(
+                    x: x - Self.dividerHitHalfWidth,
+                    y: bounds.minY,
+                    width: Self.dividerHitHalfWidth * 2,
+                    height: bounds.height
+                ),
+                cursor: .resizeLeftRight
+            )
+        }
     }
 
     // MARK: Mouse
@@ -709,10 +845,7 @@ final class SplitCompareCanvasView: NSView {
             return
         }
 
-        let center = handleCenter
-        let dx = point.x - center.x
-        let dy = point.y - center.y
-        if (dx * dx + dy * dy).squareRoot() <= Self.handleHitRadius {
+        if abs(point.x - dividerX) <= Self.dividerHitHalfWidth {
             isDraggingDivider = true
             updateDivider(at: point)
             NSCursor.resizeLeftRight.set()
@@ -736,6 +869,7 @@ final class SplitCompareCanvasView: NSView {
                 y: viewport.panOffset.y + dy
             )
             lastDragPoint = point
+            window?.invalidateCursorRects(for: self)
             needsDisplay = true
         }
     }
@@ -776,6 +910,7 @@ final class SplitCompareCanvasView: NSView {
             imageSize: currentImageSize
         )
         notifyZoomChanged()
+        window?.invalidateCursorRects(for: self)
         needsDisplay = true
     }
 
@@ -793,6 +928,7 @@ final class SplitCompareCanvasView: NSView {
             imageSize: currentImageSize
         )
         notifyZoomChanged()
+        window?.invalidateCursorRects(for: self)
         needsDisplay = true
     }
 

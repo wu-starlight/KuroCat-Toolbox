@@ -95,6 +95,9 @@ struct ImageItemMetadata {
     let pixelHeight: Int
     let fileBytes: Int
     let sourceFormatLabel: String
+    /// Format that compress mode preserves, or nil when the source format is
+    /// not a compression target (BMP / TIFF / GIF / ICO / PSD).
+    let sourceFormat: ImageOutputFormat?
     let isAnimated: Bool
     let hasAlpha: Bool
     let thumbnail: NSImage?
@@ -163,6 +166,7 @@ enum ImageCodecBridge {
             pixelHeight: swapped ? info.width : info.height,
             fileBytes: info.fileBytes,
             sourceFormatLabel: info.formatLabel,
+            sourceFormat: info.sourceFormat,
             isAnimated: info.isAnimated,
             hasAlpha: info.hasAlpha,
             thumbnail: makeThumbnail(from: info.imageSource)
@@ -230,18 +234,26 @@ enum ImageCodecBridge {
         srcHeight: Int,
         settings: ImageProcessSettings
     ) -> (width: Int, height: Int) {
+        // Rotation is applied before resizing, so odd quarter turns swap the
+        // source box the resize math sees. The resize result is already the
+        // final output size and must not be swapped back.
+        let turns = ((settings.rotateQuarterTurns % 4) + 4) % 4
+        let swapped = turns % 2 == 1
+        let inputWidth = swapped ? srcHeight : srcWidth
+        let inputHeight = swapped ? srcWidth : srcHeight
+
         #if arch(arm64) && KURO_HAS_IMAGE_CORE
-        if let dimensions = rustComputeDimensions(
-            srcWidth: srcWidth,
-            srcHeight: srcHeight,
+        if let rust = rustComputeDimensions(
+            srcWidth: inputWidth,
+            srcHeight: inputHeight,
             settings: settings
         ) {
-            return dimensions
+            return rust
         }
         #endif
         return swiftComputeDimensions(
-            srcWidth: srcWidth,
-            srcHeight: srcHeight,
+            srcWidth: inputWidth,
+            srcHeight: inputHeight,
             settings: settings
         )
     }
@@ -367,6 +379,20 @@ enum ImageCodecBridge {
         }
     }
 
+    /// Pasteboard type carrying the real encoded bytes for `format`.
+    static func pasteboardType(for format: ImageOutputFormat) -> UTType? {
+        switch format {
+        case .jpeg: return .jpeg
+        case .png: return .png
+        case .webp: return .webP
+        case .heic: return .heic
+        case .avif: return UTType("public.avif")
+        case .gif: return .gif
+        case .tiff: return .tiff
+        case .bmp: return .bmp
+        }
+    }
+
     // MARK: Header helpers
 
     private struct HeaderInfo {
@@ -378,6 +404,7 @@ enum ImageCodecBridge {
         let hasAlpha: Bool
         let orientation: UInt32
         let formatLabel: String
+        let sourceFormat: ImageOutputFormat?
     }
 
     private static func headerInfo(for input: ImageInputSource) throws -> HeaderInfo {
@@ -419,8 +446,35 @@ enum ImageCodecBridge {
             isAnimated: isAnimated,
             hasAlpha: hasAlpha,
             orientation: orientation,
-            formatLabel: formatLabel(for: typeIdentifier)
+            formatLabel: formatLabel(for: typeIdentifier),
+            sourceFormat: sourceFormat(for: typeIdentifier)
         )
+    }
+
+    /// Source formats that compress mode keeps instead of converting. Other
+    /// readable formats (BMP / TIFF / GIF / ICO / PSD) return nil and fall
+    /// back to PNG or JPEG based on alpha.
+    private static func sourceFormat(for identifier: String?) -> ImageOutputFormat? {
+        guard let identifier else { return nil }
+        if #available(macOS 11.0, *), let type = UTType(identifier),
+           let extensionName = type.preferredFilenameExtension?.lowercased() {
+            switch extensionName {
+            case "jpg", "jpeg": return .jpeg
+            case "png": return .png
+            case "webp": return .webp
+            case "heic", "heif": return .heic
+            case "avif": return .avif
+            default: return nil
+            }
+        }
+        switch identifier {
+        case "public.jpeg": return .jpeg
+        case "public.png": return .png
+        case "org.webmproject.webp": return .webp
+        case "public.heic", "public.heif": return .heic
+        case "public.avif": return .avif
+        default: return nil
+        }
     }
 
     private static func byteCount(for input: ImageInputSource) throws -> Int {
@@ -667,6 +721,7 @@ extension ImageCodecBridge {
         case .bmp: return 3
         case .gif: return 4
         case .heic, .avif: return 5
+        case .webp: return 6
         }
     }
 
@@ -722,6 +777,8 @@ extension ImageCodecBridge {
             matte_r: settings.matte.r,
             matte_g: settings.matte.g,
             matte_b: settings.matte.b,
+            webp_lossless: settings.webpLossless ? 1 : 0,
+            rotate_quarter_turns: UInt8(clamping: ((settings.rotateQuarterTurns % 4) + 4) % 4),
             resize: rustResizeParams(settings: settings)
         )
     }

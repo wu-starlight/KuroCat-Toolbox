@@ -14,7 +14,8 @@ enum ImageInputScanner {
 
     /// Extensions the macOS decoder (ImageIO) can read for this tool.
     static let supportedExtensions: Set<String> = [
-        "png", "jpg", "jpeg", "heic", "webp", "gif", "tiff", "bmp", "avif"
+        "png", "jpg", "jpeg", "heic", "heif", "webp", "gif", "tiff", "tif",
+        "bmp", "avif", "ico", "psd"
     ]
 
     static func isSupportedImage(_ url: URL) -> Bool {
@@ -119,6 +120,10 @@ final class ImageProcessorTool: NSObject, KuroTool, KuroToolType {
     /// Config defaults with the per-tool `ToolPreferences` overrides applied.
     var effectiveDefaults: ImageProcessorOptions {
         ImageProcessorOptions(
+            defaultMode: preferences.imageDefaultMode(
+                for: id,
+                fallback: options.defaultMode
+            ),
             defaultFormat: preferences.imageDefaultFormat(
                 for: id,
                 fallback: options.defaultFormat

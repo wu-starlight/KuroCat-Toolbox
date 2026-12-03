@@ -111,7 +111,7 @@ SOFTWARE.
 
 KuroCat's Image Processor links `shared/image-core` (crate `kuro_image`) as a static library into the Apple Silicon (`arm64`) slice only. The crates below are compiled into `libkuro_image.a`. Versions are pinned in `shared/image-core/Cargo.lock`; their full sources and license files are distributed with each crate from crates.io.
 
-The engine also links transitive dependencies pinned in the same lockfile (for example `tiff`, `gif`, `zune-jpeg`, `rayon`, `flate2`, `zlib-rs`), each under its own MIT, Apache-2.0, BSD or Zlib license.
+The engine also links transitive dependencies pinned in the same lockfile (for example `tiff`, `gif`, `zune-jpeg`, `rayon`, `flate2`, `zlib-rs`, `webp`, `libwebp-sys`), each under its own MIT, Apache-2.0, BSD or Zlib license.
 
 **No GPL or LGPL code is included.** Palette quantization uses `exoquant` (MIT); the GPL-licensed `libimagequant` / `imagequant` crate is deliberately not used.
 
@@ -309,6 +309,72 @@ FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
 COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
 IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+### webp / libwebp-sys / libwebp
+
+- Crates: `webp` 0.3.1 (`license = "MIT OR Apache-2.0"`), `libwebp-sys` 0.9.6 (`license = "MIT"`)
+- Projects:
+  - https://github.com/jaredforth/webp
+  - https://github.com/NoXF/libwebp-sys
+  - https://chromium.googlesource.com/webm/libwebp
+- Used in: `shared/image-core/src/encode.rs` (WebP lossy / lossless encoding with alpha preserved).
+- `libwebp-sys` compiles the bundled Google `libwebp` C sources statically through `cc`; KuroCat does **not** enable the `system-dylib` feature and does not link Homebrew or any other external `libwebp.dylib`. The bundled `libwebp` is BSD-3-Clause; the Rust wrappers are MIT (with the Apache-2.0 option available upstream).
+- Copyright holders: Jared Forth and the `webp` crate contributors; the `libwebp-sys` contributors; Google Inc. and the WebP project contributors.
+
+```
+BSD 3-Clause License (bundled libwebp)
+
+Copyright (c) 2010, Google Inc. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice,
+   this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+3. Neither the name of Google nor the names of its contributors may be used
+   to endorse or promote products derived from this software without specific
+   prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE.
+```
+
+```
+MIT License (webp and libwebp-sys wrappers)
+
+Copyright (c) 2020 Jared Forth and the webp crate contributors
+Copyright (c) XianYou, Kornel Lesiński and the libwebp-sys contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 ```
 
 ### fast_image_resize

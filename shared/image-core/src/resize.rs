@@ -197,6 +197,59 @@ pub fn compute_dimensions(
     Ok((clamp_dimension(out_w), clamp_dimension(out_h)))
 }
 
+/// Rotate an RGBA8 (`R G B A`, straight alpha) buffer clockwise by
+/// `turns * 90°`. `turns` must be `0...=3`; the returned dimensions are swapped
+/// for odd turns.
+pub fn rotate_rgba8(
+    src: &[u8],
+    src_w: u32,
+    src_h: u32,
+    turns: u8,
+) -> Result<(Vec<u8>, u32, u32), Status> {
+    if turns > 3 || src_w == 0 || src_h == 0 || src_w > MAX_DIMENSION || src_h > MAX_DIMENSION {
+        return Err(Status::InvalidArg);
+    }
+    let expected_len = (src_w as usize)
+        .checked_mul(src_h as usize)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or(Status::Limit)?;
+    if src.len() < expected_len {
+        return Err(Status::InvalidArg);
+    }
+
+    let turns = turns & 3;
+    if turns == 0 {
+        return Ok((src[..expected_len].to_vec(), src_w, src_h));
+    }
+
+    let (dst_w, dst_h) = if turns == 2 {
+        (src_w, src_h)
+    } else {
+        (src_h, src_w)
+    };
+    let mut dst = vec![0u8; expected_len];
+    let (w, h) = (src_w as usize, src_h as usize);
+    let stride = dst_w as usize;
+
+    for sy in 0..h {
+        for sx in 0..w {
+            let (dx, dy) = match turns {
+                // Clockwise 90°: top-left -> top-right.
+                1 => (h - 1 - sy, sx),
+                // 180°.
+                2 => (w - 1 - sx, h - 1 - sy),
+                // Clockwise 270° (= counter-clockwise 90°): top-left -> bottom-left.
+                _ => (sy, w - 1 - sx),
+            };
+            let src_offset = (sy * w + sx) * 4;
+            let dst_offset = (dy * stride + dx) * 4;
+            dst[dst_offset..dst_offset + 4].copy_from_slice(&src[src_offset..src_offset + 4]);
+        }
+    }
+
+    Ok((dst, dst_w, dst_h))
+}
+
 fn resize_algorithm(filter: ResizeFilter) -> fast_image_resize::ResizeAlg {
     use fast_image_resize::{FilterType, ResizeAlg};
 
@@ -307,6 +360,42 @@ mod tests {
         assert_eq!(compute_dimensions(800, 600, &max_edge).unwrap(), (800, 600));
         let huge = ResizeParams::pixels(99999, 100, false, false);
         assert_eq!(compute_dimensions(100, 100, &huge).unwrap(), (16384, 100));
+    }
+
+    #[test]
+    fn test_rotate_quarter_turns_swaps_dimensions_and_pixels() {
+        // 3x2 with distinct colors: row 0 = A B C, row 1 = D E F.
+        let colors: [[u8; 4]; 6] = [
+            [10, 0, 0, 255],
+            [20, 0, 0, 255],
+            [30, 0, 0, 255],
+            [40, 0, 0, 255],
+            [50, 0, 0, 255],
+            [60, 0, 0, 255],
+        ];
+        let src: Vec<u8> = colors.iter().flatten().copied().collect();
+
+        let (cw, w, h) = rotate_rgba8(&src, 3, 2, 1).unwrap();
+        assert_eq!((w, h), (2, 3));
+        // Clockwise: A lands top-right, C bottom-right.
+        assert_eq!(&cw[0..4], &[40, 0, 0, 255]);
+        assert_eq!(&cw[4..8], &[10, 0, 0, 255]);
+        assert_eq!(&cw[16..20], &[60, 0, 0, 255]);
+
+        let (half, w, h) = rotate_rgba8(&src, 3, 2, 2).unwrap();
+        assert_eq!((w, h), (3, 2));
+        assert_eq!(&half[0..4], &[60, 0, 0, 255]);
+
+        let (ccw, w, h) = rotate_rgba8(&src, 3, 2, 3).unwrap();
+        assert_eq!((w, h), (2, 3));
+        assert_eq!(&ccw[0..4], &[30, 0, 0, 255]);
+        assert_eq!(&ccw[16..20], &[10, 0, 0, 255]);
+
+        assert!(rotate_rgba8(&src, 3, 2, 4).is_err(), "turns above 3 are rejected");
+        assert!(rotate_rgba8(&src, 3, 2, 5).is_err());
+        let (identity, w, h) = rotate_rgba8(&src, 3, 2, 0).unwrap();
+        assert_eq!((w, h), (3, 2));
+        assert_eq!(identity, src);
     }
 
     #[test]

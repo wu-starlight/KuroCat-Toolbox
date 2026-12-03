@@ -153,6 +153,40 @@ pub(crate) fn png_options(level: PngLevel) -> oxipng::Options {
     options
 }
 
+/// Encode RGBA8 as WebP through the statically linked `libwebp`.
+///
+/// `lossless` ignores `quality`; otherwise `quality` is clamped to `1...=100`.
+/// Alpha is preserved in both modes.
+pub fn encode_webp(
+    rgba: &[u8],
+    w: u32,
+    h: u32,
+    quality: u8,
+    lossless: bool,
+) -> Result<Vec<u8>, String> {
+    let expected = (w as usize)
+        .checked_mul(h as usize)
+        .and_then(|pixels| pixels.checked_mul(4))
+        .ok_or_else(|| "WebP dimensions overflow".to_string())?;
+    if w == 0 || h == 0 {
+        return Err("WebP dimensions must be non-zero".to_string());
+    }
+    if rgba.len() != expected {
+        return Err(format!(
+            "RGBA buffer has {} bytes, expected {expected}",
+            rgba.len()
+        ));
+    }
+
+    let encoder = webp::Encoder::from_rgba(rgba, w, h);
+    let memory = if lossless {
+        encoder.encode_lossless()
+    } else {
+        encoder.encode(quality.clamp(1, 100) as f32)
+    };
+    Ok(memory.to_vec())
+}
+
 /// Encode via the `image` crate, flattening over `matte` for BMP.
 pub fn encode_image_crate(
     rgba: &[u8],
@@ -249,6 +283,47 @@ mod tests {
                 px
             );
         }
+    }
+
+    #[test]
+    fn test_webp_lossy_quality_and_lossless_alpha() {
+        let (w, h) = (64usize, 48usize);
+        let rgba = gradient_rgba(w, h);
+
+        let low = encode_webp(&rgba, w as u32, h as u32, 20, false).expect("q20 webp");
+        let high = encode_webp(&rgba, w as u32, h as u32, 95, false).expect("q95 webp");
+        for bytes in [&low, &high] {
+            assert_eq!(&bytes[..4], b"RIFF", "WebP RIFF header");
+            assert_eq!(&bytes[8..12], b"WEBP", "WebP signature");
+        }
+        assert!(
+            low.len() < high.len(),
+            "quality 20 ({}) should be smaller than quality 95 ({})",
+            low.len(),
+            high.len()
+        );
+
+        let lossless = encode_webp(&rgba, w as u32, h as u32, 75, true).expect("lossless webp");
+        assert_eq!(&lossless[8..12], b"WEBP", "lossless WebP signature");
+        let decoded = webp::Decoder::new(&lossless)
+            .decode()
+            .expect("decode lossless webp");
+        assert_eq!((decoded.width(), decoded.height()), (w as u32, h as u32));
+        assert!(decoded.is_alpha(), "lossless WebP keeps an alpha channel");
+        // Semi-transparent pixels must survive lossless alpha encoding.
+        let decoded_bytes: &[u8] = &decoded;
+        let mut checked = 0;
+        for index in 0..(w * h) {
+            if rgba[index * 4 + 3] == 128 {
+                assert_eq!(
+                    decoded_bytes[index * 4 + 3],
+                    128,
+                    "semi-transparent alpha preserved"
+                );
+                checked += 1;
+            }
+        }
+        assert!(checked > 0, "test image contains semi-transparent pixels");
     }
 
     #[test]

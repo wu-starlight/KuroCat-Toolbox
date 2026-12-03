@@ -4324,6 +4324,7 @@ do {
 // Defaults, case-insensitive formats, quality clamping, suffix sanitizing.
 do {
     let defaults = try ImageProcessorOptions.parse(try imageProcessorConfig())
+    check(defaults.defaultMode == .compress, "image options default mode is compress")
     check(defaults.defaultFormat == .jpeg, "image options default format is jpeg")
     check(defaults.defaultQuality == 80, "image options default quality is 80")
     check(defaults.outputSuffix == "_compressed", "image options default suffix is _compressed")
@@ -4350,9 +4351,14 @@ do {
     }
 
     let invalid = try ImageProcessorOptions.parse(
-        try imageProcessorConfig(#"{"defaultFormat":"webp"}"#)
+        try imageProcessorConfig(#"{"defaultFormat":"unknown"}"#)
     )
     check(invalid.defaultFormat == .jpeg, "unknown image format falls back to jpeg")
+
+    let webp = try ImageProcessorOptions.parse(
+        try imageProcessorConfig(#"{"defaultFormat":"webp"}"#)
+    )
+    check(webp.defaultFormat == .webp, "webp is a supported target format")
 } catch {
     check(false, "image format parsing failed: \(error)")
 }
@@ -4435,6 +4441,7 @@ do {
         check(config.iconKey == "image", "default image config icon")
         check(config.order == 20, "default image config order")
         check(config.enabled, "default image config is enabled")
+        check(config.options["defaultMode"] as? String == "compress", "default image config mode")
         check(config.options["defaultFormat"] as? String == "jpeg", "default image config format")
         check(config.options["defaultQuality"] as? Int == 80, "default image config quality")
         check(config.options["outputSuffix"] as? String == "_compressed", "default image config suffix")
@@ -4529,6 +4536,16 @@ do {
     )
 
     check(
+        prefs.imageDefaultMode(for: "image-processor", fallback: .compress) == .compress,
+        "image default mode falls back"
+    )
+    prefs.setImageDefaultMode(.convert, for: "image-processor")
+    check(
+        prefs.imageDefaultMode(for: "image-processor", fallback: .compress) == .convert,
+        "image default mode persists"
+    )
+
+    check(
         prefs.imageDefaultQuality(for: "image-processor", fallback: 80) == 80,
         "image default quality falls back"
     )
@@ -4558,6 +4575,10 @@ do {
     check(prefs.imageWindowPinned == false, "image window pinned override persists")
 
     let reloaded = ToolPreferences(defaults: prefDefaults)
+    check(
+        reloaded.imageDefaultMode(for: "image-processor", fallback: .compress) == .convert,
+        "image default mode survives reload"
+    )
     check(
         reloaded.imageDefaultFormat(for: "image-processor", fallback: .jpeg) == .png,
         "image default format survives reload"
@@ -5058,6 +5079,181 @@ do {
     check(false, "PNG alpha / matte test failed: \(error)")
 }
 
+// Compression-mode format preservation, fallback and batch resolution.
+do {
+    let pngData = encodeSingleImage(
+        makeCGImage(width: 8, height: 8) { _, _ in (10, 20, 30, 128) },
+        type: "public.png"
+    )
+    let jpegData = encodeSingleImage(
+        makeCGImage(width: 8, height: 8) { _, _ in (10, 20, 30, 255) },
+        type: "public.jpeg"
+    )
+    let pngMetadata = try ImageCodecBridge.inspectMetadata(
+        from: .memory(pngData, filename: "a.png")
+    )
+    let jpegMetadata = try ImageCodecBridge.inspectMetadata(
+        from: .memory(jpegData, filename: "a.jpg")
+    )
+    check(pngMetadata.sourceFormat == .png, "PNG source format is recognized")
+    check(jpegMetadata.sourceFormat == .jpeg, "JPEG source format is recognized")
+
+    check(
+        ImageJobCoordinator.compressionFormat(for: pngMetadata) == .png,
+        "compress mode keeps PNG"
+    )
+    check(
+        ImageJobCoordinator.compressionFormat(for: jpegMetadata) == .jpeg,
+        "compress mode keeps JPEG"
+    )
+
+    let webpMetadata = ImageItemMetadata(
+        pixelWidth: 8,
+        pixelHeight: 8,
+        fileBytes: 100,
+        sourceFormatLabel: "WEBP",
+        sourceFormat: .webp,
+        isAnimated: false,
+        hasAlpha: true,
+        thumbnail: nil
+    )
+    check(
+        ImageJobCoordinator.compressionFormat(for: webpMetadata) == .webp,
+        "compress mode keeps WebP"
+    )
+
+    let fallbackAlpha = ImageItemMetadata(
+        pixelWidth: 10,
+        pixelHeight: 10,
+        fileBytes: 100,
+        sourceFormatLabel: "BMP",
+        sourceFormat: nil,
+        isAnimated: false,
+        hasAlpha: true,
+        thumbnail: nil
+    )
+    let fallbackOpaque = ImageItemMetadata(
+        pixelWidth: 10,
+        pixelHeight: 10,
+        fileBytes: 100,
+        sourceFormatLabel: "TIFF",
+        sourceFormat: nil,
+        isAnimated: false,
+        hasAlpha: false,
+        thumbnail: nil
+    )
+    check(
+        ImageJobCoordinator.compressionFormat(for: fallbackAlpha) == .png,
+        "BMP with alpha falls back to PNG"
+    )
+    check(
+        ImageJobCoordinator.compressionFormat(for: fallbackOpaque) == .jpeg,
+        "TIFF without alpha falls back to JPEG"
+    )
+
+    var base = ImageProcessSettings()
+    base.format = .webp
+    let compressPNG = ImageJobCoordinator.effectiveSettings(
+        base: base,
+        mode: .compress,
+        metadata: pngMetadata
+    )
+    let convertPNG = ImageJobCoordinator.effectiveSettings(
+        base: base,
+        mode: .convert,
+        metadata: pngMetadata
+    )
+    check(compressPNG.format == .png, "compress mode overrides the target format")
+    check(convertPNG.format == .webp, "convert mode uses the target format")
+
+    check(ImageProcessSettings().pngDither, "PNG-8 dither defaults to on")
+}
+
+// WebP encoding, rotation and promised filenames.
+do {
+    let source = makeCGImage(width: 40, height: 20) { x, _ in
+        x < 20 ? (255, 0, 0, 255) : (0, 0, 255, 128)
+    }
+    let png = encodeSingleImage(source, type: "public.png")
+    let decoded = try ImageCodecBridge.decodeUprightRGBA(
+        from: .memory(png, filename: "webp-source.png")
+    )
+
+    var lossy = ImageProcessSettings()
+    lossy.format = .webp
+    lossy.quality = 80
+    let lossyResult = try ImageCodecBridge.process(decoded, settings: lossy)
+    check(lossyResult.format == .webp, "WebP process reports WebP")
+    check(
+        lossyResult.previewImage.width == 40 && lossyResult.previewImage.height == 20,
+        "WebP preview is 40x20"
+    )
+    check(lossyResult.data.count > 12, "WebP output is non-trivial")
+    check(
+        String(data: Data(lossyResult.data.prefix(4)), encoding: .ascii) == "RIFF",
+        "WebP starts with RIFF"
+    )
+    check(
+        String(
+            data: Data(lossyResult.data.dropFirst(8).prefix(4)),
+            encoding: .ascii
+        ) == "WEBP",
+        "WebP has the WEBP signature"
+    )
+
+    var lowQuality = lossy
+    lowQuality.quality = 20
+    let lowResult = try ImageCodecBridge.process(decoded, settings: lowQuality)
+    check(
+        lowResult.data.count < lossyResult.data.count,
+        "lower WebP quality is smaller"
+    )
+
+    var lossless = lossy
+    lossless.webpLossless = true
+    let losslessResult = try ImageCodecBridge.process(decoded, settings: lossless)
+    let losslessPixels = rgbaBytes(of: losslessResult.previewImage)
+    check(
+        pixel(losslessPixels, width: 40, x: 39, y: 0).3 == 128,
+        "WebP lossless keeps semi-transparent alpha"
+    )
+
+    var rotated = ImageProcessSettings()
+    rotated.format = .png
+    rotated.rotateQuarterTurns = 1
+    check(
+        ImageCodecBridge.computeOutputDimensions(
+            srcWidth: 40,
+            srcHeight: 20,
+            settings: rotated
+        ) == (20, 40),
+        "90° rotation swaps output dimensions"
+    )
+    rotated.resizeMode = .maxEdge
+    rotated.maxEdge = 20
+    rotated.noUpscale = false
+    check(
+        ImageCodecBridge.computeOutputDimensions(
+            srcWidth: 40,
+            srcHeight: 20,
+            settings: rotated
+        ) == (10, 20),
+        "max-edge resize runs after 90° rotation"
+    )
+    rotated.resizeMode = .none
+    let rotatedResult = try ImageCodecBridge.process(decoded, settings: rotated)
+    check(
+        rotatedResult.width == 20 && rotatedResult.height == 40,
+        "rotated output is 20x40"
+    )
+    let rotatedPixels = rgbaBytes(of: rotatedResult.previewImage)
+    let topRight = pixel(rotatedPixels, width: 20, x: 19, y: 0)
+    check(
+        topRight.0 > 200 && topRight.2 < 80,
+        "clockwise rotation maps red to the top-right, got \(topRight)"
+    )
+}
+
 // Review Focus #3: unique naming and mixed-aspect batch export.
 do {
     let directory = URL(fileURLWithPath: "/tmp/kurocat-image-output", isDirectory: true)
@@ -5201,6 +5397,58 @@ do {
     check(after == originals, "batch export leaves original files untouched")
 } catch {
     check(false, "batch export test failed: \(error)")
+}
+
+// Rotation actions used to crash with a Swift exclusivity violation because
+// two inout accesses aliased `coordinator.settings.targetWidth/Height`.
+do {
+    _ = NSApplication.shared
+    let directory = makeTempDir("image-rotate-action")
+    let sourceURL = directory.appendingPathComponent("rotate.png")
+    let image = makeCGImage(width: 16, height: 12) { _, _ in (20, 40, 60, 255) }
+    try encodeSingleImage(image, type: "public.png").write(to: sourceURL)
+
+    let controller = ImageProcessorWindowController(
+        toolID: "rotate-probe",
+        defaults: ImageProcessorOptions(
+            defaultMode: .compress,
+            defaultFormat: .jpeg,
+            defaultQuality: 80,
+            outputSuffix: "_compressed"
+        )
+    )
+    controller.ingestDroppedURLs([sourceURL])
+    _ = controller.window?.layoutIfNeeded()
+    _ = controller.perform(NSSelectorFromString("rotateRightTapped"))
+    _ = controller.perform(NSSelectorFromString("rotateRightTapped"))
+    _ = controller.perform(NSSelectorFromString("rotateLeftTapped"))
+    _ = controller.perform(NSSelectorFromString("rotateRightTapped"))
+    check(true, "rotate actions do not trip Swift exclusivity")
+} catch {
+    check(false, "rotate action test failed: \(error)")
+}
+
+// Single export must resolve the same per-item format as preview / batch.
+do {
+    let directory = makeTempDir("image-export-single-compress")
+    let sourceURL = directory.appendingPathComponent("single.png")
+    let image = makeCGImage(width: 16, height: 12) { _, _ in (30, 60, 90, 128) }
+    try encodeSingleImage(image, type: "public.png").write(to: sourceURL)
+
+    let coordinator = ImageJobCoordinator()
+    try coordinator.addSources([.file(sourceURL)])
+    coordinator.mode = .compress
+    // The convert target is deliberately different from the source format.
+    coordinator.settings.format = .jpeg
+    let outputURL = directory.appendingPathComponent("single-out.bin")
+    _ = try coordinator.exportSingle(to: outputURL)
+    let data = try Data(contentsOf: outputURL)
+    check(
+        data.starts(with: [0x89, 0x50, 0x4E, 0x47]),
+        "exportSingle preserves the source PNG in compress mode"
+    )
+} catch {
+    check(false, "single export compress test failed: \(error)")
 }
 
 // An EXIF-rotated source must seed the resize box with the displayed (upright)
@@ -5407,6 +5655,8 @@ do {
     try coordinator.addSources([.file(url)])
     let itemID = coordinator.items[0].id
 
+    // Convert mode so the target format comes from settings, not the source.
+    coordinator.mode = .convert
     var scheduledSettings = ImageProcessSettings()
     scheduledSettings.format = .jpeg
     scheduledSettings.quality = 70
@@ -5880,6 +6130,37 @@ if #available(macOS 15.0, *) {
             + PinnedNotePanel.shadowInset.bottom,
         "pinned window expands by the shadow inset"
     )
+}
+
+// Regression: the first window layout must not collapse the canvas side.
+// Without a minimum width on the left pane, Auto Layout shrank the window to
+// the inspector's 257 pt.
+do {
+    _ = NSApplication.shared
+    NSApplication.shared.setActivationPolicy(.accessory)
+    let controller = ImageProcessorWindowController(
+        toolID: "image-processor-probe",
+        defaults: ImageProcessorOptions(
+            defaultMode: .compress,
+            defaultFormat: .jpeg,
+            defaultQuality: 80,
+            outputSuffix: "_compressed"
+        )
+    )
+    if let window = controller.window {
+        window.layoutIfNeeded()
+        check(
+            window.frame.width >= ImageProcessorWindowController.minimumSize.width,
+            "image window keeps at least its minimum width after the first layout, got \(window.frame.width)"
+        )
+        check(
+            (window.contentView?.frame.width ?? 0)
+                >= ImageProcessorWindowController.minimumSize.width,
+            "image content view is not collapsed by the first layout"
+        )
+    } else {
+        check(false, "image window controller should create a window")
+    }
 }
 
 if failures > 0 {

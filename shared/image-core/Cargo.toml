@@ -26,6 +26,10 @@ image = { version = "0.25", default-features = false, features = [
     "tiff",
     "bmp",
 ] }
+# WebP lossy/lossless. `webp` 0.3 pulls `libwebp-sys` 0.9, whose build script
+# always compiles the bundled Google libwebp sources with `cc` (it has no
+# system-dylib feature), so the macOS app never links Homebrew's libwebp.dylib.
+webp = { version = "0.3", default-features = false }
 
 [profile.release]
 opt-level = "s"
