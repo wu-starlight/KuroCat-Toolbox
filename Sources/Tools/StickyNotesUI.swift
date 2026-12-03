@@ -753,6 +753,8 @@ private struct StickyAccordionRow: View {
 
     @State private var isHovered = false
     @State private var dragOffset: CGFloat = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @GestureState private var isPressing = false
 
     var body: some View {
         content
@@ -837,7 +839,24 @@ private struct StickyAccordionRow: View {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .strokeBorder(note.palette.ink.opacity(0.10), lineWidth: 0.75)
         )
-        .pointerStyle(.link)
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(note.palette.ink.opacity(highlightOpacity))
+                .allowsHitTesting(false)
+        )
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: highlightOpacity)
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 0)
+                .updating($isPressing) { _, state, _ in state = true }
+        )
+    }
+
+    private var highlightOpacity: Double {
+        StickyNoteButtonHighlight.opacity(
+            isEnabled: true,
+            isHovered: isHovered,
+            isPressed: isPressing && !isDragging
+        )
     }
 }
 
