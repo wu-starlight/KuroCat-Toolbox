@@ -1155,6 +1155,148 @@ enum PinnedResizeEdge {
 }
 
 @available(macOS 15.0, *)
+final class PinnedResizeHandleView: NSView {
+    weak var panel: PinnedNotePanel?
+    var onResizeEnd: (() -> Void)?
+
+    private var activeEdge: PinnedResizeEdge?
+    private var initialFrame: CGRect = .zero
+    private var initialMouse: NSPoint = .zero
+    private let edgeThickness: CGFloat = 6
+    private let cornerSize: CGFloat = 12
+
+    override var isFlipped: Bool { true }
+
+    private var cardRect: CGRect {
+        let inset = PinnedNotePanel.shadowInset
+        return CGRect(
+            x: bounds.minX + inset.left,
+            y: bounds.minY + inset.top,
+            width: bounds.width - inset.left - inset.right,
+            height: bounds.height - inset.top - inset.bottom
+        )
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        window?.invalidateCursorRects(for: self)
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard let superview else { return nil }
+        let local = convert(point, from: superview)
+        return edge(at: local) != nil ? self : nil
+    }
+
+    override func resetCursorRects() {
+        let card = cardRect
+        let t = edgeThickness
+        let c = cornerSize
+        addCursorRect(
+            CGRect(x: card.minX, y: card.minY, width: c, height: c),
+            cursor: cursor(for: .topLeft)
+        )
+        addCursorRect(
+            CGRect(x: card.maxX - c, y: card.minY, width: c, height: c),
+            cursor: cursor(for: .topRight)
+        )
+        addCursorRect(
+            CGRect(x: card.minX, y: card.maxY - c, width: c, height: c),
+            cursor: cursor(for: .bottomLeft)
+        )
+        addCursorRect(
+            CGRect(x: card.maxX - c, y: card.maxY - c, width: c, height: c),
+            cursor: cursor(for: .bottomRight)
+        )
+        addCursorRect(
+            CGRect(x: card.minX + c, y: card.minY, width: card.width - 2 * c, height: t),
+            cursor: cursor(for: .top)
+        )
+        addCursorRect(
+            CGRect(x: card.minX + c, y: card.maxY - t, width: card.width - 2 * c, height: t),
+            cursor: cursor(for: .bottom)
+        )
+        addCursorRect(
+            CGRect(x: card.minX, y: card.minY + c, width: t, height: card.height - 2 * c),
+            cursor: cursor(for: .left)
+        )
+        addCursorRect(
+            CGRect(x: card.maxX - t, y: card.minY + c, width: t, height: card.height - 2 * c),
+            cursor: cursor(for: .right)
+        )
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let panel,
+              let edge = edge(at: convert(event.locationInWindow, from: nil)) else { return }
+        activeEdge = edge
+        initialFrame = panel.frame
+        initialMouse = NSEvent.mouseLocation
+        panel.makeKey()
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let panel, let activeEdge else { return }
+        let current = NSEvent.mouseLocation
+        let delta = CGSize(
+            width: current.x - initialMouse.x,
+            height: current.y - initialMouse.y
+        )
+        panel.setFrame(
+            activeEdge.resizedFrame(initialFrame, delta: delta, minSize: panel.minSize),
+            display: true
+        )
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard activeEdge != nil else { return }
+        activeEdge = nil
+        onResizeEnd?()
+    }
+
+    private func edge(at point: NSPoint) -> PinnedResizeEdge? {
+        let card = cardRect
+        guard card.contains(point) else { return nil }
+        let t = edgeThickness
+        let c = cornerSize
+        let nearLeft = point.x <= card.minX + t
+        let nearRight = point.x >= card.maxX - t
+        let nearTop = point.y <= card.minY + t
+        let nearBottom = point.y >= card.maxY - t
+        let cornerLeft = point.x <= card.minX + c
+        let cornerRight = point.x >= card.maxX - c
+        let cornerTop = point.y <= card.minY + c
+        let cornerBottom = point.y >= card.maxY - c
+        if cornerLeft && cornerTop { return .topLeft }
+        if cornerRight && cornerTop { return .topRight }
+        if cornerLeft && cornerBottom { return .bottomLeft }
+        if cornerRight && cornerBottom { return .bottomRight }
+        if nearLeft { return .left }
+        if nearRight { return .right }
+        if nearTop { return .top }
+        if nearBottom { return .bottom }
+        return nil
+    }
+
+    private func cursor(for edge: PinnedResizeEdge) -> NSCursor {
+        let position: NSCursor.FrameResizePosition
+        switch edge {
+        case .top: position = .top
+        case .bottom: position = .bottom
+        case .left: position = .left
+        case .right: position = .right
+        case .topLeft: position = .topLeft
+        case .topRight: position = .topRight
+        case .bottomLeft: position = .bottomLeft
+        case .bottomRight: position = .bottomRight
+        }
+        return NSCursor.frameResize(position: position, directions: .all)
+    }
+}
+
+@available(macOS 15.0, *)
 struct PinnedNoteView: View {
     let noteID: String
     @ObservedObject var store: StickyNotesStore
@@ -1304,7 +1446,10 @@ final class PinnedNoteManager: NSObject, NSWindowDelegate {
                 self.dismiss(noteID)
             }
         }
-        panel.contentView = NSHostingView(rootView: PinnedNoteView(
+        let container = NSView(frame: NSRect(origin: .zero, size: panel.frame.size))
+        container.autoresizingMask = [.width, .height]
+
+        let hosting = NSHostingView(rootView: PinnedNoteView(
             noteID: noteID,
             store: store,
             model: model,
@@ -1331,6 +1476,20 @@ final class PinnedNoteManager: NSObject, NSWindowDelegate {
                 panel?.level = visible ? .normal : level
             }
         ))
+        hosting.frame = container.bounds
+        hosting.autoresizingMask = [.width, .height]
+        container.addSubview(hosting)
+
+        let handles = PinnedResizeHandleView(frame: container.bounds)
+        handles.autoresizingMask = [.width, .height]
+        handles.panel = panel
+        handles.onResizeEnd = { [weak self, weak panel] in
+            guard let self, let panel else { return }
+            self.persistFrame(for: panel)
+        }
+        container.addSubview(handles)
+
+        panel.contentView = container
         panel.contentView?.layoutSubtreeIfNeeded()
         panels[noteID] = panel
         store.setPinned(true, id: noteID, frame: frame)
