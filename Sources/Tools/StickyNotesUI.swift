@@ -1115,6 +1115,45 @@ final class PinnedNotePanel: NSPanel {
     }
 }
 
+// MARK: - Pinned resize
+
+enum PinnedResizeEdge {
+    case top, bottom, left, right
+    case topLeft, topRight, bottomLeft, bottomRight
+
+    var movesLeft: Bool { self == .left || self == .topLeft || self == .bottomLeft }
+    var movesRight: Bool { self == .right || self == .topRight || self == .bottomRight }
+    var movesBottom: Bool { self == .bottom || self == .bottomLeft || self == .bottomRight }
+    var movesTop: Bool { self == .top || self == .topLeft || self == .topRight }
+
+    func resizedFrame(
+        _ frame: CGRect,
+        delta: CGSize,
+        minSize: CGSize
+    ) -> CGRect {
+        var minX = frame.minX
+        var maxX = frame.maxX
+        var minY = frame.minY
+        var maxY = frame.maxY
+
+        if movesLeft { minX += delta.width }
+        if movesRight { maxX += delta.width }
+        if movesBottom { minY += delta.height }
+        if movesTop { maxY += delta.height }
+
+        if maxX - minX < minSize.width {
+            if movesLeft { minX = maxX - minSize.width }
+            else { maxX = minX + minSize.width }
+        }
+        if maxY - minY < minSize.height {
+            if movesBottom { minY = maxY - minSize.height }
+            else { maxY = minY + minSize.height }
+        }
+
+        return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+    }
+}
+
 @available(macOS 15.0, *)
 struct PinnedNoteView: View {
     let noteID: String

@@ -5886,6 +5886,49 @@ if #available(macOS 15.0, *) {
     )
 }
 
+// MARK: - Pinned note resize math
+
+do {
+    let base = CGRect(x: 100, y: 200, width: 400, height: 300)
+    let minSize = CGSize(width: 300, height: 200)
+
+    check(
+        PinnedResizeEdge.right.resizedFrame(base, delta: CGSize(width: 20, height: 0), minSize: minSize)
+            == CGRect(x: 100, y: 200, width: 420, height: 300),
+        "right edge grows width"
+    )
+    check(
+        PinnedResizeEdge.left.resizedFrame(base, delta: CGSize(width: 20, height: 0), minSize: minSize)
+            == CGRect(x: 120, y: 200, width: 380, height: 300),
+        "left edge moves origin and shrinks width"
+    )
+    check(
+        PinnedResizeEdge.bottom.resizedFrame(base, delta: CGSize(width: 0, height: 10), minSize: minSize)
+            == CGRect(x: 100, y: 210, width: 400, height: 290),
+        "bottom edge moves origin and shrinks height"
+    )
+    check(
+        PinnedResizeEdge.top.resizedFrame(base, delta: CGSize(width: 0, height: 10), minSize: minSize)
+            == CGRect(x: 100, y: 200, width: 400, height: 310),
+        "top edge grows height"
+    )
+    check(
+        PinnedResizeEdge.left.resizedFrame(base, delta: CGSize(width: 200, height: 0), minSize: minSize)
+            == CGRect(x: 200, y: 200, width: 300, height: 300),
+        "left edge clamps to minimum width"
+    )
+    check(
+        PinnedResizeEdge.right.resizedFrame(base, delta: CGSize(width: -200, height: 0), minSize: minSize)
+            == CGRect(x: 100, y: 200, width: 300, height: 300),
+        "right edge clamps to minimum width"
+    )
+    check(
+        PinnedResizeEdge.bottomLeft.resizedFrame(base, delta: CGSize(width: -30, height: 20), minSize: minSize)
+            == CGRect(x: 70, y: 220, width: 430, height: 280),
+        "bottom-left corner adjusts both axes"
+    )
+}
+
 if failures > 0 {
     print("\(failures) failure(s)")
     exit(1)
