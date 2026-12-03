@@ -5816,6 +5816,29 @@ check(
     "disabled button never highlights"
 )
 
+// MARK: - Sticky note title box width
+
+check(
+    StickyNoteTitleBox.width(for: "", fontName: "") == StickyNoteTitleBox.minWidth,
+    "empty title box clamps to minimum width"
+)
+check(
+    StickyNoteTitleBox.width(for: "ab", fontName: "") == StickyNoteTitleBox.minWidth,
+    "very short title box clamps to minimum width"
+)
+check(
+    StickyNoteTitleBox.width(for: "Hello world", fontName: "") > StickyNoteTitleBox.minWidth
+        && StickyNoteTitleBox.width(for: "Hello world", fontName: "") < StickyNoteTitleBox.maxWidth,
+    "medium title box sits between bounds"
+)
+check(
+    StickyNoteTitleBox.width(
+        for: String(repeating: "长标题", count: 30),
+        fontName: ""
+    ) == StickyNoteTitleBox.maxWidth,
+    "long title box clamps to maximum width"
+)
+
 if failures > 0 {
     print("\(failures) failure(s)")
     exit(1)

@@ -28,6 +28,20 @@ enum StickySaveStatus {
     }
 }
 
+// MARK: - Title box width
+
+enum StickyNoteTitleBox {
+    static let minWidth: CGFloat = 72
+    static let maxWidth: CGFloat = 180
+    static let horizontalPadding: CGFloat = 22
+
+    static func width(for text: String, fontName: String) -> CGFloat {
+        let font = StickyNotesInk.body(12.5, fontName: fontName)
+        let measured = (text as NSString).size(withAttributes: [.font: font]).width
+        return min(max(measured + horizontalPadding, minWidth), maxWidth)
+    }
+}
+
 // MARK: - Shortcut resolution
 
 enum StickyNoteShortcutAction: Equatable {
