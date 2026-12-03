@@ -784,6 +784,10 @@ private struct StickyAccordionRow: View {
                         if steps != 0 { onReorder(steps) }
                     }
             )
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 0)
+                    .updating($isPressing) { _, state, _ in state = true }
+            )
             .contextMenu {
                 Button(isPinned
                        ? L("取消钉住", "Unpin", "Открепить")
@@ -845,10 +849,6 @@ private struct StickyAccordionRow: View {
                 .allowsHitTesting(false)
         )
         .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: highlightOpacity)
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 0)
-                .updating($isPressing) { _, state, _ in state = true }
-        )
     }
 
     private var highlightOpacity: Double {
