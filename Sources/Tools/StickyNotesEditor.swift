@@ -1436,9 +1436,13 @@ struct StickyNoteCardView: View {
                 .frame(width: 18, height: 18)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(StickyNoteHoverButtonStyle(shape: .roundedRect(cornerRadius: 6), tint: ink))
+        .buttonStyle(StickyNoteHoverButtonStyle(
+            shape: .roundedRect(cornerRadius: 6),
+            tint: ink,
+            tip: help
+        ))
         .foregroundStyle(ink.opacity(0.55))
-        .help(help)
+        .accessibilityLabel(help)
     }
 
     private func findBar(_ note: StickyNote) -> some View {
@@ -1569,8 +1573,12 @@ struct StickyNoteCardView: View {
                 )
                 .contentShape(Rectangle())
         }
-        .buttonStyle(StickyNoteHoverButtonStyle(shape: .roundedRect(cornerRadius: 6), tint: note.palette.ink))
-        .help(help)
+        .buttonStyle(StickyNoteHoverButtonStyle(
+            shape: .roundedRect(cornerRadius: 6),
+            tint: note.palette.ink,
+            tip: help
+        ))
+        .accessibilityLabel(help)
     }
 
     private func handle(_ action: StickyNoteShortcutAction, _ note: StickyNote) -> Bool {

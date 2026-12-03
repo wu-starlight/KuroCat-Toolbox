@@ -35,6 +35,137 @@ enum StickyNoteButtonHighlight {
     }
 }
 
+// MARK: - Button tips
+
+private enum StickyNoteTipPalette {
+    static let fill = NSColor(calibratedRed: 0.075, green: 0.075, blue: 0.09, alpha: 0.95)
+    static let border = NSColor(srgbRed: 1.00, green: 0.82, blue: 0.68, alpha: 0.32)
+    static let text = NSColor(calibratedRed: 0.98, green: 0.96, blue: 0.90, alpha: 1)
+}
+
+private final class StickyNoteTipLabel: NSTextField {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+private final class StickyNoteTipPanel: NSPanel {
+    private let plate = NSView()
+    private let label = StickyNoteTipLabel(labelWithString: "")
+    private static let maxTextWidth: CGFloat = 240
+
+    init() {
+        super.init(
+            contentRect: .zero,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = false
+        isMovable = false
+        hidesOnDeactivate = false
+        becomesKeyOnlyIfNeeded = true
+        isFloatingPanel = true
+        ignoresMouseEvents = true
+        level = .popUpMenu
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+        contentView = NSView(frame: .zero)
+
+        plate.wantsLayer = true
+        plate.layer?.backgroundColor = StickyNoteTipPalette.fill.cgColor
+        plate.layer?.cornerRadius = 7
+        plate.layer?.cornerCurve = .continuous
+        plate.layer?.borderWidth = 1
+        plate.layer?.borderColor = StickyNoteTipPalette.border.cgColor
+        contentView?.addSubview(plate)
+
+        label.font = NSFont.systemFont(ofSize: 11, weight: .medium)
+        label.textColor = StickyNoteTipPalette.text
+        label.alignment = .center
+        label.isBordered = false
+        label.isEditable = false
+        label.drawsBackground = false
+        label.lineBreakMode = .byTruncatingTail
+        label.maximumNumberOfLines = 1
+        contentView?.addSubview(label)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func present(text: String, near mouse: NSPoint) {
+        label.stringValue = text
+        label.sizeToFit()
+        let textWidth = min(label.frame.width, Self.maxTextWidth)
+        let size = CGSize(width: textWidth + 16, height: 22)
+        label.frame = CGRect(x: 8, y: 4, width: textWidth, height: 14)
+
+        var origin = CGPoint(x: mouse.x - size.width / 2, y: mouse.y + 18)
+        if let screen = NSScreen.screens.first(where: { $0.frame.contains(mouse) }) ?? NSScreen.main {
+            let visible = screen.visibleFrame
+            if origin.y + size.height > visible.maxY {
+                origin.y = mouse.y - size.height - 18
+            }
+            origin.x = min(max(origin.x, visible.minX + 4), visible.maxX - size.width - 4)
+            origin.y = min(max(origin.y, visible.minY + 4), visible.maxY - size.height - 4)
+        }
+
+        setFrame(CGRect(origin: origin, size: size), display: true)
+        plate.frame = CGRect(origin: .zero, size: size)
+        orderFrontRegardless()
+    }
+
+    func hideTip() {
+        orderOut(nil)
+    }
+}
+
+final class StickyNoteTipController {
+    static let shared = StickyNoteTipController()
+
+    private let panel = StickyNoteTipPanel()
+    private var currentOwner: UUID?
+    private var showWork: DispatchWorkItem?
+
+    private init() {
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.didResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.hideAll()
+        }
+    }
+
+    func scheduleShow(_ text: String, owner: UUID) {
+        showWork?.cancel()
+        currentOwner = owner
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.currentOwner == owner else { return }
+            self.panel.present(text: text, near: NSEvent.mouseLocation)
+        }
+        showWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
+    }
+
+    func hide(owner: UUID) {
+        guard currentOwner == owner else { return }
+        showWork?.cancel()
+        showWork = nil
+        currentOwner = nil
+        panel.hideTip()
+    }
+
+    private func hideAll() {
+        showWork?.cancel()
+        showWork = nil
+        currentOwner = nil
+        panel.hideTip()
+    }
+}
+
 struct StickyNoteHoverButtonStyle: ButtonStyle {
     enum HighlightShape {
         case roundedRect(cornerRadius: CGFloat)
@@ -43,12 +174,14 @@ struct StickyNoteHoverButtonStyle: ButtonStyle {
 
     var shape: HighlightShape = .roundedRect(cornerRadius: 7)
     var tint: Color = .primary
+    var tip: String? = nil
 
     func makeBody(configuration: Configuration) -> some View {
         StickyNoteHoverButtonBody(
             configuration: configuration,
             shape: shape,
-            tint: tint
+            tint: tint,
+            tip: tip
         )
     }
 }
@@ -57,10 +190,12 @@ private struct StickyNoteHoverButtonBody: View {
     let configuration: ButtonStyleConfiguration
     let shape: StickyNoteHoverButtonStyle.HighlightShape
     let tint: Color
+    let tip: String?
 
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
+    @State private var tipOwner = UUID()
 
     var body: some View {
         let opacity = StickyNoteButtonHighlight.opacity(
@@ -70,7 +205,25 @@ private struct StickyNoteHoverButtonBody: View {
         )
         configuration.label
             .background(highlight(opacity: opacity))
-            .onHover { isHovered = $0 }
+            .onHover { hovering in
+                isHovered = hovering
+                guard let tip, isEnabled else {
+                    if tip != nil {
+                        StickyNoteTipController.shared.hide(owner: tipOwner)
+                    }
+                    return
+                }
+                if hovering {
+                    StickyNoteTipController.shared.scheduleShow(tip, owner: tipOwner)
+                } else {
+                    StickyNoteTipController.shared.hide(owner: tipOwner)
+                }
+            }
+            .onDisappear {
+                if tip != nil {
+                    StickyNoteTipController.shared.hide(owner: tipOwner)
+                }
+            }
             .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: opacity)
     }
 
@@ -532,7 +685,10 @@ struct StickyNotesDeckView: View {
     }
 
     private func footer(overflowCount: Int) -> some View {
-        HStack(spacing: 8) {
+        let newHelp = L("新建便签", "New Note", "Новая заметка")
+        let overflowHelp = L("显示其余便签", "Show Remaining Notes", "Показать остальные заметки")
+        let allHelp = L("全部便签与归档…", "All Notes & Archive…", "Все заметки и архив…")
+        return HStack(spacing: 8) {
             Button {
                 cancelHover()
                 onNewNote()
@@ -552,8 +708,11 @@ struct StickyNotesDeckView: View {
                 )
                 .contentShape(Rectangle())
             }
-            .buttonStyle(StickyNoteHoverButtonStyle(shape: .roundedRect(cornerRadius: 7)))
-            .help(L("新建便签", "New Note", "Новая заметка"))
+            .buttonStyle(StickyNoteHoverButtonStyle(
+                shape: .roundedRect(cornerRadius: 7),
+                tip: newHelp
+            ))
+            .accessibilityLabel(newHelp)
 
             Spacer(minLength: 0)
 
@@ -573,11 +732,14 @@ struct StickyNotesDeckView: View {
                         )
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(StickyNoteHoverButtonStyle(shape: .roundedRect(cornerRadius: 7)))
+                .buttonStyle(StickyNoteHoverButtonStyle(
+                    shape: .roundedRect(cornerRadius: 7),
+                    tip: overflowHelp
+                ))
                 .popover(isPresented: $model.showOverflow, arrowEdge: .top) {
                     overflowPicker
                 }
-                .help(L("显示其余便签", "Show Remaining Notes", "Показать остальные заметки"))
+                .accessibilityLabel(overflowHelp)
             }
 
             Button {
@@ -601,8 +763,11 @@ struct StickyNotesDeckView: View {
                 )
                 .contentShape(Rectangle())
             }
-            .buttonStyle(StickyNoteHoverButtonStyle(shape: .roundedRect(cornerRadius: 7)))
-            .help(L("全部便签与归档…", "All Notes & Archive…", "Все заметки и архив…"))
+            .buttonStyle(StickyNoteHoverButtonStyle(
+                shape: .roundedRect(cornerRadius: 7),
+                tip: allHelp
+            ))
+            .accessibilityLabel(allHelp)
         }
         .padding(.horizontal, 6)
         .frame(width: StickyNotesDeckLayout.narrowWidth,
