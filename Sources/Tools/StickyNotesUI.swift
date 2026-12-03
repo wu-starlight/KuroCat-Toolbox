@@ -20,6 +20,74 @@ enum PinnedEscapePolicy {
     }
 }
 
+// MARK: - Button three-state feedback
+
+/// Restrained idle / hover / pressed feedback for note controls. The hand
+/// cursor is intentionally gone; opacity is the only state change.
+enum StickyNoteButtonHighlight {
+    static let hoverOpacity: Double = 0.08
+    static let pressedOpacity: Double = 0.14
+
+    static func opacity(isEnabled: Bool, isHovered: Bool, isPressed: Bool) -> Double {
+        guard isEnabled else { return 0 }
+        if isPressed { return pressedOpacity }
+        return isHovered ? hoverOpacity : 0
+    }
+}
+
+struct StickyNoteHoverButtonStyle: ButtonStyle {
+    enum HighlightShape {
+        case roundedRect(cornerRadius: CGFloat)
+        case circle
+    }
+
+    var shape: HighlightShape = .roundedRect(cornerRadius: 7)
+    var tint: Color = .primary
+
+    func makeBody(configuration: Configuration) -> some View {
+        StickyNoteHoverButtonBody(
+            configuration: configuration,
+            shape: shape,
+            tint: tint
+        )
+    }
+}
+
+private struct StickyNoteHoverButtonBody: View {
+    let configuration: ButtonStyleConfiguration
+    let shape: StickyNoteHoverButtonStyle.HighlightShape
+    let tint: Color
+
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isHovered = false
+
+    var body: some View {
+        let opacity = StickyNoteButtonHighlight.opacity(
+            isEnabled: isEnabled,
+            isHovered: isHovered,
+            isPressed: configuration.isPressed
+        )
+        configuration.label
+            .background(highlight(opacity: opacity))
+            .onHover { isHovered = $0 }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: opacity)
+    }
+
+    @ViewBuilder
+    private func highlight(opacity: Double) -> some View {
+        if opacity > 0 {
+            switch shape {
+            case .roundedRect(let cornerRadius):
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(tint.opacity(opacity))
+            case .circle:
+                Circle().fill(tint.opacity(opacity))
+            }
+        }
+    }
+}
+
 @available(macOS 15.0, *)
 final class PinnedNoteModel: ObservableObject {
     @Published var isFinding = false
@@ -483,8 +551,7 @@ struct StickyNotesDeckView: View {
                 )
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .pointerStyle(.link)
+            .buttonStyle(StickyNoteHoverButtonStyle(shape: .roundedRect(cornerRadius: 7)))
             .help(L("新建便签", "New Note", "Новая заметка"))
 
             Spacer(minLength: 0)
@@ -505,8 +572,7 @@ struct StickyNotesDeckView: View {
                         )
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .pointerStyle(.link)
+                .buttonStyle(StickyNoteHoverButtonStyle(shape: .roundedRect(cornerRadius: 7)))
                 .popover(isPresented: $model.showOverflow, arrowEdge: .top) {
                     overflowPicker
                 }
@@ -534,8 +600,7 @@ struct StickyNotesDeckView: View {
                 )
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .pointerStyle(.link)
+            .buttonStyle(StickyNoteHoverButtonStyle(shape: .roundedRect(cornerRadius: 7)))
             .help(L("全部便签与归档…", "All Notes & Archive…", "Все заметки и архив…"))
         }
         .padding(.horizontal, 6)
@@ -603,8 +668,7 @@ struct StickyNotesDeckView: View {
                             .frame(height: 26)
                             .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
-                        .pointerStyle(.link)
+                        .buttonStyle(StickyNoteHoverButtonStyle(shape: .roundedRect(cornerRadius: 6), tint: note.palette.ink))
                     }
                 }
             }
@@ -626,8 +690,7 @@ struct StickyNotesDeckView: View {
                 .frame(height: 28)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .pointerStyle(.link)
+            .buttonStyle(StickyNoteHoverButtonStyle(shape: .roundedRect(cornerRadius: 6)))
         }
         .frame(width: 260)
         .onAppear { overflowQuery = "" }
@@ -690,6 +753,8 @@ private struct StickyAccordionRow: View {
 
     @State private var isHovered = false
     @State private var dragOffset: CGFloat = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @GestureState private var isPressing = false
 
     var body: some View {
         content
@@ -718,6 +783,10 @@ private struct StickyAccordionRow: View {
                         )
                         if steps != 0 { onReorder(steps) }
                     }
+            )
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 0)
+                    .updating($isPressing) { _, state, _ in state = true }
             )
             .contextMenu {
                 Button(isPinned
@@ -774,7 +843,20 @@ private struct StickyAccordionRow: View {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .strokeBorder(note.palette.ink.opacity(0.10), lineWidth: 0.75)
         )
-        .pointerStyle(.link)
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(note.palette.ink.opacity(highlightOpacity))
+                .allowsHitTesting(false)
+        )
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: highlightOpacity)
+    }
+
+    private var highlightOpacity: Double {
+        StickyNoteButtonHighlight.opacity(
+            isEnabled: true,
+            isHovered: isHovered,
+            isPressed: isPressing && !isDragging
+        )
     }
 }
 

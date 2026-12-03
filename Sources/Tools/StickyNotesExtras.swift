@@ -420,8 +420,7 @@ private struct StickyCaptureView: View {
             .scaleEffect(selected ? 1.15 : 1)
             .contentShape(Circle().inset(by: -4))
         }
-        .buttonStyle(.plain)
-        .pointerStyle(.link)
+        .buttonStyle(StickyNoteHoverButtonStyle(shape: .circle, tint: palette.ink))
         .help(id.flatMap { store.note(id: $0)?.displayTitle }
               ?? L("未命名便签", "Untitled Note", "Заметка без названия"))
     }

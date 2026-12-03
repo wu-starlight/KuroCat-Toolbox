@@ -1408,8 +1408,7 @@ struct StickyNoteCardView: View {
                 .frame(width: 18, height: 18)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .pointerStyle(.link)
+        .buttonStyle(StickyNoteHoverButtonStyle(shape: .roundedRect(cornerRadius: 6), tint: ink))
         .foregroundStyle(ink.opacity(0.55))
         .help(help)
     }
@@ -1469,8 +1468,7 @@ struct StickyNoteCardView: View {
                         .frame(width: 13, height: 13)
                         .contentShape(Circle())
                 }
-                .buttonStyle(.plain)
-                .pointerStyle(.link)
+                .buttonStyle(StickyNoteHoverButtonStyle(shape: .circle, tint: note.palette.ink))
                 .disabled(isReadOnlyArchive)
                 .help(color.localizedName)
             }
@@ -1533,8 +1531,7 @@ struct StickyNoteCardView: View {
                 )
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .pointerStyle(.link)
+        .buttonStyle(StickyNoteHoverButtonStyle(shape: .roundedRect(cornerRadius: 6), tint: note.palette.ink))
         .help(help)
     }
 

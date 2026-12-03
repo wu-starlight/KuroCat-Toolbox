@@ -5797,6 +5797,25 @@ do {
 
 #endif
 
+// MARK: - Sticky note button three-state highlight
+
+check(
+    StickyNoteButtonHighlight.opacity(isEnabled: true, isHovered: false, isPressed: false) == 0,
+    "idle button has no highlight"
+)
+check(
+    StickyNoteButtonHighlight.opacity(isEnabled: true, isHovered: true, isPressed: false) == 0.08,
+    "hovered button uses 0.08 highlight"
+)
+check(
+    StickyNoteButtonHighlight.opacity(isEnabled: true, isHovered: true, isPressed: true) == 0.14,
+    "pressed button wins over hover at 0.14"
+)
+check(
+    StickyNoteButtonHighlight.opacity(isEnabled: false, isHovered: true, isPressed: true) == 0,
+    "disabled button never highlights"
+)
+
 if failures > 0 {
     print("\(failures) failure(s)")
     exit(1)
