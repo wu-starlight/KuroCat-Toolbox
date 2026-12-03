@@ -551,8 +551,7 @@ struct StickyNotesDeckView: View {
                 )
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .pointerStyle(.link)
+            .buttonStyle(StickyNoteHoverButtonStyle(shape: .roundedRect(cornerRadius: 7)))
             .help(L("新建便签", "New Note", "Новая заметка"))
 
             Spacer(minLength: 0)
@@ -573,8 +572,7 @@ struct StickyNotesDeckView: View {
                         )
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .pointerStyle(.link)
+                .buttonStyle(StickyNoteHoverButtonStyle(shape: .roundedRect(cornerRadius: 7)))
                 .popover(isPresented: $model.showOverflow, arrowEdge: .top) {
                     overflowPicker
                 }
@@ -602,8 +600,7 @@ struct StickyNotesDeckView: View {
                 )
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .pointerStyle(.link)
+            .buttonStyle(StickyNoteHoverButtonStyle(shape: .roundedRect(cornerRadius: 7)))
             .help(L("全部便签与归档…", "All Notes & Archive…", "Все заметки и архив…"))
         }
         .padding(.horizontal, 6)
@@ -671,8 +668,7 @@ struct StickyNotesDeckView: View {
                             .frame(height: 26)
                             .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
-                        .pointerStyle(.link)
+                        .buttonStyle(StickyNoteHoverButtonStyle(shape: .roundedRect(cornerRadius: 6), tint: note.palette.ink))
                     }
                 }
             }
@@ -694,8 +690,7 @@ struct StickyNotesDeckView: View {
                 .frame(height: 28)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .pointerStyle(.link)
+            .buttonStyle(StickyNoteHoverButtonStyle(shape: .roundedRect(cornerRadius: 6)))
         }
         .frame(width: 260)
         .onAppear { overflowQuery = "" }
