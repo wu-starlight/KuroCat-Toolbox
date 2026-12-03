@@ -69,6 +69,7 @@ typedef enum KuroImageFormat {
     KURO_FMT_BMP = 3,       ///< RGB BMP (transparency flattened on matte).
     KURO_FMT_GIF = 4,       ///< GIF via the `image` crate.
     KURO_FMT_RGBA_ONLY = 5, ///< Raw resized RGBA8, for HEIC / AVIF hand-off.
+    KURO_FMT_WEBP = 6,      ///< WebP via statically linked libwebp (lossy or lossless).
 } KuroImageFormat;
 
 /// OxiPNG optimization level used for PNG output.
@@ -93,7 +94,7 @@ typedef struct KuroImgBuffer {
 /// load-bearing for the C ABI.
 typedef struct KuroProcessOptions {
     uint32_t format;            ///< A `KuroImageFormat` value.
-    uint8_t quality;            ///< JPEG quality, clamped to 1...100.
+    uint8_t quality;            ///< JPEG / WebP lossy quality, clamped to 1...100.
     uint32_t png_level;         ///< A `KuroPngLevel` value.
     uint8_t png_reduce_palette; ///< Non-zero quantizes PNG to an 8-bit palette.
     uint16_t png_max_colors;    ///< Palette size for PNG-8, clamped to 2...256.
@@ -101,7 +102,9 @@ typedef struct KuroProcessOptions {
     uint8_t matte_r;            ///< Opaque matte red for JPEG / BMP flattening.
     uint8_t matte_g;            ///< Opaque matte green.
     uint8_t matte_b;            ///< Opaque matte blue.
-    KuroResizeParams resize;    ///< Optional resize applied before encoding.
+    uint8_t webp_lossless;      ///< Non-zero encodes WebP losslessly (ignores quality).
+    uint8_t rotate_quarter_turns; ///< Clockwise rotation: 0, 1, 2 or 3 quarter turns, applied before `resize`.
+    KuroResizeParams resize;    ///< Optional resize applied after rotation, before encoding.
 } KuroProcessOptions;
 
 /// Compute the destination size for `src_w × src_h`.

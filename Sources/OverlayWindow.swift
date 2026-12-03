@@ -1585,6 +1585,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private var noteMarkdownSwitch: KuroSwitchControl?
     private var copyPathRecorder: ModifierRecorderView?
     private var terminalModifierRecorder: ModifierRecorderView?
+    private var imageModeControl: NSSegmentedControl?
     private var imageFormatPopup: NSPopUpButton?
     private var imageQualitySlider: NSSlider?
     private var imageQualityLabel: NSTextField?
@@ -1666,7 +1667,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         iconSizeSeg = nil; sortSeg = nil
         globalHotkeyRecorder = nil; hotkeyStatusLabel = nil
         copyPathRecorder = nil; terminalModifierRecorder = nil
-        imageFormatPopup = nil; imageQualitySlider = nil
+        imageModeControl = nil; imageFormatPopup = nil; imageQualitySlider = nil
         imageQualityLabel = nil; imageSuffixField = nil
         whiteOutlineSwitch = nil; flipSwitch = nil; angerSwitch = nil; dragAnimSwitch = nil
         skinSwapSwitch = nil
@@ -2799,6 +2800,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 #if arch(arm64) && KURO_HAS_IMAGE_CORE
                 if let imageTool = selected as? ImageProcessorTool {
                     let toolID = imageTool.id
+                    let currentMode = preferences.imageDefaultMode(
+                        for: toolID,
+                        fallback: imageTool.options.defaultMode
+                    )
                     let currentFormat = preferences.imageDefaultFormat(
                         for: toolID,
                         fallback: imageTool.options.defaultFormat
@@ -2812,7 +2817,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                         fallback: imageTool.options.outputSuffix
                     )
 
-                    addCard(rows: 4) { card, rh in
+                    addCard(rows: 5) { card, rh in
                         let r0: CGFloat = 3
                         card.addSubview(makeLabel(tr("启用", "Enable", "Включить"), yPos: r0, width: 120))
                         let enableSw = makeSwitch(
@@ -2826,29 +2831,51 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
                         let r1 = r0 + rh
                         card.addSubview(makeLabel(
-                            tr("默认输出格式", "Default Format", "Формат вывода"),
+                            tr("默认模式", "Default Mode", "Режим"),
                             yPos: r1,
                             width: 120
                         ))
+                        let modeControl = NSSegmentedControl(
+                            labels: [
+                                tr("压缩", "Compress", "Сжать"),
+                                tr("转格式", "Convert", "Конвертировать")
+                            ],
+                            trackingMode: .selectOne,
+                            target: self,
+                            action: #selector(onImageModeChanged(_:))
+                        )
+                        modeControl.selectedSegment = currentMode == .compress ? 0 : 1
+                        modeControl.segmentStyle = .rounded
+                        modeControl.controlSize = .small
+                        modeControl.frame = NSRect(x: 144, y: r1 + 8, width: 200, height: 24)
+                        card.addSubview(modeControl); imageModeControl = modeControl
+                        addRowDivider(card, yPos: r1 + rh)
+
+                        let r2 = r1 + rh
+                        card.addSubview(makeLabel(
+                            tr("转格式默认格式", "Convert Format", "Формат конвертации"),
+                            yPos: r2,
+                            width: 120
+                        ))
                         let formatPopup = NSPopUpButton(
-                            frame: NSRect(x: 144, y: r1 + 8, width: 320, height: 24),
+                            frame: NSRect(x: 144, y: r2 + 8, width: 320, height: 24),
                             pullsDown: false
                         )
-                        let formats = ImageOutputFormat.availableFormats()
+                        let formats = ImageOutputFormat.conversionMenuOrder()
                         for format in formats {
-                            formatPopup.addItem(withTitle: format.rawValue.uppercased())
+                            formatPopup.addItem(withTitle: format.displayName)
                             formatPopup.lastItem?.representedObject = format.rawValue
                         }
                         formatPopup.selectItem(at: formats.firstIndex(of: currentFormat) ?? 0)
                         formatPopup.target = self
                         formatPopup.action = #selector(onImageFormatChanged(_:))
                         card.addSubview(formatPopup); imageFormatPopup = formatPopup
-                        addRowDivider(card, yPos: r1 + rh)
+                        addRowDivider(card, yPos: r2 + rh)
 
-                        let r2 = r1 + rh
+                        let r3 = r2 + rh
                         card.addSubview(makeLabel(
                             tr("默认质量", "Default Quality", "Качество"),
-                            yPos: r2,
+                            yPos: r3,
                             width: 120
                         ))
                         let qualitySlider = NSSlider(
@@ -2859,23 +2886,23 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                             action: #selector(onImageQualityChanged(_:))
                         )
                         qualitySlider.trackFillColor = KuroUITheme.accent
-                        qualitySlider.frame = NSRect(x: 144, y: r2 + 10, width: 260, height: 20)
+                        qualitySlider.frame = NSRect(x: 144, y: r3 + 10, width: 260, height: 20)
                         card.addSubview(qualitySlider); imageQualitySlider = qualitySlider
                         let qualityLabel = NSTextField(labelWithString: "\(currentQuality)")
                         qualityLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
                         qualityLabel.textColor = KuroUITheme.secondaryInk
                         qualityLabel.alignment = .right
-                        qualityLabel.frame = NSRect(x: 414, y: r2 + 11, width: 50, height: 18)
+                        qualityLabel.frame = NSRect(x: 414, y: r3 + 11, width: 50, height: 18)
                         card.addSubview(qualityLabel); imageQualityLabel = qualityLabel
-                        addRowDivider(card, yPos: r2 + rh)
+                        addRowDivider(card, yPos: r3 + rh)
 
-                        let r3 = r2 + rh
+                        let r4 = r3 + rh
                         card.addSubview(makeLabel(
                             tr("默认导出后缀", "Default Suffix", "Суффикс"),
-                            yPos: r3,
+                            yPos: r4,
                             width: 120
                         ))
-                        let suffixField = NSTextField(frame: NSRect(x: 144, y: r3 + 8, width: 320, height: 24))
+                        let suffixField = NSTextField(frame: NSRect(x: 144, y: r4 + 8, width: 320, height: 24))
                         suffixField.stringValue = currentSuffix
                         suffixField.font = .systemFont(ofSize: 12)
                         suffixField.target = self
@@ -3572,6 +3599,13 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     }
 
 #if arch(arm64) && KURO_HAS_IMAGE_CORE
+    @objc private func onImageModeChanged(_ sender: NSSegmentedControl) {
+        guard let tool = selectedTool as? ImageProcessorTool else { return }
+        let mode: ImageProcessorMode = sender.selectedSegment == 0 ? .compress : .convert
+        ToolPreferences.shared.setImageDefaultMode(mode, for: tool.id)
+        notifyToolPreferencesChanged()
+    }
+
     @objc private func onImageFormatChanged(_ sender: NSPopUpButton) {
         guard let tool = selectedTool as? ImageProcessorTool,
               let raw = sender.selectedItem?.representedObject as? String,

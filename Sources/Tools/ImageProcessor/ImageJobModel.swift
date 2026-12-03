@@ -41,7 +41,13 @@ struct ImageProcessSettings: Equatable {
     var pngLevel: ImagePngLevel = .standard
     var pngReducePalette: Bool = false
     var pngMaxColors: Int = 256
-    var pngDither: Bool = false
+    /// Matches Squoosh: palette reduction dithers by default so enabling it
+    /// does not immediately introduce visible banding.
+    var pngDither: Bool = true
+    /// WebP only: ignore `quality` and encode losslessly (alpha preserved).
+    var webpLossless: Bool = false
+    /// Clockwise quarter turns applied before resizing: 0, 1, 2 or 3.
+    var rotateQuarterTurns: Int = 0
     var matte: ImageMatteColor = .white
     var resizeMode: ImageResizeMode = .none
     var targetWidth: Int = 0
@@ -112,6 +118,7 @@ final class ImageJobCoordinator {
 
     private(set) var items: [ImageQueueItem] = []
     private(set) var selectedID: UUID?
+    var mode: ImageProcessorMode = .compress
     var settings = ImageProcessSettings()
 
     private let previewQueue = DispatchQueue(
@@ -139,6 +146,37 @@ final class ImageJobCoordinator {
         cacheCondition.lock()
         defer { cacheCondition.unlock() }
         return cachedDecoded?.rgba.count ?? 0
+    }
+
+    // MARK: Effective settings
+
+    /// Source formats unsuitable for "compress in place" fall back to PNG when
+    /// the image has transparency, otherwise JPEG. Any natively supported
+    /// source format (PNG / JPEG / WebP / HEIC / AVIF) is preserved.
+    static func compressionFormat(for metadata: ImageItemMetadata) -> ImageOutputFormat {
+        if let source = metadata.sourceFormat,
+           ImageOutputFormat.availableFormats().contains(source) {
+            return source
+        }
+        return metadata.hasAlpha ? .png : .jpeg
+    }
+
+    /// One settings value per queue item. Convert mode ignores the source
+    /// format and applies the user's selected target format to everything.
+    static func effectiveSettings(
+        base: ImageProcessSettings,
+        mode: ImageProcessorMode,
+        metadata: ImageItemMetadata
+    ) -> ImageProcessSettings {
+        var effective = base
+        if mode == .compress {
+            effective.format = compressionFormat(for: metadata)
+        }
+        return effective
+    }
+
+    func settingsForItem(_ item: ImageQueueItem) -> ImageProcessSettings {
+        Self.effectiveSettings(base: settings, mode: mode, metadata: item.metadata)
     }
 
     // MARK: Queue management
@@ -297,7 +335,7 @@ final class ImageJobCoordinator {
 
         let snapshot: (id: UUID, source: ImageInputSource, settings: ImageProcessSettings)?
         if let id = selectedID, let item = items.first(where: { $0.id == id }) {
-            snapshot = (id: id, source: item.source, settings: settings)
+            snapshot = (id: id, source: item.source, settings: settingsForItem(item))
         } else {
             snapshot = nil
         }
@@ -343,9 +381,12 @@ final class ImageJobCoordinator {
 
     @discardableResult
     func exportSingle(to url: URL) throws -> URL {
-        guard let id = selectedID else { throw ImageProcessorError.invalidImage }
-        let decoded = try decodedPayload(for: id)
-        let result = try ImageCodecBridge.process(decoded, settings: settings)
+        guard let id = selectedID,
+              let item = items.first(where: { $0.id == id }) else {
+            throw ImageProcessorError.invalidImage
+        }
+        let decoded = try decodedPayload(for: id, source: item.source)
+        let result = try ImageCodecBridge.process(decoded, settings: settingsForItem(item))
         do {
             try result.data.write(to: url, options: .atomic)
         } catch {
@@ -367,6 +408,7 @@ final class ImageJobCoordinator {
     ) {
         let snapshot = items
         let settings = self.settings
+        let mode = self.mode
         let total = snapshot.count
 
         batchLock.lock()
@@ -428,7 +470,15 @@ final class ImageJobCoordinator {
 
                 do {
                     let decoded = try ImageCodecBridge.decodeUprightRGBA(from: item.source)
-                    let result = try ImageCodecBridge.process(decoded, settings: settings)
+                    let itemSettings = Self.effectiveSettings(
+                        base: settings,
+                        mode: mode,
+                        metadata: item.metadata
+                    )
+                    let result = try ImageCodecBridge.process(
+                        decoded,
+                        settings: itemSettings
+                    )
 
                     let outputURL: URL = {
                         namingLock.lock()
@@ -436,8 +486,8 @@ final class ImageJobCoordinator {
                         let resolved = ImageCodecBridge.resolveUniqueOutputURL(
                             directory: directory,
                             sourceName: item.displayName,
-                            format: settings.format,
-                            suffix: settings.outputSuffix,
+                            format: itemSettings.format,
+                            suffix: itemSettings.outputSuffix,
                             fileExists: { name in
                                 reserved.contains(name)
                                     || FileManager.default.fileExists(

@@ -318,6 +318,7 @@ enum ToolConfigLoader {
             "order": 20,
             "enabled": true,
             "config": [
+                "defaultMode": "compress",
                 "defaultFormat": "jpeg",
                 "defaultQuality": 80,
                 "outputSuffix": "_compressed"
@@ -655,22 +656,30 @@ enum ToolIconKey {
 
 // MARK: - Image processor configuration
 
+/// Top-level workflow of the image tool. Compress keeps each source format;
+/// Convert forces one target format for the whole queue.
+enum ImageProcessorMode: String, CaseIterable {
+    case compress
+    case convert
+}
+
 enum ImageOutputFormat: String, CaseIterable {
     case jpeg
     case png
+    case webp
     case heic
     case tiff
     case bmp
     case gif
     case avif
 
-    /// Formats ImageIO can actually encode on this system. The baseline codecs
-    /// are always offered; HEIC / AVIF depend on the running macOS.
+    /// Formats the engine can encode on this system. JPEG / PNG / WebP / TIFF /
+    /// BMP / GIF are always offered; HEIC / AVIF depend on the running macOS.
     static func availableFormats() -> [ImageOutputFormat] {
         let identifiers = Set((CGImageDestinationCopyTypeIdentifiers() as? [String]) ?? [])
         return allCases.filter { format in
             switch format {
-            case .jpeg, .png, .tiff, .bmp, .gif:
+            case .jpeg, .png, .webp, .tiff, .bmp, .gif:
                 return true
             case .heic:
                 return identifiers.contains("public.heic")
@@ -680,18 +689,45 @@ enum ImageOutputFormat: String, CaseIterable {
             }
         }
     }
+
+    /// Convert-mode menu order, grouped by common use. The controller inserts a
+    /// separator after AVIF when both halves are present.
+    static func conversionMenuOrder() -> [ImageOutputFormat] {
+        let available = Set(availableFormats())
+        return [.jpeg, .png, .webp, .heic, .avif, .gif, .tiff, .bmp]
+            .filter { available.contains($0) }
+    }
+
+    /// Name shown in menus and summaries; deliberately no engine names.
+    var displayName: String {
+        switch self {
+        case .jpeg: return "JPEG"
+        case .png: return "PNG"
+        case .webp: return "WebP"
+        case .heic: return "HEIC"
+        case .tiff: return "TIFF"
+        case .bmp: return "BMP"
+        case .gif: return "GIF"
+        case .avif: return "AVIF"
+        }
+    }
 }
 
 struct ImageProcessorOptions: Equatable {
+    let defaultMode: ImageProcessorMode
     let defaultFormat: ImageOutputFormat
     let defaultQuality: Int
     let outputSuffix: String
 
+    static let fallbackMode: ImageProcessorMode = .compress
     static let fallbackFormat: ImageOutputFormat = .jpeg
     static let defaultQuality = 80
     static let defaultOutputSuffix = "_compressed"
 
     static func parse(_ config: ToolConfig) throws -> ImageProcessorOptions {
+        let mode = (config.options["defaultMode"] as? String)
+            .flatMap { ImageProcessorMode(rawValue: $0.lowercased()) } ?? fallbackMode
+
         let format: ImageOutputFormat
         if let raw = config.options["defaultFormat"] as? String,
            let parsed = ImageOutputFormat(rawValue: raw.lowercased()),
@@ -717,6 +753,7 @@ struct ImageProcessorOptions: Equatable {
             .map(sanitizeSuffix) ?? defaultOutputSuffix
 
         return ImageProcessorOptions(
+            defaultMode: mode,
             defaultFormat: format,
             defaultQuality: quality,
             outputSuffix: suffix
@@ -946,6 +983,7 @@ final class ToolPreferences {
         var imageDefaultFormat: [String: String] = [:]
         var imageDefaultQuality: [String: Int] = [:]
         var imageOutputSuffix: [String: String] = [:]
+        var imageDefaultMode: [String: String] = [:]
 
         enum CodingKeys: String, CodingKey {
             case showHidden, sort
@@ -953,6 +991,7 @@ final class ToolPreferences {
             case clipboardSortBy, clipboardPinTo, clipboardSuppressClearAlert
             case screenshotSaveDirectory, screenshotImageFormat, screenshotIncludeKuroCat
             case imageDefaultFormat, imageDefaultQuality, imageOutputSuffix
+            case imageDefaultMode
         }
 
         init() {}
@@ -990,6 +1029,9 @@ final class ToolPreferences {
             )) ?? [:]
             imageOutputSuffix = (try? container.decode(
                 [String: String].self, forKey: .imageOutputSuffix
+            )) ?? [:]
+            imageDefaultMode = (try? container.decode(
+                [String: String].self, forKey: .imageDefaultMode
             )) ?? [:]
         }
     }
@@ -1184,6 +1226,20 @@ final class ToolPreferences {
     }
 
     // MARK: Image processor overrides
+
+    func imageDefaultMode(
+        for id: String,
+        fallback: ImageProcessorMode
+    ) -> ImageProcessorMode {
+        guard let raw = loadOverrides().imageDefaultMode[id] else { return fallback }
+        return ImageProcessorMode(rawValue: raw) ?? fallback
+    }
+
+    func setImageDefaultMode(_ value: ImageProcessorMode, for id: String) {
+        var overrides = loadOverrides()
+        overrides.imageDefaultMode[id] = value.rawValue
+        save(overrides)
+    }
 
     func imageDefaultFormat(
         for id: String,

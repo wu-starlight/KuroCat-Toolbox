@@ -9,6 +9,16 @@ use exoquant::{
     ditherer, generate_palette, optimizer, Color, Histogram, Remapper, SimpleColorSpace,
 };
 
+/// Upper bound for histogram samples used to build a palette.
+const MAX_HISTOGRAM_SAMPLES: usize = 2_000_000;
+
+/// Uniform stride that keeps the palette histogram at or below
+/// [`MAX_HISTOGRAM_SAMPLES`]. Uses ceiling division so a 2,000,001-pixel image
+/// already samples every other pixel instead of building a full histogram.
+fn histogram_sample_step(pixel_count: usize) -> usize {
+    pixel_count.div_ceil(MAX_HISTOGRAM_SAMPLES).max(1)
+}
+
 /// Quantize RGBA8 to an indexed PNG-8 (`2..=256` colors) and run OxiPNG.
 ///
 /// Semi-transparent pixels are preserved: `exoquant`'s default color space
@@ -48,8 +58,44 @@ pub fn encode_png8_exoquant(
     // Clamp to the indexed-PNG legal range (2...256 colors).
     let num_colors = (max_colors as usize).clamp(2, 256);
     let colorspace = SimpleColorSpace::default();
-    let histogram: Histogram = colors.iter().cloned().collect();
-    let palette = generate_palette(&histogram, &colorspace, &optimizer::KMeans, num_colors);
+    // Very large images (4K screenshots and above) can spend several seconds
+    // building a full histogram. Cap the palette-building sample at ~2 MP with
+    // a uniform stride; remapping below still covers every pixel, so the drawn
+    // result keeps full resolution.
+    let sample_step = histogram_sample_step(pixel_count);
+    // Opaque pixels follow the stride, but transparent / semi-transparent
+    // pixels are always represented: if the stride happened to skip every
+    // alpha<255 pixel the palette would contain no alpha entry, no tRNS chunk
+    // would be written, and transparency would silently become opaque.
+    let transparent_count = colors.iter().filter(|color| color.a < 255).count();
+    let histogram: Histogram = if sample_step == 1 {
+        colors.iter().cloned().collect()
+    } else {
+        let alpha_step = histogram_sample_step(transparent_count);
+        colors
+            .iter()
+            .step_by(sample_step)
+            .chain(
+                colors
+                    .iter()
+                    .filter(|color| color.a < 255)
+                    .step_by(alpha_step),
+            )
+            .cloned()
+            .collect()
+    };
+    let mut palette =
+        generate_palette(&histogram, &colorspace, &optimizer::KMeans, num_colors);
+    // KMeans may still drop the alpha entry when opaque colors dominate.
+    if transparent_count > 0 && !palette.iter().any(|color| color.a < 255) {
+        if let Some(transparent) = colors.iter().find(|color| color.a < 255) {
+            if palette.is_empty() {
+                palette.push(transparent.clone());
+            } else {
+                palette[0] = transparent.clone();
+            }
+        }
+    }
     if palette.is_empty() {
         return Err("quantizer produced an empty palette".to_string());
     }
@@ -146,6 +192,115 @@ mod tests {
             }
         }
         data
+    }
+
+    #[test]
+    fn test_histogram_sample_step_caps_the_palette_sample() {
+        assert_eq!(histogram_sample_step(0), 1);
+        assert_eq!(histogram_sample_step(2_000_000), 1);
+        // Ceiling division: above the cap the stride grows immediately.
+        assert_eq!(histogram_sample_step(2_000_001), 2);
+        assert_eq!(histogram_sample_step(4_000_000), 2);
+        assert_eq!(histogram_sample_step(4_000_001), 3);
+        assert_eq!(histogram_sample_step(100_000_000), 50);
+    }
+
+    #[test]
+    fn test_sampled_histogram_keeps_transparency_outside_the_stride() {
+        // 1500 x 1335 = 2,002,500 px, so the opaque stride is 2. Place every
+        // transparent pixel on an odd index: the plain stride never samples
+        // one, which used to drop tRNS entirely.
+        let (w, h) = (1500usize, 1335usize);
+        let pixel_count = w * h;
+        let mut rgba = vec![0u8; pixel_count * 4];
+        for index in 0..pixel_count {
+            let i = index * 4;
+            if index % 2 == 1 {
+                // Odd pixels are fully transparent.
+                rgba[i] = 0;
+                rgba[i + 1] = 0;
+                rgba[i + 2] = 0;
+                rgba[i + 3] = 0;
+            } else {
+                let band = index % 16;
+                rgba[i] = (band * 15) as u8;
+                rgba[i + 1] = (255 - band * 11) as u8;
+                rgba[i + 2] = ((band * 29 + 17) % 256) as u8;
+                rgba[i + 3] = 255;
+            }
+        }
+
+        let indexed = encode_png8_exoquant(
+            &rgba,
+            w as u32,
+            h as u32,
+            16,
+            false,
+            PngLevel::Fast,
+        )
+        .expect("palette png");
+
+        let decoder = png::Decoder::new(std::io::Cursor::new(indexed.as_slice()));
+        let reader = decoder.read_info().expect("read png info");
+        assert!(
+            reader.info().trns.is_some(),
+            "sampled palette must still emit tRNS"
+        );
+
+        let decoded = image::load_from_memory(&indexed)
+            .expect("decode palette png")
+            .to_rgba8();
+        assert_eq!(
+            decoded.get_pixel(1, 0)[3],
+            0,
+            "transparent pixel outside the stride stays transparent"
+        );
+        assert_eq!(
+            decoded.get_pixel(0, 0)[3],
+            255,
+            "opaque pixel stays opaque"
+        );
+    }
+
+    #[test]
+    fn test_large_image_quantization_samples_the_histogram_but_remaps_every_pixel() {
+        // 1500 x 1335 = 2,002,500 px, just above the 2 MP sampling threshold.
+        let (w, h) = (1500usize, 1335usize);
+        let mut rgba = vec![0u8; w * h * 4];
+        for y in 0..h {
+            for x in 0..w {
+                let i = (y * w + x) * 4;
+                // Eight flat colors in large bands so the sampled histogram
+                // still represents every color used by the full image.
+                let band = ((x / 188) + (y / 167) * 4) % 8;
+                rgba[i] = (band * 31) as u8;
+                rgba[i + 1] = 255 - (band * 27) as u8;
+                rgba[i + 2] = ((band * 17 + 40) % 256) as u8;
+                rgba[i + 3] = if band == 7 { 128 } else { 255 };
+            }
+        }
+
+        let indexed = encode_png8_exoquant(
+            &rgba,
+            w as u32,
+            h as u32,
+            16,
+            false,
+            PngLevel::Fast,
+        )
+        .expect("large palette png");
+        let decoder = png::Decoder::new(std::io::Cursor::new(indexed.as_slice()));
+        let mut reader = decoder.read_info().expect("read info");
+        let mut buf = vec![0; reader.output_buffer_size()];
+        let frame = reader.next_frame(&mut buf).expect("decode indexed png");
+        assert_eq!((frame.width, frame.height), (w as u32, h as u32));
+
+        // The remap stage must touch the last row too, not only sampled rows.
+        let decoded = image::load_from_memory(&indexed)
+            .expect("decode palette png")
+            .to_rgba8();
+        let last = decoded.get_pixel(w as u32 - 1, h as u32 - 1);
+        assert!(last[0] != 0 || last[1] != 0 || last[2] != 0 || last[3] != 0);
     }
 
     #[test]

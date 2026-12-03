@@ -319,7 +319,8 @@ Windows / Linux 将按同一配置协议后续移植；图片处理的 `shared/i
 
 | 字段 | 默认 | 说明 |
 |---|---|---|
-| `defaultFormat` | `jpeg` | `jpeg` / `png` / `heic` / `tiff` / `bmp` / `gif` / `avif`（大小写不敏感）。当前系统 `ImageIO` 无法编码的格式（如旧系统上的 AVIF）回退 `jpeg`。 |
+| `defaultMode` | `compress` | `compress` / `convert`。`compress` 按每张原图格式压缩；`convert` 统一转为 `defaultFormat`。非法值回退 `compress`。 |
+| `defaultFormat` | `jpeg` | 转格式模式的默认目标格式：`jpeg` / `png` / `webp` / `heic` / `tiff` / `bmp` / `gif` / `avif`（大小写不敏感）。当前系统 `ImageIO` 无法编码的格式（如旧系统上的 AVIF）回退 `jpeg`；WebP 由内置静态 `libwebp` 编码，始终可用。 |
 | `defaultQuality` | `80` | 有损格式质量，钳制到 `1...100`；非整数回退 `80`。 |
 | `outputSuffix` | `_compressed` | 同扩展名导出时追加的后缀；清洗 `/`、`\` 与 `..`，最长 32 字符，允许为空。 |
 
@@ -333,6 +334,7 @@ Windows / Linux 将按同一配置协议后续移植；图片处理的 `shared/i
   "order": 20,
   "enabled": true,
   "config": {
+    "defaultMode": "compress",
     "defaultFormat": "jpeg",
     "defaultQuality": 80,
     "outputSuffix": "_compressed"
@@ -341,15 +343,19 @@ Windows / Linux 将按同一配置协议后续移植；图片处理的 `shared/i
 ```
 
 - **唤起方式**：点击 rail 图片按钮；把图片文件拖到 rail 按钮上直接进窗；全局快捷键（默认不预占，设置里自由录制）；菜单栏「🧰 工具」顶部动态工具项与「工具设置…」；窗口内拖放、`⌘V` 粘贴剪贴板图片/文件路径、顶部「+ 添加图片」。
-- **输入格式**：PNG / JPEG / HEIC / WebP / GIF / TIFF / BMP / AVIF（由 `ImageIO` 解码，EXIF Orientation 自动归正为直立 sRGB）。动图只处理首帧，界面显示「动图仅处理首帧」提示。支持多选、文件夹（仅扫一级，最多 200 张）和剪贴板位图。
+- **双模式**：右侧面板顶部 `[ 压缩 | 转格式 ]`。**压缩**模式自动保持每张原图格式（PNG 压 PNG、JPEG 压 JPEG、WebP 压 WebP、HEIC 压 HEIC、AVIF 压 AVIF），批量混合拖入时逐张按各自格式输出；BMP / TIFF / GIF / PSD / ICO 等不适合原格式压缩的源图回退为 PNG（有透明通道）或 JPEG，并在面板提示「当前源格式将按 PNG/JPEG 压缩输出」。**转格式**模式按用途排序 `JPEG / PNG / WebP / HEIC / AVIF` ─ 分割线 ─ `GIF / TIFF / BMP`，进入时使用高画质默认（有损质量 90、PNG 标准无损），批量统一转成目标格式。界面不再显示 `MozJPEG` / `OxiPNG` 等底层引擎名。
+- **输入格式**：PNG / JPEG / HEIC / HEIF / WebP / GIF / TIFF / TIF / BMP / AVIF / ICO / PSD（由 `ImageIO` 解码，EXIF Orientation 自动归正为直立 sRGB）。动图只处理首帧，界面显示「动图仅处理首帧」提示。支持多选、文件夹（仅扫一级，最多 200 张）和剪贴板位图。
 - **安全上限**：单文件 ≤ 100 MB、单边 ≤ 16384 px、总像素 ≤ 100 MP；超限在分配像素缓冲前拒绝并给出三语提示。
-- **输出格式**：JPEG（MozJPEG，progressive + trellis，质量 1–100）；PNG（OxiPNG 无损，优化级别「快速 / 标准 / 极限」对应预设 1 / 2 / 4；可勾选「减少调色板 (PNG-8)」用 ExoQuant 量化到 256 / 128 / 64 / 32 / 16 色并可选抖动，再由 OxiPNG 二次压缩）；TIFF / BMP / GIF（`image` crate）；HEIC / AVIF（macOS `ImageIO`，仅列表中存在可用编码器时提供）。所有输出统一归正方向并剥离 EXIF / GPS 等元数据。
+- **输出格式**：JPEG（MozJPEG，progressive + trellis，质量 1–100）；PNG（OxiPNG 无损，优化级别「快速 / 标准 / 极限」对应预设 1 / 2 / 4；可勾选「减少调色板 (PNG-8)」用 ExoQuant 量化到 256 / 128 / 64 / 32 / 16 色并默认抖动，再由 OxiPNG 二次压缩；大图直方图采样始终保留透明 / 半透明像素，不会丢失 `tRNS`）；WebP（静态链接的 Google `libwebp`，有损质量 1–100 或「WebP 无损」开关，完整保留透明通道）；TIFF / BMP / GIF（`image` crate）；HEIC / AVIF（macOS `ImageIO`，仅列表中存在可用编码器时提供）。所有输出统一归正方向并剥离 EXIF / GPS 等元数据。
 - **调整尺寸**：显式「像素 / 百分比 / 最大边」三模式；像素模式可锁定纵横比并按 `宽 × 高` 边界盒等比装入；百分比快捷 25% / 50% / 75%，最大边快捷 1920 / 1280 / 1080；默认「不放大原图」；采样算法 Lanczos3 / Catmull-Rom / Bilinear / Nearest。
-- **分屏对比**：左侧原图、右侧由真实编码字节再解码得到的压缩结果；拖动分割线、适应窗口 / 1:1 / 缩放、平移，透明图显示棋盘格；底部实时显示前后格式、尺寸、体积与增减百分比。参数变化经 150ms 防抖后后台重编码，旧的过期任务（generation 不匹配）自动丢弃，拖分割线与缩放不会触发重编码。
+- **快速旋转**：顶栏 `↺` / `↻` 按 90° 逆时针 / 顺时针旋转（`KuroProcessOptions.rotate_quarter_turns`，0–3），旋转在缩放前执行；左侧原图同步旋转，宽高输入与输出尺寸在 90°/270° 时正确对调，预览、复制、保存与批量导出一致。
+- **预览底色**：顶栏「底色」紧凑下拉可切换棋盘格 / 白色 / 黑色 / 深灰；纯色同步给画布外围着色，切换时弹出使用提示，不透明图也能得到反馈。仅影响画布预览，不改变导出的透明通道或透明底色参数。
+- **分屏对比**：左侧原图、右侧由真实编码字节再解码得到的压缩结果；**整条竖直分屏线在任意高度均可拖动**（不再只限中间圆球），适应窗口 / 1:1 / 缩放、平移；画布显式裁剪到自身边界并置于不透明顶栏 / 右侧面板之下，放大平移不会覆盖其他界面。底部实时显示前后格式、尺寸、体积与增减百分比。参数变化经 150ms 防抖后后台重编码，旧的过期任务（generation 不匹配）自动丢弃，拖分割线与缩放不会触发重编码。
 - **批量流程**：加载 ≥2 张图时底部自动展开缩略图队列条，点击切换主画布，可追加 / 移除 / 清空；在单图上调好参数后「全部应用并导出」选择目标文件夹，后台最多 2 个并发任务逐张处理，显示进度条并支持取消。完成弹窗（全部成功或部分失败）汇总成功 / 失败数与失败原因、原图 / 输出总体积、带符号的总节省，并提供「在 Finder 中显示 / Show in Finder / Показать в Finder」定位全部输出文件。
-- **导出安全**：绝不静默覆盖原文件。保存（`⌘S`）与批量导出使用同一命名规则：目标扩展名与原扩展名相同（`jpg` / `jpeg` 视为相同）时默认 `<原名><outputSuffix>.<扩展名>`，后缀不以 `_` / `-` 开头时自动补 `_`；扩展名改变时默认 `<原名>.<新扩展名>`；冲突自动编号 `_1`、`_2`… 保存面板还会阻止直接选中原文件路径，并用 `resolvingSymlinksInPath` + 大小写不敏感比较 + `fileResourceIdentifier` 文件标识拦截大小写变体、符号链接或硬链接别名。批量导出在锁内预占文件名，同一批次不会互相覆盖。复制图片（`⌘C`）写入剪贴板并弹出体积提示。
-- **窗口**：默认 `880×580`、最小 `720×480` 的独立原生窗口；标题栏「📌 置顶」切换 `.floating` / `.normal`；非模态，打开期间 rail 仍可用（仅文件选择面板弹出时暂停）。
-- **设置 → 工具**：选中图片处理时可调整「启用」、默认输出格式、默认质量（1–100）、默认导出后缀与全局快捷键；偏好存入 `UserDefaults`，不回写 JSON。菜单栏「🧰 工具」会列出已启用的图片处理工具作为直接入口。
+- **导出安全**：绝不静默覆盖原文件。保存（`⌘S`）与批量导出使用同一命名规则：目标扩展名与原扩展名相同（`jpg` / `jpeg` 视为相同）时默认 `<原名><outputSuffix>.<扩展名>`，后缀不以 `_` / `-` 开头时自动补 `_`；扩展名改变时默认 `<原名>.<新扩展名>`；冲突自动编号 `_1`、`_2`… 保存面板还会阻止直接选中原文件路径，并用 `resolvingSymlinksInPath` + 大小写不敏感比较 + `fileResourceIdentifier` 文件标识拦截大小写变体、符号链接或硬链接别名。批量导出在锁内预占文件名，同一批次不会互相覆盖。
+- **复制与缓存**：`⌘C` 复制真实压缩字节（按目标格式写入对应 UTType，并附加按需生成的 TIFF 位图表示以兼容只读位图的应用，避免每次复制都编码数百 MB 的未压缩位图），不再写入未压缩 NSImage；复制、保存优先复用最近一次匹配 `(选中项, 设置)` 的预览编码结果，避免 OxiPNG 极限模式重复耗时。
+- **窗口**：默认 `880×580`、最小 `720×480` 的独立原生窗口；标题栏置顶按钮使用 SF Symbol `pin` / `pin.fill`（无 emoji），已置顶时带强调色浅底、描边与「已置顶」文案，未置顶时为中性「置顶」态；非模态，打开期间 rail 仍可用（仅文件选择面板弹出时暂停）。
+- **设置 → 工具**：选中图片处理时可调整「启用」、默认模式（压缩 / 转格式）、转格式默认格式、默认质量（1–100）、默认导出后缀与全局快捷键；偏好存入 `UserDefaults`，不回写 JSON。菜单栏「🧰 工具」会列出已启用的图片处理工具作为直接入口。
 - **隐私与资源**：100% 本地处理，不发起网络请求、不新增系统权限；选中图只解码一次，画布原图与预览共用同一份 RGBA 缓存（provider 直接引用，不复制）；队列项仅保留 96×96 缩略图与元信息；关闭窗口会取消在途任务、清空队列与全尺寸缓存。
 - **Rust 命名模块**：`shared/image-core/src/naming.rs` 目前是引擎内部保留实现，为未来 Windows / Linux 原生壳复用而维护；macOS Swift 端（含 x86_64，无 Rust）仍使用 `ImageCodecBridge.resolveUniqueOutputURL` 等 Swift 实现作为权威逻辑，并有意与 `naming.rs` 的规则保持镜像一致（同一扩展名加后缀、冲突编号、后缀清洗）。
-- **许可**：引擎使用 MozJPEG（BSD / IJG / Zlib）、OxiPNG（MIT）、ExoQuant（MIT）、fast_image_resize（MIT / Apache-2.0）、image（MIT / Apache-2.0）与 png（MIT / Apache-2.0），不含 GPL / LGPL 或 `libimagequant`；完整声明见 `THIRD_PARTY_NOTICES.md`。
+- **许可**：引擎使用 MozJPEG（BSD / IJG / Zlib）、OxiPNG（MIT）、ExoQuant（MIT）、`webp`（MIT / Apache-2.0）与静态内置的 Google `libwebp`（BSD-3-Clause，`libwebp-sys` 以 `cc` 编译进静态库，绝不链接 Homebrew `.dylib`）、fast_image_resize（MIT / Apache-2.0）、image（MIT / Apache-2.0）与 png（MIT / Apache-2.0），不含 GPL / LGPL 或 `libimagequant`；完整声明见 `THIRD_PARTY_NOTICES.md`。

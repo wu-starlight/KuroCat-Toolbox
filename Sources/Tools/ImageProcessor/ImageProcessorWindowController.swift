@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import ImageIO
 import UniformTypeIdentifiers
 
 // MARK: - Window
@@ -20,6 +21,24 @@ private final class ImageProcessorWindow: NSWindow {
 /// A top-left-origin document view for the inspector scroll view.
 private final class ImageProcessorFlippedView: NSView {
     override var isFlipped: Bool { true }
+}
+
+/// Opaque semantic pane background. A plain NSView would let a zoomed image
+/// (which paints outside its bounds on macOS 14+) show through.
+private final class OpaquePaneView: NSView {
+    var backgroundColor: NSColor = .windowBackgroundColor {
+        didSet { needsDisplay = true }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        backgroundColor.setFill()
+        NSBezierPath(rect: bounds).fill()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
 }
 
 // MARK: - Controller
@@ -48,6 +67,7 @@ final class ImageProcessorWindowController: NSWindowController, NSWindowDelegate
     // Canvas and queue.
     private let canvas = SplitCompareCanvasView()
     private let queueStrip = BatchQueueStripView()
+    private let queueSeparator = NSBox()
     private var stripHeightConstraint: NSLayoutConstraint?
 
     // Top bar.
@@ -56,12 +76,19 @@ final class ImageProcessorWindowController: NSWindowController, NSWindowDelegate
     private let fitButton = NSButton()
     private let actualSizeButton = NSButton()
     private let zoomLabel = NSTextField(labelWithString: "100%")
+    private let rotateLeftButton = NSButton()
+    private let rotateRightButton = NSButton()
+    private let backgroundLabel = NSTextField(labelWithString: "")
+    private let backgroundPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private let pinButton = NSButton()
 
     // Inspector.
     private let inspectorScrollView = NSScrollView()
     private let inspectorStack = NSStackView()
+    private let modeControl = NSSegmentedControl()
+    private let formatSectionLabel = NSTextField(labelWithString: "")
     private let formatPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let sourceFormatHint = NSTextField(labelWithString: "")
     private let qualityRow = NSStackView()
     private let qualitySlider = NSSlider()
     private let qualityValueLabel = NSTextField(labelWithString: "")
@@ -70,6 +97,7 @@ final class ImageProcessorWindowController: NSWindowController, NSWindowDelegate
     private let reducePaletteCheckbox = NSButton()
     private let colorsPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private let ditherCheckbox = NSButton()
+    private let webpLosslessCheckbox = NSButton()
     private let matteSection = NSStackView()
     private let matteWhiteButton = NSButton()
     private let matteBlackButton = NSButton()
@@ -107,6 +135,21 @@ final class ImageProcessorWindowController: NSWindowController, NSWindowDelegate
     private var isBatchExporting = false
     private var batchSessionID: UUID?
     private var lastNonNoneResizeMode: ImageResizeMode = .pixels
+    /// Quality used by compress mode, preserved while convert mode borrows the
+    /// shared quality value for its high-quality default.
+    private var compressQuality: Int = 80
+
+    /// Last successful preview, reused by copy / save / drag-out so OxiPNG
+    /// extreme mode is not run twice for the same selection and settings.
+    private struct ProcessedCacheKey: Equatable {
+        let id: UUID
+        let settings: ImageProcessSettings
+    }
+    private var cachedProcessed: ProcessedImageResult?
+    private var cachedProcessedKey: ProcessedCacheKey?
+    /// Keeps the lazy TIFF pasteboard provider alive across the copy. The
+    /// pasteboard item may not retain its data provider.
+    private static var pasteboardTIFFProviders: [ImageTIFFPasteboardProvider] = []
 
     private enum FieldTag {
         static let width = 100
@@ -155,8 +198,10 @@ final class ImageProcessorWindowController: NSWindowController, NSWindowDelegate
     }
 
     private func configureSettings() {
+        coordinator.mode = defaults.defaultMode
         coordinator.settings.format = defaults.defaultFormat
         coordinator.settings.quality = min(100, max(1, defaults.defaultQuality))
+        compressQuality = coordinator.settings.quality
         coordinator.settings.outputSuffix = defaults.outputSuffix
         coordinator.settings.noUpscale = true
         coordinator.settings.lockAspect = true
@@ -238,14 +283,22 @@ final class ImageProcessorWindowController: NSWindowController, NSWindowDelegate
     private func clearQueue() {
         originalLoadGeneration &+= 1
         coordinator.clearAll()
+        coordinator.settings.targetWidth = 0
+        coordinator.settings.targetHeight = 0
+        coordinator.settings.maxEdge = 0
+        coordinator.settings.rotateQuarterTurns = 0
         currentOriginalImage = nil
         currentProcessedImage = nil
+        cachedProcessed = nil
+        cachedProcessedKey = nil
         resetBatchUI()
         canvas.setImages(original: nil, processed: nil)
         canvas.setEmptyState(true)
         canvas.setAnimatedWarning(false)
         canvas.setComparisonSummary(text: "", isSmaller: nil)
         canvas.setLoading(false)
+        updateResizeFieldsForActiveItem()
+        updateFormatVisibility()
         refreshQueueUI()
     }
 
@@ -269,6 +322,8 @@ final class ImageProcessorWindowController: NSWindowController, NSWindowDelegate
         coordinator.clearAll()
         currentOriginalImage = nil
         currentProcessedImage = nil
+        cachedProcessed = nil
+        cachedProcessedKey = nil
         resetBatchUI()
         canvas.setImages(original: nil, processed: nil)
         canvas.setEmptyState(true)
@@ -277,6 +332,7 @@ final class ImageProcessorWindowController: NSWindowController, NSWindowDelegate
         canvas.setLoading(false)
         queueStrip.update(items: [], selectedID: nil)
         queueStrip.isHidden = true
+        queueSeparator.isHidden = true
         stripHeightConstraint?.constant = 0
         batchButton.isHidden = true
         window?.contentView?.layoutSubtreeIfNeeded()
@@ -311,11 +367,15 @@ final class ImageProcessorWindowController: NSWindowController, NSWindowDelegate
         guard let item = activeItem else {
             currentOriginalImage = nil
             currentProcessedImage = nil
+            cachedProcessed = nil
+            cachedProcessedKey = nil
             canvas.setImages(original: nil, processed: nil)
             canvas.setEmptyState(true)
             canvas.setAnimatedWarning(false)
             canvas.setComparisonSummary(text: "", isSmaller: nil)
             canvas.setLoading(false)
+            updateResizeFieldsForActiveItem()
+            updateFormatVisibility()
             return
         }
 
@@ -323,12 +383,15 @@ final class ImageProcessorWindowController: NSWindowController, NSWindowDelegate
         let isAnimated = item.metadata.isAnimated
         currentOriginalImage = nil
         currentProcessedImage = nil
+        cachedProcessed = nil
+        cachedProcessedKey = nil
         canvas.setImages(original: nil, processed: nil)
         canvas.setEmptyState(false)
         canvas.setAnimatedWarning(isAnimated)
         canvas.setComparisonSummary(text: "", isSmaller: nil)
         canvas.setLoading(true)
         updateResizeFieldsForActiveItem()
+        updateFormatVisibility()
 
         let id = item.id
         let coordinator = self.coordinator
@@ -356,6 +419,7 @@ final class ImageProcessorWindowController: NSWindowController, NSWindowDelegate
     }
 
     private func applyCanvasImages() {
+        canvas.setOriginalRotation(coordinator.settings.rotateQuarterTurns)
         canvas.setImages(original: currentOriginalImage, processed: currentProcessedImage)
     }
 
@@ -404,7 +468,11 @@ final class ImageProcessorWindowController: NSWindowController, NSWindowDelegate
     // MARK: Preview
 
     private func schedulePreview() {
-        guard let scheduledID = coordinator.selectedID, activeItem != nil else { return }
+        guard let item = activeItem, let scheduledID = coordinator.selectedID else { return }
+        // Any settings or selection change invalidates the copy/save cache.
+        cachedProcessed = nil
+        cachedProcessedKey = nil
+        let scheduledSettings = coordinator.settingsForItem(item)
         canvas.setLoading(true)
         coordinator.schedulePreview { [weak self] result in
             DispatchQueue.main.async {
@@ -420,19 +488,32 @@ final class ImageProcessorWindowController: NSWindowController, NSWindowDelegate
                     self.canvas.setComparisonSummary(text: "", isSmaller: nil)
                     return
                 }
+                self.cachedProcessed = result
+                self.cachedProcessedKey = ProcessedCacheKey(
+                    id: scheduledID,
+                    settings: scheduledSettings
+                )
                 self.currentProcessedImage = result.previewImage
                 self.applyCanvasImages()
-                self.updateComparisonSummary(result)
+                self.updateComparisonSummary(result, settings: scheduledSettings)
             }
         }
     }
 
-    private func updateComparisonSummary(_ result: ProcessedImageResult) {
+    private func updateComparisonSummary(
+        _ result: ProcessedImageResult,
+        settings: ImageProcessSettings
+    ) {
         guard let item = activeItem else { return }
+        // Use the rotation that produced this preview, not a newer setting
+        // that may have arrived while the completion sat on the main queue.
+        let swapped = ((settings.rotateQuarterTurns % 4) + 4) % 4 % 2 == 1
+        let srcWidth = swapped ? item.metadata.pixelHeight : item.metadata.pixelWidth
+        let srcHeight = swapped ? item.metadata.pixelWidth : item.metadata.pixelHeight
         let formatted = ImageSizeDeltaFormatter.format(
             originalBytes: item.metadata.fileBytes,
             outputBytes: result.data.count,
-            srcSize: (item.metadata.pixelWidth, item.metadata.pixelHeight),
+            srcSize: (srcWidth, srcHeight),
             dstSize: (result.width, result.height),
             srcFormat: item.metadata.sourceFormatLabel,
             dstFormat: result.format
@@ -539,49 +620,84 @@ final class ImageProcessorWindowController: NSWindowController, NSWindowDelegate
 
     // MARK: Copy
 
+    /// Runs the encoder for `item`/`settings`, reusing the last matching
+    /// preview result instead of re-encoding (expensive for PNG extreme).
+    private func processedResult(
+        for item: ImageQueueItem,
+        settings: ImageProcessSettings,
+        completion: @escaping (Result<ProcessedImageResult, Error>) -> Void
+    ) {
+        if let cached = cachedProcessed,
+           let key = cachedProcessedKey,
+           key.id == item.id,
+           key.settings == settings {
+            completion(.success(cached))
+            return
+        }
+        let source = item.source
+        let id = item.id
+        let coordinator = self.coordinator
+        workQueue.async {
+            let result: Result<ProcessedImageResult, Error>
+            do {
+                let decoded = try coordinator.decodedPayload(for: id, source: source)
+                result = .success(try ImageCodecBridge.process(decoded, settings: settings))
+            } catch {
+                result = .failure(error)
+            }
+            DispatchQueue.main.async { completion(result) }
+        }
+    }
+
     private func copyProcessedImage() {
         guard let item = activeItem else {
             toast(L("请先添加图片", "Add an image first", "Сначала добавьте изображение"))
             return
         }
-        let source = item.source
-        let settings = coordinator.settings
+        let settings = coordinator.settingsForItem(item)
         let originalBytes = item.metadata.fileBytes
 
-        workQueue.async { [weak self] in
-            let result: Result<ProcessedImageResult, Error>
-            do {
-                let decoded = try ImageCodecBridge.decodeUprightRGBA(from: source)
-                result = .success(try ImageCodecBridge.process(decoded, settings: settings))
-            } catch {
-                result = .failure(error)
-            }
-            DispatchQueue.main.async {
-                guard let self else { return }
-                switch result {
-                case .success(let processed):
-                    let image = NSImage(
-                        cgImage: processed.previewImage,
-                        size: NSSize(width: processed.width, height: processed.height)
+        processedResult(for: item, settings: settings) { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .success(let processed):
+                let pasteboard = NSPasteboard.general
+                pasteboard.clearContents()
+                let pasteboardItem = NSPasteboardItem()
+                if let type = ImageCodecBridge.pasteboardType(for: processed.format) {
+                    pasteboardItem.setData(
+                        processed.data,
+                        forType: NSPasteboard.PasteboardType(type.identifier)
                     )
-                    let pasteboard = NSPasteboard.general
-                    pasteboard.clearContents()
-                    pasteboard.writeObjects([image])
-                    let size = Self.byteText(processed.data.count)
-                    let detail = Self.reductionText(
-                        originalBytes: originalBytes,
-                        outputBytes: processed.data.count
-                    )
-                    self.toast(detail == nil
-                        ? L("已复制图片 · \(size)", "Copied image · \(size)", "Изображение скопировано · \(size)")
-                        : L(
-                            "已复制图片 · \(size) \(detail!)",
-                            "Copied image · \(size) \(detail!)",
-                            "Изображение скопировано · \(size) \(detail!)"
-                        ))
-                case .failure(let error):
-                    self.toast(error.localizedDescription)
                 }
+                // Universal bitmap representation for apps that only read
+                // NSImage / TIFF. Build it lazily: a 100 MP TIFF is hundreds
+                // of MB and most readers use the real encoded bytes.
+                let tiffProvider = ImageTIFFPasteboardProvider(
+                    image: processed.previewImage
+                )
+                if pasteboardItem.setDataProvider(tiffProvider, forTypes: [.tiff]) {
+                    Self.pasteboardTIFFProviders = [tiffProvider]
+                } else if let tiff = ImageTIFFPasteboardProvider.tiffData(
+                    for: processed.previewImage
+                ) {
+                    pasteboardItem.setData(tiff, forType: .tiff)
+                }
+                pasteboard.writeObjects([pasteboardItem])
+                let size = Self.byteText(processed.data.count)
+                let detail = Self.reductionText(
+                    originalBytes: originalBytes,
+                    outputBytes: processed.data.count
+                )
+                self.toast(detail == nil
+                    ? L("已复制图片 · \(size)", "Copied image · \(size)", "Изображение скопировано · \(size)")
+                    : L(
+                        "已复制图片 · \(size) \(detail!)",
+                        "Copied image · \(size) \(detail!)",
+                        "Изображение скопировано · \(size) \(detail!)"
+                    ))
+            case .failure(let error):
+                self.toast(error.localizedDescription)
             }
         }
     }
@@ -594,7 +710,7 @@ final class ImageProcessorWindowController: NSWindowController, NSWindowDelegate
             return
         }
 
-        let settings = coordinator.settings
+        let settings = coordinator.settingsForItem(item)
         let directory = Self.defaultDirectory(for: item)
         let suggested = suggestedFilename(for: item, directory: directory, settings: settings)
 
@@ -631,24 +747,31 @@ final class ImageProcessorWindowController: NSWindowController, NSWindowDelegate
             )
         }
 
-        let source = item.source
         let destination = url
-        workQueue.async { [weak self] in
-            do {
-                let decoded = try ImageCodecBridge.decodeUprightRGBA(from: source)
-                let result = try ImageCodecBridge.process(decoded, settings: settings)
-                try result.data.write(to: destination, options: .atomic)
-                DispatchQueue.main.async {
-                    self?.toast(L(
-                        "已保存 \(destination.lastPathComponent)",
-                        "Saved \(destination.lastPathComponent)",
-                        "Сохранено: \(destination.lastPathComponent)"
-                    ))
+        processedResult(for: item, settings: settings) { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .success(let processed):
+                // Even a cached preview can be tens of MB: keep the disk write
+                // off the main thread.
+                self.workQueue.async {
+                    do {
+                        try processed.data.write(to: destination, options: .atomic)
+                        DispatchQueue.main.async {
+                            self.toast(L(
+                                "已保存 \(destination.lastPathComponent)",
+                                "Saved \(destination.lastPathComponent)",
+                                "Сохранено: \(destination.lastPathComponent)"
+                            ))
+                        }
+                    } catch {
+                        DispatchQueue.main.async {
+                            self.toast(error.localizedDescription)
+                        }
+                    }
                 }
-            } catch {
-                DispatchQueue.main.async {
-                    self?.toast(error.localizedDescription)
-                }
+            case .failure(let error):
+                self.toast(error.localizedDescription)
             }
         }
     }
@@ -780,9 +903,29 @@ final class ImageProcessorWindowController: NSWindowController, NSWindowDelegate
         cancelButton.isHidden = true
         refreshQueueUI()
 
-        let savedText = Self.signedByteText(summary.totalSavedBytes)
+        let savedText = Self.byteText(abs(summary.totalSavedBytes))
         let originalText = Self.byteText(summary.totalOriginalBytes)
         let outputText = Self.byteText(summary.totalOutputBytes)
+        let volumeLine: String
+        if summary.totalSavedBytes > 0 {
+            volumeLine = L(
+                "共节省 \(savedText)（原图 \(originalText) → 输出 \(outputText)）",
+                "Saved \(savedText) in total (original \(originalText) → output \(outputText))",
+                "Всего сэкономлено \(savedText) (исходно \(originalText) → вывод \(outputText))"
+            )
+        } else if summary.totalSavedBytes < 0 {
+            volumeLine = L(
+                "共增加 \(savedText)（原图 \(originalText) → 输出 \(outputText)）",
+                "Increased by \(savedText) in total (original \(originalText) → output \(outputText))",
+                "Всего увеличено на \(savedText) (исходно \(originalText) → вывод \(outputText))"
+            )
+        } else {
+            volumeLine = L(
+                "总体积持平（原图 \(originalText) → 输出 \(outputText)）",
+                "Total size unchanged (original \(originalText) → output \(outputText))",
+                "Общий размер не изменился (исходно \(originalText) → вывод \(outputText))"
+            )
+        }
 
         let alert = NSAlert()
         alert.alertStyle = summary.failed > 0 ? .warning : .informational
@@ -793,11 +936,7 @@ final class ImageProcessorWindowController: NSWindowController, NSWindowDelegate
                 "\(summary.succeeded) succeeded, \(summary.failed) failed.",
                 "Успешно: \(summary.succeeded), ошибок: \(summary.failed)."
             ),
-            L(
-                "总节省：\(savedText)（原图 \(originalText) → 输出 \(outputText)）",
-                "Total saved: \(savedText) (original \(originalText) → output \(outputText))",
-                "Всего сэкономлено: \(savedText) (исходно \(originalText) → вывод \(outputText))"
-            ),
+            volumeLine,
             L(
                 "导出到：\(directory.path)",
                 "Exported to: \(directory.path)",
@@ -819,7 +958,9 @@ final class ImageProcessorWindowController: NSWindowController, NSWindowDelegate
                 "Показать в Finder"
             ))
         }
+        isModalPanelActive = true
         let response = alert.runModal()
+        isModalPanelActive = false
         if response == .alertSecondButtonReturn, !summary.outputURLs.isEmpty {
             NSWorkspace.shared.activateFileViewerSelecting(summary.outputURLs)
         }
@@ -830,6 +971,7 @@ final class ImageProcessorWindowController: NSWindowController, NSWindowDelegate
 
         let showStrip = coordinator.items.count >= 2
         queueStrip.isHidden = !showStrip
+        queueSeparator.isHidden = !showStrip
         stripHeightConstraint?.constant = showStrip
             ? BatchQueueStripView.preferredHeight
             : 0
@@ -840,6 +982,20 @@ final class ImageProcessorWindowController: NSWindowController, NSWindowDelegate
             "Apply to All & Export (\(coordinator.items.count))",
             "Применить ко всем и экспортировать (\(coordinator.items.count))"
         )
+
+        // An empty queue must not carry the previous image's sizing state
+        // into the next one, whether it was cleared or its last tile removed.
+        if coordinator.items.isEmpty {
+            coordinator.settings.targetWidth = 0
+            coordinator.settings.targetHeight = 0
+            coordinator.settings.maxEdge = 0
+            coordinator.settings.scalePercent = 100
+            coordinator.settings.rotateQuarterTurns = 0
+        }
+        let hasImage = !coordinator.items.isEmpty
+        rotateLeftButton.isEnabled = hasImage
+        rotateRightButton.isEnabled = hasImage
+
         canvas.setEmptyState(coordinator.items.isEmpty)
         window?.contentView?.layoutSubtreeIfNeeded()
     }
@@ -859,8 +1015,29 @@ final class ImageProcessorWindowController: NSWindowController, NSWindowDelegate
     private func updatePinButton() {
         let pinned = ToolPreferences.shared.imageWindowPinned
         pinButton.state = pinned ? .on : .off
-        pinButton.title = L("📌 置顶", "📌 Pin", "📌 Закрепить")
+        pinButton.title = pinned
+            ? L("已置顶", "Pinned", "Закреплено")
+            : L("置顶", "Pin", "Закрепить")
+        let symbol = pinned ? "pin.fill" : "pin"
+        pinButton.image = NSImage(
+            systemSymbolName: symbol,
+            accessibilityDescription: pinButton.title
+        )
+        pinButton.contentTintColor = pinned ? .controlAccentColor : .labelColor
+        pinButton.bezelColor = pinned
+            ? NSColor.controlAccentColor.withAlphaComponent(0.28)
+            : nil
         pinButton.toolTip = L("保持窗口在最前面", "Keep the window on top", "Держать окно поверх других")
+
+        pinButton.wantsLayer = true
+        pinButton.layer?.cornerRadius = 6
+        pinButton.layer?.borderWidth = pinned ? 1 : 0
+        pinButton.layer?.borderColor = pinned
+            ? NSColor.controlAccentColor.withAlphaComponent(0.55).cgColor
+            : nil
+        pinButton.layer?.backgroundColor = pinned
+            ? NSColor.controlAccentColor.withAlphaComponent(0.14).cgColor
+            : nil
     }
 
     // MARK: Toast / formatting
@@ -871,17 +1048,6 @@ final class ImageProcessorWindowController: NSWindowController, NSWindowDelegate
 
     private static func byteText(_ bytes: Int) -> String {
         ByteCountFormatter.string(fromByteCount: Int64(max(0, bytes)), countStyle: .file)
-    }
-
-    /// Signed size delta for the completion summary: positive means the batch
-    /// saved space, negative means it grew.
-    private static func signedByteText(_ bytes: Int) -> String {
-        guard bytes != 0 else { return "0" }
-        let magnitude = ByteCountFormatter.string(
-            fromByteCount: Int64(abs(bytes)),
-            countStyle: .file
-        )
-        return bytes > 0 ? "+\(magnitude)" : "-\(magnitude)"
     }
 
     private static func reductionText(originalBytes: Int, outputBytes: Int) -> String? {
@@ -898,14 +1064,23 @@ final class ImageProcessorWindowController: NSWindowController, NSWindowDelegate
         let root = NSView()
         window.contentView = root
 
-        let topBar = NSView()
+        let topBar = OpaquePaneView()
+        topBar.backgroundColor = .underPageBackgroundColor
         topBar.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(topBar)
+
+        let topSeparator = NSBox()
+        topSeparator.boxType = .separator
+        topSeparator.translatesAutoresizingMaskIntoConstraints = false
+        // Inside the opaque bar, otherwise the later-added leftPane/inspector
+        // cover the 1 px line at the bar's bottom edge.
+        topBar.addSubview(topSeparator)
 
         configureTopBar()
 
         let leading = NSStackView(views: [
-            addButton, pasteButton, fitButton, actualSizeButton, zoomLabel
+            addButton, pasteButton, fitButton, actualSizeButton, zoomLabel,
+            rotateLeftButton, rotateRightButton, backgroundLabel, backgroundPopup
         ])
         leading.orientation = .horizontal
         leading.alignment = .centerY
@@ -925,13 +1100,24 @@ final class ImageProcessorWindowController: NSWindowController, NSWindowDelegate
         leftPane.addSubview(canvas)
         leftPane.addSubview(queueStrip)
 
+        queueSeparator.boxType = .separator
+        queueSeparator.translatesAutoresizingMaskIntoConstraints = false
+        leftPane.addSubview(queueSeparator)
+        queueSeparator.isHidden = true
+
         let stripHeight = queueStrip.heightAnchor.constraint(equalToConstant: 0)
         stripHeightConstraint = stripHeight
         queueStrip.isHidden = true
 
-        let inspector = NSView()
+        let inspector = OpaquePaneView()
+        inspector.backgroundColor = .windowBackgroundColor
         inspector.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(inspector)
+
+        let inspectorSeparator = NSBox()
+        inspectorSeparator.boxType = .separator
+        inspectorSeparator.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(inspectorSeparator)
 
         buildInspector(in: inspector)
 
@@ -941,6 +1127,11 @@ final class ImageProcessorWindowController: NSWindowController, NSWindowDelegate
             topBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             topBar.heightAnchor.constraint(equalToConstant: 44),
 
+            topSeparator.bottomAnchor.constraint(equalTo: topBar.bottomAnchor),
+            topSeparator.leadingAnchor.constraint(equalTo: topBar.leadingAnchor),
+            topSeparator.trailingAnchor.constraint(equalTo: topBar.trailingAnchor),
+            topSeparator.heightAnchor.constraint(equalToConstant: 1),
+
             leading.leadingAnchor.constraint(equalTo: topBar.leadingAnchor, constant: 12),
             leading.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
             pinButton.trailingAnchor.constraint(equalTo: topBar.trailingAnchor, constant: -12),
@@ -949,12 +1140,24 @@ final class ImageProcessorWindowController: NSWindowController, NSWindowDelegate
             leftPane.topAnchor.constraint(equalTo: topBar.bottomAnchor),
             leftPane.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             leftPane.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            // Without a minimum the canvas side is ambiguous: the first
+            // window layout collapses it to ~0 and the window shrinks to the
+            // inspector's 257 pt instead of the designed 880 pt.
+            leftPane.widthAnchor.constraint(
+                greaterThanOrEqualToConstant: Self.minimumSize.width
+                    - Self.inspectorWidth - 1
+            ),
 
             inspector.topAnchor.constraint(equalTo: topBar.bottomAnchor),
             inspector.leadingAnchor.constraint(equalTo: leftPane.trailingAnchor),
             inspector.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             inspector.bottomAnchor.constraint(equalTo: root.bottomAnchor),
             inspector.widthAnchor.constraint(equalToConstant: Self.inspectorWidth),
+
+            inspectorSeparator.leadingAnchor.constraint(equalTo: inspector.leadingAnchor),
+            inspectorSeparator.topAnchor.constraint(equalTo: topBar.bottomAnchor),
+            inspectorSeparator.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            inspectorSeparator.widthAnchor.constraint(equalToConstant: 1),
 
             canvas.topAnchor.constraint(equalTo: leftPane.topAnchor),
             canvas.leadingAnchor.constraint(equalTo: leftPane.leadingAnchor),
@@ -963,6 +1166,10 @@ final class ImageProcessorWindowController: NSWindowController, NSWindowDelegate
             queueStrip.leadingAnchor.constraint(equalTo: leftPane.leadingAnchor),
             queueStrip.trailingAnchor.constraint(equalTo: leftPane.trailingAnchor),
             queueStrip.bottomAnchor.constraint(equalTo: leftPane.bottomAnchor),
+            queueSeparator.leadingAnchor.constraint(equalTo: leftPane.leadingAnchor),
+            queueSeparator.trailingAnchor.constraint(equalTo: leftPane.trailingAnchor),
+            queueSeparator.bottomAnchor.constraint(equalTo: queueStrip.topAnchor),
+            queueSeparator.heightAnchor.constraint(equalToConstant: 1),
             stripHeight
         ])
 
@@ -1036,9 +1243,43 @@ final class ImageProcessorWindowController: NSWindowController, NSWindowDelegate
         pinButton.bezelStyle = .rounded
         pinButton.controlSize = .regular
         pinButton.font = .systemFont(ofSize: 12, weight: .medium)
+        pinButton.imagePosition = .imageLeading
+        pinButton.imageScaling = .scaleProportionallyDown
         pinButton.target = self
         pinButton.action = #selector(pinToggled)
         updatePinButton()
+
+        configureIconButton(
+            rotateLeftButton,
+            symbol: "rotate.left",
+            tooltip: L("向左旋转 90°", "Rotate left 90°", "Повернуть влево на 90°"),
+            action: #selector(rotateLeftTapped)
+        )
+        configureIconButton(
+            rotateRightButton,
+            symbol: "rotate.right",
+            tooltip: L("向右旋转 90°", "Rotate right 90°", "Повернуть вправо на 90°"),
+            action: #selector(rotateRightTapped)
+        )
+
+        backgroundLabel.stringValue = L("底色", "Backdrop", "Фон")
+        backgroundLabel.font = .systemFont(ofSize: 11)
+        backgroundLabel.textColor = .secondaryLabelColor
+        backgroundLabel.setContentHuggingPriority(.required, for: .horizontal)
+
+        backgroundPopup.removeAllItems()
+        backgroundPopup.addItems(withTitles: [
+            L("棋盘格", "Checkerboard", "Шахматка"),
+            L("白色", "White", "Белый"),
+            L("黑色", "Black", "Чёрный"),
+            L("深灰", "Dark Gray", "Тёмно-серый")
+        ])
+        backgroundPopup.controlSize = .small
+        backgroundPopup.font = .systemFont(ofSize: 11)
+        backgroundPopup.toolTip = L("预览底色（不影响导出）", "Preview background (does not affect export)", "Фон предпросмотра (не влияет на экспорт)")
+        backgroundPopup.target = self
+        backgroundPopup.action = #selector(backgroundChanged)
+        backgroundPopup.setContentHuggingPriority(.required, for: .horizontal)
     }
 
     private func buildInspector(in inspector: NSView) {
@@ -1088,16 +1329,41 @@ final class ImageProcessorWindowController: NSWindowController, NSWindowDelegate
     }
 
     private func buildInspectorRows() {
-        // Output format.
-        fill(sectionLabel(L("输出格式", "Output Format", "Формат вывода")), in: inspectorStack)
+        // Compress / Convert mode.
+        fill(sectionLabel(L("模式", "Mode", "Режим")), in: inspectorStack)
+        modeControl.segmentCount = 2
+        modeControl.setLabel(L("压缩", "Compress", "Сжать"), forSegment: 0)
+        modeControl.setLabel(L("转格式", "Convert", "Конвертировать"), forSegment: 1)
+        modeControl.trackingMode = .selectOne
+        modeControl.segmentStyle = .rounded
+        modeControl.controlSize = .small
+        modeControl.target = self
+        modeControl.action = #selector(modeChanged)
+        fill(modeControl, in: inspectorStack)
 
-        formatPopup.removeAllItems()
-        for format in ImageOutputFormat.availableFormats() {
-            formatPopup.addItem(withTitle: formatTitle(format))
-        }
+        // Target format (convert mode only).
+        formatSectionLabel.stringValue = L("输出格式", "Output Format", "Формат вывода")
+        formatSectionLabel.font = .systemFont(ofSize: 11, weight: .semibold)
+        formatSectionLabel.textColor = .secondaryLabelColor
+        fill(formatSectionLabel, in: inspectorStack)
+
         formatPopup.target = self
         formatPopup.action = #selector(formatChanged)
+        rebuildFormatPopup()
         fill(formatPopup, in: inspectorStack)
+
+        sourceFormatHint.font = .systemFont(ofSize: 11)
+        sourceFormatHint.textColor = .secondaryLabelColor
+        sourceFormatHint.lineBreakMode = .byWordWrapping
+        sourceFormatHint.maximumNumberOfLines = 2
+        sourceFormatHint.cell?.wraps = true
+        sourceFormatHint.cell?.isScrollable = false
+        sourceFormatHint.preferredMaxLayoutWidth = Self.inspectorWidth - 36
+        sourceFormatHint.setContentCompressionResistancePriority(
+            .defaultLow,
+            for: .horizontal
+        )
+        fill(sourceFormatHint, in: inspectorStack)
 
         // Quality (JPEG / HEIC / AVIF).
         let qualityTitle = label(L("质量", "Quality", "Качество"))
@@ -1117,6 +1383,13 @@ final class ImageProcessorWindowController: NSWindowController, NSWindowDelegate
         qualityRow.addArrangedSubview(qualitySlider)
         qualityRow.addArrangedSubview(qualityValueLabel)
         fill(qualityRow, in: inspectorStack)
+
+        webpLosslessCheckbox.setButtonType(.switch)
+        webpLosslessCheckbox.title = L("WebP 无损", "WebP lossless", "WebP без потерь")
+        webpLosslessCheckbox.font = .systemFont(ofSize: 12)
+        webpLosslessCheckbox.target = self
+        webpLosslessCheckbox.action = #selector(webpLosslessChanged)
+        fill(webpLosslessCheckbox, in: inspectorStack)
 
         // PNG section.
         pngSection.orientation = .vertical
@@ -1345,7 +1618,9 @@ final class ImageProcessorWindowController: NSWindowController, NSWindowDelegate
         progressRow.addArrangedSubview(cancelButton)
         progressRow.isHidden = true
 
-        let actionStack = NSStackView(views: [copySaveRow, batchButton, progressRow])
+        let actionStack = NSStackView(views: [
+            copySaveRow, batchButton, progressRow
+        ])
         actionStack.orientation = .vertical
         actionStack.alignment = .leading
         actionStack.spacing = 8
@@ -1360,6 +1635,25 @@ final class ImageProcessorWindowController: NSWindowController, NSWindowDelegate
             batchButton.widthAnchor.constraint(equalTo: actionStack.widthAnchor),
             progressRow.widthAnchor.constraint(equalTo: actionStack.widthAnchor)
         ])
+    }
+
+    private func configureIconButton(
+        _ button: NSButton,
+        symbol: String,
+        tooltip: String,
+        action: Selector
+    ) {
+        button.title = ""
+        button.bezelStyle = .rounded
+        button.controlSize = .regular
+        button.imagePosition = .imageOnly
+        button.imageScaling = .scaleProportionallyDown
+        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: tooltip)
+        button.toolTip = tooltip
+        button.setAccessibilityLabel(tooltip)
+        button.target = self
+        button.action = action
+        button.setContentHuggingPriority(.required, for: .horizontal)
     }
 
     private func styleActionButton(_ button: NSButton, action: Selector) {
@@ -1433,17 +1727,13 @@ final class ImageProcessorWindowController: NSWindowController, NSWindowDelegate
     // MARK: Control state
 
     private func refreshControls() {
-        let formats = ImageOutputFormat.availableFormats()
-        formatPopup.removeAllItems()
-        for format in formats {
-            formatPopup.addItem(withTitle: formatTitle(format))
-        }
-        if let index = formats.firstIndex(of: coordinator.settings.format) {
-            formatPopup.selectItem(at: index)
-        } else if let first = formats.first {
+        let formats = ImageOutputFormat.conversionMenuOrder()
+        if !formats.contains(coordinator.settings.format), let first = formats.first {
             coordinator.settings.format = first
-            formatPopup.selectItem(at: 0)
         }
+        rebuildFormatPopup()
+        selectFormatInPopup(coordinator.settings.format)
+        modeControl.selectedSegment = coordinator.mode == .compress ? 0 : 1
 
         qualitySlider.doubleValue = Double(coordinator.settings.quality)
         qualityValueLabel.stringValue = "\(coordinator.settings.quality)"
@@ -1456,6 +1746,7 @@ final class ImageProcessorWindowController: NSWindowController, NSWindowDelegate
             colorsPopup.selectItem(at: 0)
         }
         ditherCheckbox.state = coordinator.settings.pngDither ? .on : .off
+        webpLosslessCheckbox.state = coordinator.settings.webpLossless ? .on : .off
 
         resizeCheckbox.state = coordinator.settings.resizeMode == .none ? .off : .on
         let displayedMode = coordinator.settings.resizeMode == .none
@@ -1472,14 +1763,92 @@ final class ImageProcessorWindowController: NSWindowController, NSWindowDelegate
         updatePinButton()
     }
 
+    /// Format the controls currently describe: the source format in compress
+    /// mode, or the chosen target format in convert mode.
+    private var activeFormat: ImageOutputFormat {
+        if coordinator.mode == .compress, let item = activeItem {
+            return ImageJobCoordinator.compressionFormat(for: item.metadata)
+        }
+        return coordinator.settings.format
+    }
+
+    private func rebuildFormatPopup() {
+        let formats = ImageOutputFormat.conversionMenuOrder()
+        formatPopup.removeAllItems()
+        for format in formats {
+            formatPopup.addItem(withTitle: format.displayName)
+            formatPopup.lastItem?.representedObject = format.rawValue
+        }
+        // Group JPEG / PNG / WebP / HEIC / AVIF apart from GIF / TIFF / BMP,
+        // even when HEIC or AVIF is unavailable on this macOS.
+        let modern: Set<ImageOutputFormat> = [.jpeg, .png, .webp, .heic, .avif]
+        let groupCount = formats.prefix { modern.contains($0) }.count
+        if groupCount > 0, groupCount < formats.count, let menu = formatPopup.menu {
+            menu.insertItem(NSMenuItem.separator(), at: groupCount)
+        }
+    }
+
+    private func selectFormatInPopup(_ format: ImageOutputFormat) {
+        guard let item = formatPopup.itemArray.first(where: {
+            ($0.representedObject as? String) == format.rawValue
+        }) else { return }
+        formatPopup.select(item)
+    }
+
     private func updateFormatVisibility() {
-        let format = coordinator.settings.format
-        qualityRow.isHidden = !(format == .jpeg || format == .heic || format == .avif)
+        let compress = coordinator.mode == .compress
+        modeControl.selectedSegment = compress ? 0 : 1
+        formatPopup.isHidden = compress
+        formatSectionLabel.isHidden = compress
+
+        guard activeItem != nil else {
+            sourceFormatHint.isHidden = true
+            qualityRow.isHidden = true
+            webpLosslessCheckbox.isHidden = true
+            pngSection.isHidden = true
+            matteSection.isHidden = true
+            return
+        }
+
+        let format = activeFormat
+        let losslessWebP = format == .webp && coordinator.settings.webpLossless
+        qualityRow.isHidden = !(
+            format == .jpeg
+                || format == .heic
+                || format == .avif
+                || (format == .webp && !losslessWebP)
+        )
+        webpLosslessCheckbox.isHidden = format != .webp
+        webpLosslessCheckbox.state = coordinator.settings.webpLossless ? .on : .off
         pngSection.isHidden = format != .png
-        matteSection.isHidden = !(format == .jpeg || format == .bmp)
+        // Compress mode only needs a matte when the source actually has
+        // transparency; convert mode keeps it because any input can be opaque.
+        let needsMatte = format == .jpeg || format == .bmp
+        let sourceHasAlpha = activeItem?.metadata.hasAlpha ?? false
+        matteSection.isHidden = !(needsMatte && (!compress || sourceHasAlpha))
         let reduce = reducePaletteCheckbox.state == .on
         colorsPopup.isEnabled = reduce
         ditherCheckbox.isEnabled = reduce
+        qualitySlider.isEnabled = !losslessWebP
+
+        if compress, let item = activeItem {
+            if item.metadata.sourceFormat == format {
+                sourceFormatHint.stringValue = L(
+                    "保持原格式 · \(format.displayName)",
+                    "Keep original format · \(format.displayName)",
+                    "Исходный формат · \(format.displayName)"
+                )
+            } else {
+                sourceFormatHint.stringValue = L(
+                    "当前源格式将按 \(format.displayName) 压缩输出",
+                    "This source format will be compressed as \(format.displayName)",
+                    "Исходный формат будет сжат как \(format.displayName)"
+                )
+            }
+            sourceFormatHint.isHidden = false
+        } else {
+            sourceFormatHint.isHidden = true
+        }
     }
 
     private func updateResizeRows() {
@@ -1496,8 +1865,9 @@ final class ImageProcessorWindowController: NSWindowController, NSWindowDelegate
 
     private func updateResizeFieldsForActiveItem() {
         if let item = activeItem {
-            let width = max(1, item.metadata.pixelWidth)
-            let height = max(1, item.metadata.pixelHeight)
+            let swapped = ((coordinator.settings.rotateQuarterTurns % 4) + 4) % 4 % 2 == 1
+            let width = max(1, swapped ? item.metadata.pixelHeight : item.metadata.pixelWidth)
+            let height = max(1, swapped ? item.metadata.pixelWidth : item.metadata.pixelHeight)
             if coordinator.settings.targetWidth <= 0 {
                 coordinator.settings.targetWidth = width
             }
@@ -1545,14 +1915,6 @@ final class ImageProcessorWindowController: NSWindowController, NSWindowDelegate
     }
 
     // MARK: Indices
-
-    private func formatTitle(_ format: ImageOutputFormat) -> String {
-        switch format {
-        case .jpeg: return "JPEG (MozJPEG)"
-        case .png: return "PNG (OxiPNG)"
-        default: return format.rawValue.uppercased()
-        }
-    }
 
     private func pngLevelIndex(_ level: ImagePngLevel) -> Int {
         switch level {
@@ -1605,20 +1967,119 @@ final class ImageProcessorWindowController: NSWindowController, NSWindowDelegate
         saveActiveImage()
     }
 
-    @objc private func formatChanged() {
-        let formats = ImageOutputFormat.availableFormats()
-        let index = formatPopup.indexOfSelectedItem
-        guard formats.indices.contains(index) else { return }
-        coordinator.settings.format = formats[index]
+    @objc private func modeChanged() {
+        let newMode: ImageProcessorMode = modeControl.selectedSegment == 0
+            ? .compress
+            : .convert
+        guard newMode != coordinator.mode else { return }
+        let previousMode = coordinator.mode
+        coordinator.mode = newMode
+        ToolPreferences.shared.setImageDefaultMode(newMode, for: toolID)
+
+        if newMode == .convert {
+            // Entering convert mode starts from high-quality defaults, but
+            // remember the compress-mode quality so it can be restored.
+            compressQuality = coordinator.settings.quality
+            coordinator.settings.quality = 90
+            coordinator.settings.pngLevel = .standard
+            coordinator.settings.pngReducePalette = false
+            coordinator.settings.pngDither = true
+            coordinator.settings.webpLossless = false
+            qualitySlider.doubleValue = 90
+            qualityValueLabel.stringValue = "90"
+            pngLevelControl.selectedSegment = pngLevelIndex(.standard)
+            reducePaletteCheckbox.state = .off
+            ditherCheckbox.state = .on
+            webpLosslessCheckbox.state = .off
+            selectFormatInPopup(coordinator.settings.format)
+        } else if previousMode == .convert {
+            coordinator.settings.quality = min(100, max(1, compressQuality))
+            qualitySlider.doubleValue = Double(coordinator.settings.quality)
+            qualityValueLabel.stringValue = "\(coordinator.settings.quality)"
+        }
+
+        cachedProcessed = nil
+        cachedProcessedKey = nil
         currentProcessedImage = nil
         applyCanvasImages()
         updateFormatVisibility()
         schedulePreview()
     }
 
+    @objc private func formatChanged() {
+        guard coordinator.mode == .convert,
+              let raw = formatPopup.selectedItem?.representedObject as? String,
+              let format = ImageOutputFormat(rawValue: raw) else { return }
+        coordinator.settings.format = format
+        currentProcessedImage = nil
+        cachedProcessed = nil
+        cachedProcessedKey = nil
+        applyCanvasImages()
+        updateFormatVisibility()
+        schedulePreview()
+    }
+
+    @objc private func webpLosslessChanged() {
+        coordinator.settings.webpLossless = webpLosslessCheckbox.state == .on
+        updateFormatVisibility()
+        schedulePreview()
+    }
+
+    @objc private func rotateLeftTapped() {
+        rotate(by: -1)
+    }
+
+    @objc private func rotateRightTapped() {
+        rotate(by: 1)
+    }
+
+    private func rotate(by delta: Int) {
+        // With no image loaded, rotating would silently pre-rotate the next
+        // image the user adds.
+        guard activeItem != nil else { return }
+        let current = coordinator.settings.rotateQuarterTurns
+        let next = ((current + delta) % 4 + 4) % 4
+        guard next != current else { return }
+        coordinator.settings.rotateQuarterTurns = next
+        // The target box follows the visible orientation: swapping whenever
+        // the parity changes (0→1, 1→2, 2→3, 3→0) keeps the width/height
+        // fields matching the previewed output.
+        if current % 2 != next % 2 {
+            // Never `swap(&settings.width, &settings.height)`: the two inout
+            // accesses alias the same stored property and Swift's exclusivity
+            // checker aborts at runtime.
+            var updated = coordinator.settings
+            swap(&updated.targetWidth, &updated.targetHeight)
+            coordinator.settings = updated
+        }
+        cachedProcessed = nil
+        cachedProcessedKey = nil
+        currentProcessedImage = nil
+        applyCanvasImages()
+        updateResizeFieldsForActiveItem()
+        schedulePreview()
+    }
+
+    @objc private func backgroundChanged() {
+        canvas.setBackgroundStyle(
+            SplitCompareCanvasView.BackgroundStyle(
+                popupIndex: backgroundPopup.indexOfSelectedItem
+            )
+        )
+        let name = backgroundPopup.titleOfSelectedItem ?? ""
+        toast(L(
+            "预览底色：\(name)（仅影响预览，不影响导出）",
+            "Preview backdrop: \(name) (preview only)",
+            "Фон предпросмотра: \(name) (только предпросмотр)"
+        ))
+    }
+
     @objc private func qualityChanged() {
         let value = min(100, max(1, Int(qualitySlider.doubleValue.rounded())))
         coordinator.settings.quality = value
+        if coordinator.mode == .compress {
+            compressQuality = value
+        }
         qualityValueLabel.stringValue = "\(value)"
         schedulePreview()
     }
@@ -1739,8 +2200,15 @@ final class ImageProcessorWindowController: NSWindowController, NSWindowDelegate
         guard coordinator.items.count == 1,
               coordinator.settings.lockAspect,
               let item = activeItem else { return }
-        let sourceWidth = max(1, item.metadata.pixelWidth)
-        let sourceHeight = max(1, item.metadata.pixelHeight)
+        let swapped = ((coordinator.settings.rotateQuarterTurns % 4) + 4) % 4 % 2 == 1
+        let sourceWidth = max(
+            1,
+            swapped ? item.metadata.pixelHeight : item.metadata.pixelWidth
+        )
+        let sourceHeight = max(
+            1,
+            swapped ? item.metadata.pixelWidth : item.metadata.pixelHeight
+        )
 
         if fromWidth {
             let width = coordinator.settings.targetWidth
@@ -1757,6 +2225,41 @@ final class ImageProcessorWindowController: NSWindowController, NSWindowDelegate
             coordinator.settings.targetWidth = width
             widthField.stringValue = "\(width)"
         }
+    }
+}
+
+// MARK: - Pasteboard helpers
+
+/// Lazily materializes the TIFF fallback only when a pasteboard reader asks
+/// for it, instead of encoding a full-size bitmap on every copy.
+private final class ImageTIFFPasteboardProvider: NSObject, NSPasteboardItemDataProvider {
+    private let image: CGImage
+
+    init(image: CGImage) {
+        self.image = image
+    }
+
+    func pasteboard(
+        _ pasteboard: NSPasteboard?,
+        item: NSPasteboardItem,
+        provideDataForType type: NSPasteboard.PasteboardType
+    ) {
+        guard type == .tiff,
+              let data = Self.tiffData(for: image) else { return }
+        item.setData(data, forType: type)
+    }
+
+    static func tiffData(for image: CGImage) -> Data? {
+        let data = CFDataCreateMutable(nil, 0)!
+        guard let destination = CGImageDestinationCreateWithData(
+            data,
+            UTType.tiff.identifier as CFString,
+            1,
+            nil
+        ) else { return nil }
+        CGImageDestinationAddImage(destination, image, nil)
+        guard CGImageDestinationFinalize(destination) else { return nil }
+        return data as Data
     }
 }
 
@@ -1794,21 +2297,33 @@ extension ImageProcessorWindowController: NSTextFieldDelegate {
 
         switch field.tag {
         case FieldTag.width:
-            let clamped = min(16_384, max(1, value))
-            coordinator.settings.targetWidth = clamped
-            field.stringValue = "\(clamped)"
+            // An empty field restores the last legal value instead of silently
+            // collapsing the output to 1 px.
+            let resolved = value > 0
+                ? min(16_384, value)
+                : min(16_384, max(1, coordinator.settings.targetWidth))
+            coordinator.settings.targetWidth = max(1, resolved)
+            field.stringValue = "\(coordinator.settings.targetWidth)"
+            syncAspectRatio(fromWidth: true)
         case FieldTag.height:
-            let clamped = min(16_384, max(1, value))
-            coordinator.settings.targetHeight = clamped
-            field.stringValue = "\(clamped)"
+            let resolved = value > 0
+                ? min(16_384, value)
+                : min(16_384, max(1, coordinator.settings.targetHeight))
+            coordinator.settings.targetHeight = max(1, resolved)
+            field.stringValue = "\(coordinator.settings.targetHeight)"
+            syncAspectRatio(fromWidth: false)
         case FieldTag.percent:
-            let clamped = min(400, max(1, value))
-            coordinator.settings.scalePercent = clamped
-            field.stringValue = "\(clamped)"
+            let resolved = value > 0
+                ? min(400, value)
+                : min(400, max(1, coordinator.settings.scalePercent))
+            coordinator.settings.scalePercent = resolved
+            field.stringValue = "\(resolved)"
         case FieldTag.maxEdge:
-            let clamped = min(16_384, max(1, value))
-            coordinator.settings.maxEdge = clamped
-            field.stringValue = "\(clamped)"
+            let resolved = value > 0
+                ? min(16_384, value)
+                : min(16_384, max(1, coordinator.settings.maxEdge))
+            coordinator.settings.maxEdge = max(1, resolved)
+            field.stringValue = "\(coordinator.settings.maxEdge)"
         default:
             return
         }

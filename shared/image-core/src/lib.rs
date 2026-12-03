@@ -92,6 +92,8 @@ pub struct KuroProcessOptions {
     pub matte_r: u8,
     pub matte_g: u8,
     pub matte_b: u8,
+    pub webp_lossless: u8,
+    pub rotate_quarter_turns: u8,
     pub resize: KuroResizeParams,
 }
 
@@ -102,6 +104,7 @@ const FMT_TIFF: u32 = 2;
 const FMT_BMP: u32 = 3;
 const FMT_GIF: u32 = 4;
 const FMT_RGBA_ONLY: u32 = 5;
+const FMT_WEBP: u32 = 6;
 
 /// Aggregate pixel limit shared with the Swift shell (100 MP).
 const MAX_TOTAL_PIXELS: u64 = 100_000_000;
@@ -248,26 +251,54 @@ fn process_rgba(
             format!("invalid png_level {}", options.png_level),
         )
     })?;
-    if options.format > FMT_RGBA_ONLY {
+    if options.format > FMT_WEBP {
         return Err((
             Status::InvalidArg,
             format!("invalid output format {}", options.format),
         ));
     }
+    if options.rotate_quarter_turns > 3 {
+        return Err((
+            Status::InvalidArg,
+            format!(
+                "invalid rotate_quarter_turns {} (expected 0...3)",
+                options.rotate_quarter_turns
+            ),
+        ));
+    }
+
+    // Rotation happens before resizing so 90° / 270° turns swap the size the
+    // resize math and the caller's dimension fields operate on.
+    let (rotated, rotated_w, rotated_h): (Cow<'_, [u8]>, u32, u32) =
+        if options.rotate_quarter_turns == 0 {
+            (Cow::Borrowed(rgba), src_w, src_h)
+        } else {
+            let (bytes, width, height) =
+                resize::rotate_rgba8(rgba, src_w, src_h, options.rotate_quarter_turns)
+                    .map_err(|status| (status, "rotate failed".to_string()))?;
+            (Cow::Owned(bytes), width, height)
+        };
 
     let resize_params = options
         .resize
         .into_resize_params()
         .map_err(|status| (status, "invalid resize parameters".to_string()))?;
-    let (dst_w, dst_h) = resize::compute_dimensions(src_w, src_h, &resize_params)
+    let (dst_w, dst_h) = resize::compute_dimensions(rotated_w, rotated_h, &resize_params)
         .map_err(|status| (status, "invalid resize dimensions".to_string()))?;
 
-    let resized: Cow<'_, [u8]> = if (dst_w, dst_h) == (src_w, src_h) {
-        Cow::Borrowed(rgba)
+    let resized: Cow<'_, [u8]> = if (dst_w, dst_h) == (rotated_w, rotated_h) {
+        rotated
     } else {
         Cow::Owned(
-            resize::resize_rgba8(rgba, src_w, src_h, dst_w, dst_h, resize_params.filter)
-                .map_err(|status| (status, "resize failed".to_string()))?,
+            resize::resize_rgba8(
+                &rotated,
+                rotated_w,
+                rotated_h,
+                dst_w,
+                dst_h,
+                resize_params.filter,
+            )
+            .map_err(|status| (status, "resize failed".to_string()))?,
         )
     };
 
@@ -300,6 +331,14 @@ fn process_rgba(
             .map_err(|message| (Status::Encode, message))?,
         FMT_GIF => encode::encode_image_crate(&resized, dst_w, dst_h, ImageFormat::Gif, matte)
             .map_err(|message| (Status::Encode, message))?,
+        FMT_WEBP => encode::encode_webp(
+            &resized,
+            dst_w,
+            dst_h,
+            options.quality,
+            options.webp_lossless != 0,
+        )
+        .map_err(|message| (Status::Encode, message))?,
         FMT_RGBA_ONLY => resized.into_owned(),
         _ => unreachable!("format validated above"),
     };
@@ -415,9 +454,9 @@ mod tests {
     #[test]
     fn test_process_options_layout_matches_c_header() {
         // Values produced by clang on the same header:
-        //   sizeof(KuroProcessOptions)=48 align=4
-        //   offsets: 0, 4, 8, 12, 14, 16, 17, 20
-        assert_eq!(std::mem::size_of::<KuroProcessOptions>(), 48);
+        //   sizeof(KuroProcessOptions)=52 align=4
+        //   offsets: 0, 4, 8, 12, 14, 16, 17, 18, 19, 20, 21, 24
+        assert_eq!(std::mem::size_of::<KuroProcessOptions>(), 52);
         assert_eq!(std::mem::align_of::<KuroProcessOptions>(), 4);
         assert_eq!(std::mem::offset_of!(KuroProcessOptions, format), 0);
         assert_eq!(std::mem::offset_of!(KuroProcessOptions, quality), 4);
@@ -429,7 +468,14 @@ mod tests {
         assert_eq!(std::mem::offset_of!(KuroProcessOptions, png_max_colors), 14);
         assert_eq!(std::mem::offset_of!(KuroProcessOptions, png_dither), 16);
         assert_eq!(std::mem::offset_of!(KuroProcessOptions, matte_r), 17);
-        assert_eq!(std::mem::offset_of!(KuroProcessOptions, resize), 20);
+        assert_eq!(std::mem::offset_of!(KuroProcessOptions, matte_g), 18);
+        assert_eq!(std::mem::offset_of!(KuroProcessOptions, matte_b), 19);
+        assert_eq!(std::mem::offset_of!(KuroProcessOptions, webp_lossless), 20);
+        assert_eq!(
+            std::mem::offset_of!(KuroProcessOptions, rotate_quarter_turns),
+            21
+        );
+        assert_eq!(std::mem::offset_of!(KuroProcessOptions, resize), 24);
         assert_eq!(std::mem::size_of::<KuroImgBuffer>(), 32);
     }
 
@@ -454,6 +500,8 @@ mod tests {
             matte_r: 255,
             matte_g: 255,
             matte_b: 255,
+            webp_lossless: 0,
+            rotate_quarter_turns: 0,
             resize: KuroResizeParams {
                 mode: 2, // percent
                 target_width: 0,
@@ -539,6 +587,40 @@ mod tests {
         assert_eq!((out_w, out_h), (dst_w, dst_h));
         let bytes = take_buffer(out);
         assert_eq!(bytes.len(), (dst_w * dst_h * 4) as usize);
+    }
+
+    #[test]
+    fn test_webp_format_and_rotation_through_the_c_abi() {
+        let (src_w, src_h) = (40usize, 20usize);
+        let rgba = sample_rgba(src_w, src_h);
+
+        let mut opts = options_for(FMT_WEBP, 100);
+        opts.quality = 80;
+        opts.rotate_quarter_turns = 1;
+        let (status, out, err) = call_process(&rgba, src_w as u32, src_h as u32, &opts);
+        assert_eq!(status, Status::Ok as u32, "webp status");
+        assert!(err.data.is_null());
+        assert_eq!((out.width, out.height), (20, 40), "rotation swaps dimensions");
+        let bytes = take_buffer(out);
+        assert_eq!(&bytes[..4], b"RIFF");
+        assert_eq!(&bytes[8..12], b"WEBP");
+
+        let mut lossless = options_for(FMT_WEBP, 100);
+        lossless.rotate_quarter_turns = 2;
+        lossless.webp_lossless = 1;
+        let (status, out, err) = call_process(&rgba, src_w as u32, src_h as u32, &lossless);
+        assert_eq!(status, Status::Ok as u32, "lossless webp status");
+        assert!(err.data.is_null());
+        assert_eq!((out.width, out.height), (40, 20));
+        let bytes = take_buffer(out);
+        assert_eq!(&bytes[8..12], b"WEBP");
+
+        let mut invalid = options_for(FMT_WEBP, 100);
+        invalid.rotate_quarter_turns = 4;
+        let (status, _out, err) = call_process(&rgba, src_w as u32, src_h as u32, &invalid);
+        assert_ne!(status, Status::Ok as u32, "rotation above 3 is rejected");
+        assert!(!err.data.is_null());
+        unsafe { kuro_img_free_buffer(err) };
     }
 
     #[test]
