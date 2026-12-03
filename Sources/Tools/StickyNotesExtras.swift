@@ -798,7 +798,10 @@ private struct StickyLibraryView: View {
             return
         }
         guard manager.pinnedCount < PinnedNoteManager.maximumPanels else { return }
-        let size = CGSize(width: note.pinnedWidth ?? 340, height: note.pinnedHeight ?? 300)
+        let size = CGSize(
+            width: note.pinnedWidth ?? StickyNotesDeckLayout.defaultPinnedSize.width,
+            height: note.pinnedHeight ?? StickyNotesDeckLayout.defaultPinnedSize.height
+        )
         let visible = NSScreen.main?.visibleFrame
             ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
         let fallback = CGRect(

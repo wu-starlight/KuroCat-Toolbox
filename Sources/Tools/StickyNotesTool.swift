@@ -396,8 +396,8 @@ final class StickyNotesTool: NSObject, KuroTool, KuroToolType {
         guard let note = store.note(id: noteID), !note.archived else { return }
 
         let size = CGSize(
-            width: note.pinnedWidth ?? 340,
-            height: note.pinnedHeight ?? 300
+            width: note.pinnedWidth ?? StickyNotesDeckLayout.defaultPinnedSize.width,
+            height: note.pinnedHeight ?? StickyNotesDeckLayout.defaultPinnedSize.height
         )
         let preferred: CGPoint? = {
             guard let x = note.pinnedX, let y = note.pinnedY else { return nil }

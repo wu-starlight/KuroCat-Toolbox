@@ -112,8 +112,9 @@ enum StickyNoteSearch {
 
 enum StickyNotesDeckLayout {
     static let narrowWidth: CGFloat = 212
-    static let cardWidth: CGFloat = 360
-    static let cardHeight: CGFloat = 300
+    static let cardWidth: CGFloat = 460
+    static let cardHeight: CGFloat = 380
+    static let defaultPinnedSize = CGSize(width: cardWidth, height: cardHeight)
     static let rowHeight: CGFloat = 32
     static let rowSpacing: CGFloat = 5
     static let footerHeight: CGFloat = 30
@@ -1306,8 +1307,8 @@ final class PinnedNoteManager: NSObject, NSWindowDelegate {
         guard panels.count < Self.maximumPanels else { return }
         let note = store.create()
         let size = CGSize(
-            width: note.pinnedWidth ?? 340,
-            height: note.pinnedHeight ?? 300
+            width: note.pinnedWidth ?? StickyNotesDeckLayout.defaultPinnedSize.width,
+            height: note.pinnedHeight ?? StickyNotesDeckLayout.defaultPinnedSize.height
         )
         let screen = panels.values.compactMap(\.screen).first ?? NSScreen.main
         let visibleFrame = screen?.visibleFrame

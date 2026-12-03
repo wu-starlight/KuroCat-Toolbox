@@ -1445,8 +1445,12 @@ if #available(macOS 15.0, *) {
 // MARK: - Sticky Notes accordion Task 1: deck geometry
 
 check(StickyNotesDeckLayout.narrowWidth == 212, "accordion narrow width")
-check(StickyNotesDeckLayout.cardWidth == 360, "deck card width")
-check(StickyNotesDeckLayout.cardHeight == 300, "deck card height")
+check(StickyNotesDeckLayout.cardWidth == 460, "deck card width")
+check(StickyNotesDeckLayout.cardHeight == 380, "deck card height")
+check(
+    StickyNotesDeckLayout.defaultPinnedSize == CGSize(width: 460, height: 380),
+    "pinned default matches the Noty medium size"
+)
 check(StickyNotesDeckLayout.rowHeight == 32, "accordion row height")
 check(StickyNotesDeckLayout.rowSpacing == 5, "accordion row spacing")
 check(StickyNotesDeckLayout.footerHeight == 30, "accordion footer height")
@@ -1470,10 +1474,10 @@ do {
     check(plain.width == 236, "collapsed deck panel width includes shadow insets")
     check(plain.height == 204, "collapsed deck panel height for four rows")
     let middle = StickyNotesDeckLayout.panelSize(visibleCount: 4, expandedIndex: 1)
-    check(middle.width == 384, "expanded deck panel width includes shadow insets")
-    check(middle.height == 480, "middle expansion adds card, gaps and both breathing margins")
+    check(middle.width == 484, "expanded deck panel width includes shadow insets")
+    check(middle.height == 560, "middle expansion adds card, gaps and both breathing margins")
     let top = StickyNotesDeckLayout.panelSize(visibleCount: 4, expandedIndex: 0)
-    check(top.height == 476, "top expansion omits the upper breathing margin")
+    check(top.height == 556, "top expansion omits the upper breathing margin")
 }
 
 let deckVisible = CGRect(x: 0, y: 0, width: 1440, height: 900)
@@ -1521,17 +1525,17 @@ do {
     let current = CGRect(x: 100, y: 500, width: 236, height: 204)
     let resized = StickyNotesDeckLayout.anchoredResizeFrame(
         currentFrame: current,
-        newSize: CGSize(width: 384, height: 480),
+        newSize: CGSize(width: 484, height: 560),
         visibleFrame: deckVisible
     )
     check(resized.maxY == 704, "expanding keeps the deck top edge fixed")
     check(resized.minX == 100, "expanding keeps the deck left edge fixed")
-    check(resized.origin.y == 224, "expanding grows downward from the fixed top edge")
+    check(resized.origin.y == 144, "expanding grows downward from the fixed top edge")
 
     let nearBottom = CGRect(x: 100, y: 50, width: 236, height: 204)
     let clamped = StickyNotesDeckLayout.anchoredResizeFrame(
         currentFrame: nearBottom,
-        newSize: CGSize(width: 384, height: 480),
+        newSize: CGSize(width: 484, height: 560),
         visibleFrame: deckVisible
     )
     check(clamped.minY >= 8, "anchored resize clamps above the bottom inset")
@@ -1550,7 +1554,7 @@ do {
     )
     check(row1.maxY == 257, "collapsed rows step down by row height and spacing")
 
-    let expandedPanel = CGRect(x: 640, y: 100, width: 384, height: 480)
+    let expandedPanel = CGRect(x: 640, y: 100, width: 484, height: 560)
     let shifted = StickyNotesDeckLayout.rowScreenFrame(
         rowIndex: 2, visibleCount: 4, expandedIndex: 1, panelFrame: expandedPanel
     )
