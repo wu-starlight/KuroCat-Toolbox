@@ -67,7 +67,8 @@ private final class StickyNoteTipPanel: NSPanel {
         becomesKeyOnlyIfNeeded = true
         isFloatingPanel = true
         ignoresMouseEvents = true
-        level = .popUpMenu
+        // Clear the deck (101), library (102), pinned (103), and undo toast (103).
+        level = NSWindow.Level(rawValue: NSWindow.Level.popUpMenu.rawValue + 4)
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         contentView = NSView(frame: .zero)
 
@@ -140,7 +141,10 @@ final class StickyNoteTipController {
     }
 
     func scheduleShow(_ text: String, owner: UUID) {
-        showWork?.cancel()
+        if currentOwner != owner {
+            showWork?.cancel()
+            panel.hideTip()
+        }
         currentOwner = owner
         let work = DispatchWorkItem { [weak self] in
             guard let self, self.currentOwner == owner else { return }
@@ -158,7 +162,7 @@ final class StickyNoteTipController {
         panel.hideTip()
     }
 
-    private func hideAll() {
+    func hideAll() {
         showWork?.cancel()
         showWork = nil
         currentOwner = nil
@@ -216,6 +220,11 @@ private struct StickyNoteHoverButtonBody: View {
                 if hovering {
                     StickyNoteTipController.shared.scheduleShow(tip, owner: tipOwner)
                 } else {
+                    StickyNoteTipController.shared.hide(owner: tipOwner)
+                }
+            }
+            .onChange(of: configuration.isPressed) { pressed in
+                if pressed, tip != nil {
                     StickyNoteTipController.shared.hide(owner: tipOwner)
                 }
             }
@@ -1291,6 +1300,32 @@ enum PinnedResizeEdge {
     var movesBottom: Bool { self == .bottom || self == .bottomLeft || self == .bottomRight }
     var movesTop: Bool { self == .top || self == .topLeft || self == .topRight }
 
+    /// The corner bands are only `edgeThickness` tall so they stay clear of
+    /// the footer controls; the horizontal corner grab area is `cornerWidth`.
+    static func edge(
+        at point: CGPoint,
+        in card: CGRect,
+        edgeThickness: CGFloat = 6,
+        cornerWidth: CGFloat = 12
+    ) -> PinnedResizeEdge? {
+        guard card.contains(point) else { return nil }
+        let nearLeft = point.x <= card.minX + edgeThickness
+        let nearRight = point.x >= card.maxX - edgeThickness
+        let nearTop = point.y <= card.minY + edgeThickness
+        let nearBottom = point.y >= card.maxY - edgeThickness
+        let cornerLeft = point.x <= card.minX + cornerWidth
+        let cornerRight = point.x >= card.maxX - cornerWidth
+        if cornerLeft && nearTop { return .topLeft }
+        if cornerRight && nearTop { return .topRight }
+        if cornerLeft && nearBottom { return .bottomLeft }
+        if cornerRight && nearBottom { return .bottomRight }
+        if nearLeft { return .left }
+        if nearRight { return .right }
+        if nearTop { return .top }
+        if nearBottom { return .bottom }
+        return nil
+    }
+
     func resizedFrame(
         _ frame: CGRect,
         delta: CGSize,
@@ -1328,7 +1363,7 @@ final class PinnedResizeHandleView: NSView {
     private var initialFrame: CGRect = .zero
     private var initialMouse: NSPoint = .zero
     private let edgeThickness: CGFloat = 6
-    private let cornerSize: CGFloat = 12
+    private let cornerWidth: CGFloat = 12
 
     override var isFlipped: Bool { true }
 
@@ -1358,21 +1393,21 @@ final class PinnedResizeHandleView: NSView {
     override func resetCursorRects() {
         let card = cardRect
         let t = edgeThickness
-        let c = cornerSize
+        let c = cornerWidth
         addCursorRect(
-            CGRect(x: card.minX, y: card.minY, width: c, height: c),
+            CGRect(x: card.minX, y: card.minY, width: c, height: t),
             cursor: cursor(for: .topLeft)
         )
         addCursorRect(
-            CGRect(x: card.maxX - c, y: card.minY, width: c, height: c),
+            CGRect(x: card.maxX - c, y: card.minY, width: c, height: t),
             cursor: cursor(for: .topRight)
         )
         addCursorRect(
-            CGRect(x: card.minX, y: card.maxY - c, width: c, height: c),
+            CGRect(x: card.minX, y: card.maxY - t, width: c, height: t),
             cursor: cursor(for: .bottomLeft)
         )
         addCursorRect(
-            CGRect(x: card.maxX - c, y: card.maxY - c, width: c, height: c),
+            CGRect(x: card.maxX - c, y: card.maxY - t, width: c, height: t),
             cursor: cursor(for: .bottomRight)
         )
         addCursorRect(
@@ -1384,11 +1419,11 @@ final class PinnedResizeHandleView: NSView {
             cursor: cursor(for: .bottom)
         )
         addCursorRect(
-            CGRect(x: card.minX, y: card.minY + c, width: t, height: card.height - 2 * c),
+            CGRect(x: card.minX, y: card.minY + t, width: t, height: card.height - 2 * t),
             cursor: cursor(for: .left)
         )
         addCursorRect(
-            CGRect(x: card.maxX - t, y: card.minY + c, width: t, height: card.height - 2 * c),
+            CGRect(x: card.maxX - t, y: card.minY + t, width: t, height: card.height - 2 * t),
             cursor: cursor(for: .right)
         )
     }
@@ -1422,27 +1457,12 @@ final class PinnedResizeHandleView: NSView {
     }
 
     private func edge(at point: NSPoint) -> PinnedResizeEdge? {
-        let card = cardRect
-        guard card.contains(point) else { return nil }
-        let t = edgeThickness
-        let c = cornerSize
-        let nearLeft = point.x <= card.minX + t
-        let nearRight = point.x >= card.maxX - t
-        let nearTop = point.y <= card.minY + t
-        let nearBottom = point.y >= card.maxY - t
-        let cornerLeft = point.x <= card.minX + c
-        let cornerRight = point.x >= card.maxX - c
-        let cornerTop = point.y <= card.minY + c
-        let cornerBottom = point.y >= card.maxY - c
-        if cornerLeft && cornerTop { return .topLeft }
-        if cornerRight && cornerTop { return .topRight }
-        if cornerLeft && cornerBottom { return .bottomLeft }
-        if cornerRight && cornerBottom { return .bottomRight }
-        if nearLeft { return .left }
-        if nearRight { return .right }
-        if nearTop { return .top }
-        if nearBottom { return .bottom }
-        return nil
+        PinnedResizeEdge.edge(
+            at: point,
+            in: cardRect,
+            edgeThickness: edgeThickness,
+            cornerWidth: cornerWidth
+        )
     }
 
     private func cursor(for edge: PinnedResizeEdge) -> NSCursor {
@@ -1721,6 +1741,7 @@ final class PinnedNoteManager: NSObject, NSWindowDelegate {
         models.removeValue(forKey: noteID)
         guard let panel = panels.removeValue(forKey: noteID) else { return }
         store?.setPinned(false, id: noteID)
+        StickyNoteTipController.shared.hideAll()
         panel.delegate = nil
         panel.orderOut(nil)
         panel.contentView = nil
@@ -1740,6 +1761,7 @@ final class PinnedNoteManager: NSObject, NSWindowDelegate {
     func hideAll() {
         guard !isHidden else { return }
         isHidden = true
+        StickyNoteTipController.shared.hideAll()
         for panel in panels.values { panel.orderOut(nil) }
     }
 

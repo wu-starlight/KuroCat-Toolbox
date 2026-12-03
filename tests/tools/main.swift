@@ -5927,6 +5927,38 @@ do {
             == CGRect(x: 70, y: 220, width: 430, height: 280),
         "bottom-left corner adjusts both axes"
     )
+    check(
+        PinnedResizeEdge.top.resizedFrame(base, delta: CGSize(width: 0, height: -200), minSize: minSize)
+            == CGRect(x: 100, y: 200, width: 400, height: 200),
+        "top edge clamps to minimum height"
+    )
+    check(
+        PinnedResizeEdge.bottom.resizedFrame(base, delta: CGSize(width: 0, height: 200), minSize: minSize)
+            == CGRect(x: 100, y: 300, width: 400, height: 200),
+        "bottom edge clamps to minimum height"
+    )
+
+    let card = CGRect(x: 100, y: 200, width: 400, height: 300)
+    check(
+        PinnedResizeEdge.edge(at: CGPoint(x: 300, y: 350), in: card) == nil,
+        "card center is not a resize zone"
+    )
+    check(PinnedResizeEdge.edge(at: CGPoint(x: 300, y: 202), in: card) == .top, "top edge hit")
+    check(PinnedResizeEdge.edge(at: CGPoint(x: 300, y: 498), in: card) == .bottom, "bottom edge hit")
+    check(PinnedResizeEdge.edge(at: CGPoint(x: 102, y: 350), in: card) == .left, "left edge hit")
+    check(PinnedResizeEdge.edge(at: CGPoint(x: 498, y: 350), in: card) == .right, "right edge hit")
+    check(PinnedResizeEdge.edge(at: CGPoint(x: 102, y: 202), in: card) == .topLeft, "top-left corner hit")
+    check(PinnedResizeEdge.edge(at: CGPoint(x: 498, y: 202), in: card) == .topRight, "top-right corner hit")
+    check(PinnedResizeEdge.edge(at: CGPoint(x: 102, y: 498), in: card) == .bottomLeft, "bottom-left corner hit")
+    check(PinnedResizeEdge.edge(at: CGPoint(x: 498, y: 498), in: card) == .bottomRight, "bottom-right corner hit")
+    check(
+        PinnedResizeEdge.edge(at: CGPoint(x: 102, y: 493), in: card) == .left,
+        "bottom corner band is only edge-thickness tall"
+    )
+    check(
+        PinnedResizeEdge.edge(at: CGPoint(x: 120, y: 202), in: card) == .top,
+        "edge band starts beyond the corner width"
+    )
 }
 
 if failures > 0 {

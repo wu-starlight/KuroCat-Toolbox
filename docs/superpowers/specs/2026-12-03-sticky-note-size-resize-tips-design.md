@@ -46,7 +46,7 @@
 
 ### 3.2 钉住缩放
 
-- **A（已选）自定义 8 区拖拽手柄**：在窗口内容上加一层透明 `PinnedResizeHandleView`，只在外圈 6pt / 角落 12pt 命中，内部事件透传给 SwiftUI；`resetCursorRects` 提供四边 / 四角光标；拖动时按纯函数计算新的窗口 frame。
+- **A（已选）自定义 8 区拖拽手柄**：在窗口内容上加一层透明 `PinnedResizeHandleView`，只在外圈 6pt / 角落 12pt 宽命中，内部事件透传给 SwiftUI；`resetCursorRects` 提供四边 / 四角光标；拖动时按纯函数计算新的窗口 frame。
 - B 缩小 / 去掉 `shadowInset`，让卡片贴窗口边缘：能复用系统缩放，但会重新出现黑边或裁切阴影；不采用。
 - C 只保留系统窗口边缘缩放：用户已经反馈拖卡片边缘无效；不采用。
 
@@ -90,7 +90,7 @@ enum PinnedResizeEdge {
 - 宽或高小于 `minSize` 时，固定对侧边并夹到最小值。
 - 新增 `PinnedResizeHandleView: NSView`（`@available(macOS 15.0, *)`）：
   - `isFlipped = true`；卡片 rect = `bounds` 去掉 `PinnedNotePanel.shadowInset`。
-  - 命中区：四边内侧 `6pt`、四角 `12×12pt`；角落优先。
+  - 命中区：四边内侧 `6pt`、四角 `12pt 宽 × 6pt 高`；角落优先。底部角落只占 6pt 高，避免与底栏色卡 / 按钮重叠。
   - `hitTest` 仅在命中区返回 self，其余返回 nil，让 SwiftUI 内容继续接收事件。
   - `resetCursorRects` 用 `NSCursor.frameResize(position:directions:.all)` 为四边 / 四角添加光标；窗口尺寸变化时 `invalidateCursorRects`。
   - `mouseDown` 记录初始窗口 frame 与鼠标位置；`mouseDragged` 调 `PinnedResizeEdge` 计算并 `window.setFrame(_:display:)`；`mouseUp` 触发 `onResizeEnd`。
@@ -100,10 +100,11 @@ enum PinnedResizeEdge {
 ### 4.3 按钮提示
 
 - 新增 `StickyNoteTipController` 单例与 `StickyNoteTipPanel: NSPanel`：
-  - 样式：深色底、暖杏 1px 描边、奶油色 11pt、圆角 7；`hasShadow = true`、`ignoresMouseEvents = true`、`level = .popUpMenu`。
-  - `scheduleShow(text:owner:)` 延迟约 `0.25s`；`hide(owner:)` 只在 owner 匹配时关闭，避免多个按钮互相误关。
+  - 样式：深色底、暖杏 1px 描边、奶油色 11pt、圆角 7；`hasShadow = false`（避免透明窗口硬边）、`ignoresMouseEvents = true`、层级高于便签库 / 钉住 / 撤销提示（`popUpMenu + 4`）。
+  - `scheduleShow(text:owner:)` 延迟约 `0.25s`；切换到另一个按钮时立即隐藏旧提示；`hide(owner:)` 只在 owner 匹配时关闭，避免多个按钮互相误关。
+  - `hideAll()` 在叠卡关闭、钉住浮窗关闭 / 批量隐藏、按钮按下、应用失去激活、`onDisappear` 时调用，避免窗口消失后提示残留。
   - 位置：光标上方 `18pt` 居中；越界时翻到下方，并夹在屏幕 `visibleFrame` 内；最长 `240pt` 单行截断。
-- `StickyNoteHoverButtonStyle` 新增 `tip: String? = nil`；body 在 `isHovered` / `isEnabled` 变化时调用 controller，`onDisappear` 关闭提示。
+- `StickyNoteHoverButtonStyle` 新增 `tip: String? = nil`；body 在 `isHovered` / `isEnabled` / 按下状态变化时调用 controller，`onDisappear` 关闭提示。
 - 目标按钮：
   - `StickyNotesEditor.iconButton(...)`：钉住、待办、查找、收起。
   - `StickyNotesEditor.footerButton(...)`：归档、全部、新建、删除、关闭。
