@@ -74,6 +74,7 @@ final class StickyNotesTool: NSObject, KuroTool, KuroToolType {
         dismissFinishWork?.cancel()
         previewController.hide()
         if deckPanel != nil {
+            StickyNoteTipController.shared.hideAll()
             deckPanel?.orderOut(nil)
             ToolOverlayCoordinator.shared.endPresentation()
         }
@@ -216,7 +217,7 @@ final class StickyNotesTool: NSObject, KuroTool, KuroToolType {
         }
 
         // Shrink only after the collapse animation. Re-opening another row
-        // cancels this work so the panel never clips a 360pt card.
+        // cancels this work so the panel never clips a 460pt card.
         shrinkState.schedule()
         let work = DispatchWorkItem { [weak self] in
             guard let self, self.shrinkState.complete() else { return }
@@ -396,8 +397,8 @@ final class StickyNotesTool: NSObject, KuroTool, KuroToolType {
         guard let note = store.note(id: noteID), !note.archived else { return }
 
         let size = CGSize(
-            width: note.pinnedWidth ?? 340,
-            height: note.pinnedHeight ?? 300
+            width: note.pinnedWidth ?? StickyNotesDeckLayout.defaultPinnedSize.width,
+            height: note.pinnedHeight ?? StickyNotesDeckLayout.defaultPinnedSize.height
         )
         let preferred: CGPoint? = {
             guard let x = note.pinnedX, let y = note.pinnedY else { return nil }
@@ -492,6 +493,7 @@ final class StickyNotesTool: NSObject, KuroTool, KuroToolType {
         deckModel?.isFinding = false
         // The fading window must not swallow clicks while it animates out.
         deckPanel?.ignoresMouseEvents = true
+        StickyNoteTipController.shared.hideAll()
 
         guard animated,
               let model = deckModel,

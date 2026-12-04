@@ -1445,8 +1445,12 @@ if #available(macOS 15.0, *) {
 // MARK: - Sticky Notes accordion Task 1: deck geometry
 
 check(StickyNotesDeckLayout.narrowWidth == 212, "accordion narrow width")
-check(StickyNotesDeckLayout.cardWidth == 360, "deck card width")
-check(StickyNotesDeckLayout.cardHeight == 300, "deck card height")
+check(StickyNotesDeckLayout.cardWidth == 460, "deck card width")
+check(StickyNotesDeckLayout.cardHeight == 380, "deck card height")
+check(
+    StickyNotesDeckLayout.defaultPinnedSize == CGSize(width: 460, height: 380),
+    "pinned default matches the Noty medium size"
+)
 check(StickyNotesDeckLayout.rowHeight == 32, "accordion row height")
 check(StickyNotesDeckLayout.rowSpacing == 5, "accordion row spacing")
 check(StickyNotesDeckLayout.footerHeight == 30, "accordion footer height")
@@ -1470,10 +1474,10 @@ do {
     check(plain.width == 236, "collapsed deck panel width includes shadow insets")
     check(plain.height == 204, "collapsed deck panel height for four rows")
     let middle = StickyNotesDeckLayout.panelSize(visibleCount: 4, expandedIndex: 1)
-    check(middle.width == 384, "expanded deck panel width includes shadow insets")
-    check(middle.height == 480, "middle expansion adds card, gaps and both breathing margins")
+    check(middle.width == 484, "expanded deck panel width includes shadow insets")
+    check(middle.height == 560, "middle expansion adds card, gaps and both breathing margins")
     let top = StickyNotesDeckLayout.panelSize(visibleCount: 4, expandedIndex: 0)
-    check(top.height == 476, "top expansion omits the upper breathing margin")
+    check(top.height == 556, "top expansion omits the upper breathing margin")
 }
 
 let deckVisible = CGRect(x: 0, y: 0, width: 1440, height: 900)
@@ -1521,17 +1525,17 @@ do {
     let current = CGRect(x: 100, y: 500, width: 236, height: 204)
     let resized = StickyNotesDeckLayout.anchoredResizeFrame(
         currentFrame: current,
-        newSize: CGSize(width: 384, height: 480),
+        newSize: CGSize(width: 484, height: 560),
         visibleFrame: deckVisible
     )
     check(resized.maxY == 704, "expanding keeps the deck top edge fixed")
     check(resized.minX == 100, "expanding keeps the deck left edge fixed")
-    check(resized.origin.y == 224, "expanding grows downward from the fixed top edge")
+    check(resized.origin.y == 144, "expanding grows downward from the fixed top edge")
 
     let nearBottom = CGRect(x: 100, y: 50, width: 236, height: 204)
     let clamped = StickyNotesDeckLayout.anchoredResizeFrame(
         currentFrame: nearBottom,
-        newSize: CGSize(width: 384, height: 480),
+        newSize: CGSize(width: 484, height: 560),
         visibleFrame: deckVisible
     )
     check(clamped.minY >= 8, "anchored resize clamps above the bottom inset")
@@ -1550,7 +1554,7 @@ do {
     )
     check(row1.maxY == 257, "collapsed rows step down by row height and spacing")
 
-    let expandedPanel = CGRect(x: 640, y: 100, width: 384, height: 480)
+    let expandedPanel = CGRect(x: 640, y: 100, width: 484, height: 560)
     let shifted = StickyNotesDeckLayout.rowScreenFrame(
         rowIndex: 2, visibleCount: 4, expandedIndex: 1, panelFrame: expandedPanel
     )
@@ -6161,6 +6165,81 @@ do {
     } else {
         check(false, "image window controller should create a window")
     }
+}
+
+// MARK: - Pinned note resize math
+
+do {
+    let base = CGRect(x: 100, y: 200, width: 400, height: 300)
+    let minSize = CGSize(width: 300, height: 200)
+
+    check(
+        PinnedResizeEdge.right.resizedFrame(base, delta: CGSize(width: 20, height: 0), minSize: minSize)
+            == CGRect(x: 100, y: 200, width: 420, height: 300),
+        "right edge grows width"
+    )
+    check(
+        PinnedResizeEdge.left.resizedFrame(base, delta: CGSize(width: 20, height: 0), minSize: minSize)
+            == CGRect(x: 120, y: 200, width: 380, height: 300),
+        "left edge moves origin and shrinks width"
+    )
+    check(
+        PinnedResizeEdge.bottom.resizedFrame(base, delta: CGSize(width: 0, height: 10), minSize: minSize)
+            == CGRect(x: 100, y: 210, width: 400, height: 290),
+        "bottom edge moves origin and shrinks height"
+    )
+    check(
+        PinnedResizeEdge.top.resizedFrame(base, delta: CGSize(width: 0, height: 10), minSize: minSize)
+            == CGRect(x: 100, y: 200, width: 400, height: 310),
+        "top edge grows height"
+    )
+    check(
+        PinnedResizeEdge.left.resizedFrame(base, delta: CGSize(width: 200, height: 0), minSize: minSize)
+            == CGRect(x: 200, y: 200, width: 300, height: 300),
+        "left edge clamps to minimum width"
+    )
+    check(
+        PinnedResizeEdge.right.resizedFrame(base, delta: CGSize(width: -200, height: 0), minSize: minSize)
+            == CGRect(x: 100, y: 200, width: 300, height: 300),
+        "right edge clamps to minimum width"
+    )
+    check(
+        PinnedResizeEdge.bottomLeft.resizedFrame(base, delta: CGSize(width: -30, height: 20), minSize: minSize)
+            == CGRect(x: 70, y: 220, width: 430, height: 280),
+        "bottom-left corner adjusts both axes"
+    )
+    check(
+        PinnedResizeEdge.top.resizedFrame(base, delta: CGSize(width: 0, height: -200), minSize: minSize)
+            == CGRect(x: 100, y: 200, width: 400, height: 200),
+        "top edge clamps to minimum height"
+    )
+    check(
+        PinnedResizeEdge.bottom.resizedFrame(base, delta: CGSize(width: 0, height: 200), minSize: minSize)
+            == CGRect(x: 100, y: 300, width: 400, height: 200),
+        "bottom edge clamps to minimum height"
+    )
+
+    let card = CGRect(x: 100, y: 200, width: 400, height: 300)
+    check(
+        PinnedResizeEdge.edge(at: CGPoint(x: 300, y: 350), in: card) == nil,
+        "card center is not a resize zone"
+    )
+    check(PinnedResizeEdge.edge(at: CGPoint(x: 300, y: 202), in: card) == .top, "top edge hit")
+    check(PinnedResizeEdge.edge(at: CGPoint(x: 300, y: 498), in: card) == .bottom, "bottom edge hit")
+    check(PinnedResizeEdge.edge(at: CGPoint(x: 102, y: 350), in: card) == .left, "left edge hit")
+    check(PinnedResizeEdge.edge(at: CGPoint(x: 498, y: 350), in: card) == .right, "right edge hit")
+    check(PinnedResizeEdge.edge(at: CGPoint(x: 102, y: 202), in: card) == .topLeft, "top-left corner hit")
+    check(PinnedResizeEdge.edge(at: CGPoint(x: 498, y: 202), in: card) == .topRight, "top-right corner hit")
+    check(PinnedResizeEdge.edge(at: CGPoint(x: 102, y: 498), in: card) == .bottomLeft, "bottom-left corner hit")
+    check(PinnedResizeEdge.edge(at: CGPoint(x: 498, y: 498), in: card) == .bottomRight, "bottom-right corner hit")
+    check(
+        PinnedResizeEdge.edge(at: CGPoint(x: 102, y: 493), in: card) == .left,
+        "bottom corner band is only edge-thickness tall"
+    )
+    check(
+        PinnedResizeEdge.edge(at: CGPoint(x: 120, y: 202), in: card) == .top,
+        "edge band starts beyond the corner width"
+    )
 }
 
 if failures > 0 {

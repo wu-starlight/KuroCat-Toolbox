@@ -35,6 +35,141 @@ enum StickyNoteButtonHighlight {
     }
 }
 
+// MARK: - Button tips
+
+private enum StickyNoteTipPalette {
+    static let fill = NSColor(calibratedRed: 0.075, green: 0.075, blue: 0.09, alpha: 0.95)
+    static let border = NSColor(srgbRed: 1.00, green: 0.82, blue: 0.68, alpha: 0.32)
+    static let text = NSColor(calibratedRed: 0.98, green: 0.96, blue: 0.90, alpha: 1)
+}
+
+private final class StickyNoteTipLabel: NSTextField {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+private final class StickyNoteTipPanel: NSPanel {
+    private let plate = NSView()
+    private let label = StickyNoteTipLabel(labelWithString: "")
+    private static let maxTextWidth: CGFloat = 240
+
+    init() {
+        super.init(
+            contentRect: .zero,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = false
+        isMovable = false
+        hidesOnDeactivate = false
+        becomesKeyOnlyIfNeeded = true
+        isFloatingPanel = true
+        ignoresMouseEvents = true
+        // Clear the deck (101), library (102), pinned (103), and undo toast (103).
+        level = NSWindow.Level(rawValue: NSWindow.Level.popUpMenu.rawValue + 4)
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+        contentView = NSView(frame: .zero)
+
+        plate.wantsLayer = true
+        plate.layer?.backgroundColor = StickyNoteTipPalette.fill.cgColor
+        plate.layer?.cornerRadius = 7
+        plate.layer?.cornerCurve = .continuous
+        plate.layer?.borderWidth = 1
+        plate.layer?.borderColor = StickyNoteTipPalette.border.cgColor
+        contentView?.addSubview(plate)
+
+        label.font = NSFont.systemFont(ofSize: 11, weight: .medium)
+        label.textColor = StickyNoteTipPalette.text
+        label.alignment = .center
+        label.isBordered = false
+        label.isEditable = false
+        label.drawsBackground = false
+        label.lineBreakMode = .byTruncatingTail
+        label.maximumNumberOfLines = 1
+        contentView?.addSubview(label)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func present(text: String, near mouse: NSPoint) {
+        label.stringValue = text
+        label.sizeToFit()
+        let textWidth = min(label.frame.width, Self.maxTextWidth)
+        let size = CGSize(width: textWidth + 16, height: 22)
+        label.frame = CGRect(x: 8, y: 4, width: textWidth, height: 14)
+
+        var origin = CGPoint(x: mouse.x - size.width / 2, y: mouse.y + 18)
+        if let screen = NSScreen.screens.first(where: { $0.frame.contains(mouse) }) ?? NSScreen.main {
+            let visible = screen.visibleFrame
+            if origin.y + size.height > visible.maxY {
+                origin.y = mouse.y - size.height - 18
+            }
+            origin.x = min(max(origin.x, visible.minX + 4), visible.maxX - size.width - 4)
+            origin.y = min(max(origin.y, visible.minY + 4), visible.maxY - size.height - 4)
+        }
+
+        setFrame(CGRect(origin: origin, size: size), display: true)
+        plate.frame = CGRect(origin: .zero, size: size)
+        orderFrontRegardless()
+    }
+
+    func hideTip() {
+        orderOut(nil)
+    }
+}
+
+final class StickyNoteTipController {
+    static let shared = StickyNoteTipController()
+
+    private let panel = StickyNoteTipPanel()
+    private var currentOwner: UUID?
+    private var showWork: DispatchWorkItem?
+
+    private init() {
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.didResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.hideAll()
+        }
+    }
+
+    func scheduleShow(_ text: String, owner: UUID) {
+        if currentOwner != owner {
+            showWork?.cancel()
+            panel.hideTip()
+        }
+        currentOwner = owner
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.currentOwner == owner else { return }
+            self.panel.present(text: text, near: NSEvent.mouseLocation)
+        }
+        showWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
+    }
+
+    func hide(owner: UUID) {
+        guard currentOwner == owner else { return }
+        showWork?.cancel()
+        showWork = nil
+        currentOwner = nil
+        panel.hideTip()
+    }
+
+    func hideAll() {
+        showWork?.cancel()
+        showWork = nil
+        currentOwner = nil
+        panel.hideTip()
+    }
+}
+
 struct StickyNoteHoverButtonStyle: ButtonStyle {
     enum HighlightShape {
         case roundedRect(cornerRadius: CGFloat)
@@ -43,12 +178,14 @@ struct StickyNoteHoverButtonStyle: ButtonStyle {
 
     var shape: HighlightShape = .roundedRect(cornerRadius: 7)
     var tint: Color = .primary
+    var tip: String? = nil
 
     func makeBody(configuration: Configuration) -> some View {
         StickyNoteHoverButtonBody(
             configuration: configuration,
             shape: shape,
-            tint: tint
+            tint: tint,
+            tip: tip
         )
     }
 }
@@ -57,10 +194,12 @@ private struct StickyNoteHoverButtonBody: View {
     let configuration: ButtonStyleConfiguration
     let shape: StickyNoteHoverButtonStyle.HighlightShape
     let tint: Color
+    let tip: String?
 
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
+    @State private var tipOwner = UUID()
 
     var body: some View {
         let opacity = StickyNoteButtonHighlight.opacity(
@@ -70,7 +209,30 @@ private struct StickyNoteHoverButtonBody: View {
         )
         configuration.label
             .background(highlight(opacity: opacity))
-            .onHover { isHovered = $0 }
+            .onHover { hovering in
+                isHovered = hovering
+                guard let tip, isEnabled else {
+                    if tip != nil {
+                        StickyNoteTipController.shared.hide(owner: tipOwner)
+                    }
+                    return
+                }
+                if hovering {
+                    StickyNoteTipController.shared.scheduleShow(tip, owner: tipOwner)
+                } else {
+                    StickyNoteTipController.shared.hide(owner: tipOwner)
+                }
+            }
+            .onChange(of: configuration.isPressed) { pressed in
+                if pressed, tip != nil {
+                    StickyNoteTipController.shared.hide(owner: tipOwner)
+                }
+            }
+            .onDisappear {
+                if tip != nil {
+                    StickyNoteTipController.shared.hide(owner: tipOwner)
+                }
+            }
             .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: opacity)
     }
 
@@ -112,8 +274,9 @@ enum StickyNoteSearch {
 
 enum StickyNotesDeckLayout {
     static let narrowWidth: CGFloat = 212
-    static let cardWidth: CGFloat = 360
-    static let cardHeight: CGFloat = 300
+    static let cardWidth: CGFloat = 460
+    static let cardHeight: CGFloat = 380
+    static let defaultPinnedSize = CGSize(width: cardWidth, height: cardHeight)
     static let rowHeight: CGFloat = 32
     static let rowSpacing: CGFloat = 5
     static let footerHeight: CGFloat = 30
@@ -531,7 +694,10 @@ struct StickyNotesDeckView: View {
     }
 
     private func footer(overflowCount: Int) -> some View {
-        HStack(spacing: 8) {
+        let newHelp = L("新建便签", "New Note", "Новая заметка")
+        let overflowHelp = L("显示其余便签", "Show Remaining Notes", "Показать остальные заметки")
+        let allHelp = L("全部便签与归档…", "All Notes & Archive…", "Все заметки и архив…")
+        return HStack(spacing: 8) {
             Button {
                 cancelHover()
                 onNewNote()
@@ -551,8 +717,11 @@ struct StickyNotesDeckView: View {
                 )
                 .contentShape(Rectangle())
             }
-            .buttonStyle(StickyNoteHoverButtonStyle(shape: .roundedRect(cornerRadius: 7)))
-            .help(L("新建便签", "New Note", "Новая заметка"))
+            .buttonStyle(StickyNoteHoverButtonStyle(
+                shape: .roundedRect(cornerRadius: 7),
+                tip: newHelp
+            ))
+            .accessibilityLabel(newHelp)
 
             Spacer(minLength: 0)
 
@@ -572,11 +741,14 @@ struct StickyNotesDeckView: View {
                         )
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(StickyNoteHoverButtonStyle(shape: .roundedRect(cornerRadius: 7)))
+                .buttonStyle(StickyNoteHoverButtonStyle(
+                    shape: .roundedRect(cornerRadius: 7),
+                    tip: overflowHelp
+                ))
                 .popover(isPresented: $model.showOverflow, arrowEdge: .top) {
                     overflowPicker
                 }
-                .help(L("显示其余便签", "Show Remaining Notes", "Показать остальные заметки"))
+                .accessibilityLabel(overflowHelp)
             }
 
             Button {
@@ -600,8 +772,11 @@ struct StickyNotesDeckView: View {
                 )
                 .contentShape(Rectangle())
             }
-            .buttonStyle(StickyNoteHoverButtonStyle(shape: .roundedRect(cornerRadius: 7)))
-            .help(L("全部便签与归档…", "All Notes & Archive…", "Все заметки и архив…"))
+            .buttonStyle(StickyNoteHoverButtonStyle(
+                shape: .roundedRect(cornerRadius: 7),
+                tip: allHelp
+            ))
+            .accessibilityLabel(allHelp)
         }
         .padding(.horizontal, 6)
         .frame(width: StickyNotesDeckLayout.narrowWidth,
@@ -1114,6 +1289,198 @@ final class PinnedNotePanel: NSPanel {
     }
 }
 
+// MARK: - Pinned resize
+
+enum PinnedResizeEdge {
+    case top, bottom, left, right
+    case topLeft, topRight, bottomLeft, bottomRight
+
+    var movesLeft: Bool { self == .left || self == .topLeft || self == .bottomLeft }
+    var movesRight: Bool { self == .right || self == .topRight || self == .bottomRight }
+    var movesBottom: Bool { self == .bottom || self == .bottomLeft || self == .bottomRight }
+    var movesTop: Bool { self == .top || self == .topLeft || self == .topRight }
+
+    /// The corner bands are only `edgeThickness` tall so they stay clear of
+    /// the footer controls; the horizontal corner grab area is `cornerWidth`.
+    static func edge(
+        at point: CGPoint,
+        in card: CGRect,
+        edgeThickness: CGFloat = 6,
+        cornerWidth: CGFloat = 12
+    ) -> PinnedResizeEdge? {
+        guard card.contains(point) else { return nil }
+        let nearLeft = point.x <= card.minX + edgeThickness
+        let nearRight = point.x >= card.maxX - edgeThickness
+        let nearTop = point.y <= card.minY + edgeThickness
+        let nearBottom = point.y >= card.maxY - edgeThickness
+        let cornerLeft = point.x <= card.minX + cornerWidth
+        let cornerRight = point.x >= card.maxX - cornerWidth
+        if cornerLeft && nearTop { return .topLeft }
+        if cornerRight && nearTop { return .topRight }
+        if cornerLeft && nearBottom { return .bottomLeft }
+        if cornerRight && nearBottom { return .bottomRight }
+        if nearLeft { return .left }
+        if nearRight { return .right }
+        if nearTop { return .top }
+        if nearBottom { return .bottom }
+        return nil
+    }
+
+    func resizedFrame(
+        _ frame: CGRect,
+        delta: CGSize,
+        minSize: CGSize
+    ) -> CGRect {
+        var minX = frame.minX
+        var maxX = frame.maxX
+        var minY = frame.minY
+        var maxY = frame.maxY
+
+        if movesLeft { minX += delta.width }
+        if movesRight { maxX += delta.width }
+        if movesBottom { minY += delta.height }
+        if movesTop { maxY += delta.height }
+
+        if maxX - minX < minSize.width {
+            if movesLeft { minX = maxX - minSize.width }
+            else { maxX = minX + minSize.width }
+        }
+        if maxY - minY < minSize.height {
+            if movesBottom { minY = maxY - minSize.height }
+            else { maxY = minY + minSize.height }
+        }
+
+        return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+    }
+}
+
+@available(macOS 15.0, *)
+final class PinnedResizeHandleView: NSView {
+    weak var panel: PinnedNotePanel?
+    var onResizeEnd: (() -> Void)?
+
+    private var activeEdge: PinnedResizeEdge?
+    private var initialFrame: CGRect = .zero
+    private var initialMouse: NSPoint = .zero
+    private let edgeThickness: CGFloat = 6
+    private let cornerWidth: CGFloat = 12
+
+    override var isFlipped: Bool { true }
+
+    private var cardRect: CGRect {
+        let inset = PinnedNotePanel.shadowInset
+        return CGRect(
+            x: bounds.minX + inset.left,
+            y: bounds.minY + inset.top,
+            width: bounds.width - inset.left - inset.right,
+            height: bounds.height - inset.top - inset.bottom
+        )
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        window?.invalidateCursorRects(for: self)
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard let superview else { return nil }
+        let local = convert(point, from: superview)
+        return edge(at: local) != nil ? self : nil
+    }
+
+    override func resetCursorRects() {
+        let card = cardRect
+        let t = edgeThickness
+        let c = cornerWidth
+        addCursorRect(
+            CGRect(x: card.minX, y: card.minY, width: c, height: t),
+            cursor: cursor(for: .topLeft)
+        )
+        addCursorRect(
+            CGRect(x: card.maxX - c, y: card.minY, width: c, height: t),
+            cursor: cursor(for: .topRight)
+        )
+        addCursorRect(
+            CGRect(x: card.minX, y: card.maxY - t, width: c, height: t),
+            cursor: cursor(for: .bottomLeft)
+        )
+        addCursorRect(
+            CGRect(x: card.maxX - c, y: card.maxY - t, width: c, height: t),
+            cursor: cursor(for: .bottomRight)
+        )
+        addCursorRect(
+            CGRect(x: card.minX + c, y: card.minY, width: card.width - 2 * c, height: t),
+            cursor: cursor(for: .top)
+        )
+        addCursorRect(
+            CGRect(x: card.minX + c, y: card.maxY - t, width: card.width - 2 * c, height: t),
+            cursor: cursor(for: .bottom)
+        )
+        addCursorRect(
+            CGRect(x: card.minX, y: card.minY + t, width: t, height: card.height - 2 * t),
+            cursor: cursor(for: .left)
+        )
+        addCursorRect(
+            CGRect(x: card.maxX - t, y: card.minY + t, width: t, height: card.height - 2 * t),
+            cursor: cursor(for: .right)
+        )
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let panel,
+              let edge = edge(at: convert(event.locationInWindow, from: nil)) else { return }
+        activeEdge = edge
+        initialFrame = panel.frame
+        initialMouse = NSEvent.mouseLocation
+        panel.makeKey()
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let panel, let activeEdge else { return }
+        let current = NSEvent.mouseLocation
+        let delta = CGSize(
+            width: current.x - initialMouse.x,
+            height: current.y - initialMouse.y
+        )
+        panel.setFrame(
+            activeEdge.resizedFrame(initialFrame, delta: delta, minSize: panel.minSize),
+            display: true
+        )
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard activeEdge != nil else { return }
+        activeEdge = nil
+        onResizeEnd?()
+    }
+
+    private func edge(at point: NSPoint) -> PinnedResizeEdge? {
+        PinnedResizeEdge.edge(
+            at: point,
+            in: cardRect,
+            edgeThickness: edgeThickness,
+            cornerWidth: cornerWidth
+        )
+    }
+
+    private func cursor(for edge: PinnedResizeEdge) -> NSCursor {
+        let position: NSCursor.FrameResizePosition
+        switch edge {
+        case .top: position = .top
+        case .bottom: position = .bottom
+        case .left: position = .left
+        case .right: position = .right
+        case .topLeft: position = .topLeft
+        case .topRight: position = .topRight
+        case .bottomLeft: position = .bottomLeft
+        case .bottomRight: position = .bottomRight
+        }
+        return NSCursor.frameResize(position: position, directions: .all)
+    }
+}
+
 @available(macOS 15.0, *)
 struct PinnedNoteView: View {
     let noteID: String
@@ -1264,7 +1631,10 @@ final class PinnedNoteManager: NSObject, NSWindowDelegate {
                 self.dismiss(noteID)
             }
         }
-        panel.contentView = NSHostingView(rootView: PinnedNoteView(
+        let container = NSView(frame: NSRect(origin: .zero, size: panel.frame.size))
+        container.autoresizingMask = [.width, .height]
+
+        let hosting = NSHostingView(rootView: PinnedNoteView(
             noteID: noteID,
             store: store,
             model: model,
@@ -1291,6 +1661,20 @@ final class PinnedNoteManager: NSObject, NSWindowDelegate {
                 panel?.level = visible ? .normal : level
             }
         ))
+        hosting.frame = container.bounds
+        hosting.autoresizingMask = [.width, .height]
+        container.addSubview(hosting)
+
+        let handles = PinnedResizeHandleView(frame: container.bounds)
+        handles.autoresizingMask = [.width, .height]
+        handles.panel = panel
+        handles.onResizeEnd = { [weak self, weak panel] in
+            guard let self, let panel else { return }
+            self.persistFrame(for: panel)
+        }
+        container.addSubview(handles)
+
+        panel.contentView = container
         panel.contentView?.layoutSubtreeIfNeeded()
         panels[noteID] = panel
         store.setPinned(true, id: noteID, frame: frame)
@@ -1306,8 +1690,8 @@ final class PinnedNoteManager: NSObject, NSWindowDelegate {
         guard panels.count < Self.maximumPanels else { return }
         let note = store.create()
         let size = CGSize(
-            width: note.pinnedWidth ?? 340,
-            height: note.pinnedHeight ?? 300
+            width: note.pinnedWidth ?? StickyNotesDeckLayout.defaultPinnedSize.width,
+            height: note.pinnedHeight ?? StickyNotesDeckLayout.defaultPinnedSize.height
         )
         let screen = panels.values.compactMap(\.screen).first ?? NSScreen.main
         let visibleFrame = screen?.visibleFrame
@@ -1357,6 +1741,7 @@ final class PinnedNoteManager: NSObject, NSWindowDelegate {
         models.removeValue(forKey: noteID)
         guard let panel = panels.removeValue(forKey: noteID) else { return }
         store?.setPinned(false, id: noteID)
+        StickyNoteTipController.shared.hideAll()
         panel.delegate = nil
         panel.orderOut(nil)
         panel.contentView = nil
@@ -1376,6 +1761,7 @@ final class PinnedNoteManager: NSObject, NSWindowDelegate {
     func hideAll() {
         guard !isHidden else { return }
         isHidden = true
+        StickyNoteTipController.shared.hideAll()
         for panel in panels.values { panel.orderOut(nil) }
     }
 
