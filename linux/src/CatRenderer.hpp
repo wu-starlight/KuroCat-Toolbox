@@ -1,9 +1,14 @@
 #pragma once
 #include <cairo.h>
+#include <pango/pangocairo.h>
 #include <cmath>
 #include <vector>
 #include <algorithm>
 #include <unordered_map>
+#include <map>
+#include <string>
+#include <tuple>
+#include <utility>
 #include <initializer_list>
 #include <cstdint>
 #include "CatPhysics.hpp"
@@ -122,14 +127,23 @@ public:
 
     void insert(uint64_t key, cairo_surface_t* surf) {
         if (!surf) return;
-        if (cache_.size() >= 48) clear();
         auto it = cache_.find(key);
         if (it != cache_.end()) {
             if (it->second) cairo_surface_destroy(it->second);
             it->second = surf;
-        } else {
-            cache_.emplace(key, surf);
+            return;
         }
+        while (cache_.size() >= 32 && !fifo_.empty()) {
+            uint64_t evictKey = fifo_.front();
+            fifo_.erase(fifo_.begin());
+            auto eit = cache_.find(evictKey);
+            if (eit != cache_.end()) {
+                if (eit->second) cairo_surface_destroy(eit->second);
+                cache_.erase(eit);
+            }
+        }
+        cache_.emplace(key, surf);
+        fifo_.push_back(key);
     }
 
     ~BakedSurfaceCache() { clear(); }
@@ -140,11 +154,13 @@ private:
             if (kv.second) cairo_surface_destroy(kv.second);
         }
         cache_.clear();
+        fifo_.clear();
     }
     std::unordered_map<uint64_t, cairo_surface_t*> cache_;
+    std::vector<uint64_t> fifo_;
 };
 
-inline uint64_t hashSkinPartKey(const std::string& skinId, uint64_t partTag, size_t count, double pixelScale) {
+inline uint64_t hashSkinPartKey(const std::string& skinId, uint64_t partTag, size_t count, double pixelScale, uint64_t poseHash = 0) {
     uint64_t h = 14695981039346656037ULL;
     auto mix = [&](uint64_t v) {
         h ^= v;
@@ -154,6 +170,7 @@ inline uint64_t hashSkinPartKey(const std::string& skinId, uint64_t partTag, siz
     mix(partTag);
     mix((uint64_t)count);
     mix((uint64_t)std::llround(pixelScale * 100.0));
+    mix(poseHash);
     return h;
 }
 } // namespace detail
@@ -659,11 +676,7 @@ public:
                 cairo_translate(cr,p.x,p.y+6*(1-alpha));
                 const float pop = 0.82f+0.18f*alpha;
                 cairo_scale(cr,flipped ? -pop : pop,pop);
-                cairo_select_font_face(cr,"DejaVu Sans",CAIRO_FONT_SLANT_NORMAL,CAIRO_FONT_WEIGHT_BOLD);
-                cairo_set_font_size(cr,10);
-                cairo_text_extents_t extents{};
-                cairo_text_extents(cr,label,&extents);
-                const double w = std::max(21.0,extents.width+11);
+                const double w = std::max(21.0,measureLabel(cr,label,10,"DejaVu Sans").width+11);
                 auto box = [&](double y,unsigned rgb) {
                     const double x=-w/2,r=5,h=18;
                     cairo_new_sub_path(cr);
@@ -678,8 +691,7 @@ public:
                 box(-7,0xB5BBCA); box(-9,0xFFFEF8);
                 const unsigned rgb=k<4 ? kuropad::BadgeColors[pad.layout-1][k] : 0x292A35;
                 cairo_set_source_rgba(cr,((rgb>>16)&255)/255.0,((rgb>>8)&255)/255.0,(rgb&255)/255.0,alpha);
-                cairo_move_to(cr,-extents.width/2-extents.x_bearing,-extents.height/2-extents.y_bearing);
-                cairo_show_text(cr,label);
+                drawCenteredLabel(cr,label,10,"DejaVu Sans");
                 cairo_restore(cr);
             }
         }
@@ -888,17 +900,12 @@ public:
         } else {
             std::snprintf(buf, sizeof(buf), "%.0f%%", scale * 100.0f);
         }
-        cairo_select_font_face(cr, "Sans", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
-        cairo_set_font_size(cr, 9.5);
-        cairo_text_extents_t te = {};
-        cairo_text_extents(cr, buf, &te);
-        double pillW = std::max(44.0, te.width + 16.0);
+        double pillW = std::max(44.0, measureLabel(cr, buf, 9.5).width + 16.0);
         roundedRect(cr, 180.0 - pillW * 0.5, 290.0, pillW, 16.0, 6.0);
         cairo_set_source_rgba(cr, 0.12, 0.13, 0.16, 0.82);
         cairo_fill(cr);
         cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 1.0);
-        cairo_move_to(cr, 180.0 - te.width * 0.5 - te.x_bearing, 298.0 - te.height * 0.5 - te.y_bearing);
-        cairo_show_text(cr, buf);
+        drawCenteredLabel(cr, buf, 9.5, "Sans", 180.0, 298.0);
         cairo_restore(cr);
     }
 
@@ -1619,12 +1626,107 @@ private:
         }
     }
 
+    // Bold labels centred by their ink box. ASCII keeps Cairo's toy font; anything else goes through
+    // Pango, which falls back to other installed fonts for symbols (⇧ ⇄ ✕ △) and localized text
+    // (左键, ЛКМ) the family lacks.
+    struct LabelInk { double x, y, width, height; };  // ink box relative to the text origin
+
+    static LabelInk measureLabel(cairo_t* cr, const std::string& label, double size, const char* family = "Sans") {
+        if (g_str_is_ascii(label.c_str())) {
+            cairo_select_font_face(cr, family, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
+            cairo_set_font_size(cr, size);
+            cairo_text_extents_t ink;
+            cairo_text_extents(cr, label.c_str(), &ink);
+            return {ink.x_bearing, ink.y_bearing, ink.width, ink.height};
+        }
+        return pangoLabel(label, size, family).ink;
+    }
+
+    static void drawCenteredLabel(cairo_t* cr, const std::string& label, double size, const char* family = "Sans",
+                                  double cx = 0.0, double cy = 0.0) {
+        const LabelInk ink = measureLabel(cr, label, size, family);
+        cairo_move_to(cr, cx - ink.width * 0.5 - ink.x, cy - ink.height * 0.5 - ink.y);
+        if (g_str_is_ascii(label.c_str())) {
+            cairo_show_text(cr, label.c_str());
+        } else {
+            pango_cairo_show_layout(cr, pangoLabel(label, size, family).layout);
+        }
+    }
+
+    // Layouts are shaped once against a fixed context and cached; Cairo applies the CTM when
+    // drawing. A context tied to the CTM would redo fontconfig matching whenever the scale or
+    // rotation changes (floating-keycap pop, keyboard swinging while dragged), several ms a label.
+    struct PangoLabel { PangoLayout* layout; LabelInk ink; };
+
+    static const PangoLabel& pangoLabel(const std::string& label, double size, const char* family) {
+        static std::map<std::tuple<std::string, std::string, double>, PangoLabel> cache;
+        auto key = std::make_tuple(std::string(family), label, size);
+        auto it = cache.find(key);
+        if (it == cache.end()) {
+            if (cache.size() >= 256) {
+                for (auto& entry : cache) g_object_unref(entry.second.layout);
+                cache.clear();
+            }
+            PangoLayout* layout = pango_layout_new(keyLabelPangoContext());
+            PangoFontDescription* font = pango_font_description_new();
+            pango_font_description_set_family(font, family);
+            pango_font_description_set_weight(font, PANGO_WEIGHT_BOLD);
+            pango_font_description_set_absolute_size(font, size * PANGO_SCALE);
+            pango_layout_set_font_description(layout, font);
+            pango_font_description_free(font);
+            pango_layout_set_text(layout, label.c_str(), -1);
+
+            PangoRectangle ink;
+            pango_layout_get_extents(layout, &ink, nullptr);
+            const double unit = 1.0 / PANGO_SCALE;
+            it = cache.emplace(key, PangoLabel{layout, {ink.x * unit, ink.y * unit,
+                                                        ink.width * unit, ink.height * unit}}).first;
+        }
+        return it->second;
+    }
+
+    // Unhinted, unrounded metrics so cached extents stay valid at any scale the label is drawn at.
+    static PangoContext* keyLabelPangoContext() {
+        static PangoContext* context = [] {
+            PangoContext* c = pango_font_map_create_context(pango_cairo_font_map_get_default());
+            cairo_font_options_t* options = cairo_font_options_create();
+            cairo_font_options_set_hint_style(options, CAIRO_HINT_STYLE_NONE);
+            cairo_font_options_set_hint_metrics(options, CAIRO_HINT_METRICS_OFF);
+            pango_cairo_context_set_font_options(c, options);
+            cairo_font_options_destroy(options);
+#if PANGO_VERSION_CHECK(1, 44, 3)  // added in 1.44.3; release builds use Debian 10 (Pango 1.42)
+            pango_context_set_round_glyph_positions(c, FALSE);
+#endif
+            return c;
+        }();
+        return context;
+    }
+
+    // MARK: - Mechanical keycap geometry & shading (same numbers on macOS / Windows / Linux)
+    // Insets of the keycap top face inside its footprint, in keyboard quad units (su / sv).
+    struct KeycapInset { float side, top, bottom; };
+    static KeycapInset keycapInset(float press) {
+        // Resting: 0.5 px back, ~2 px front wall. Fully pressed the top travels ~1.4 px down.
+        const float travel = std::clamp(press, 0.0f, 1.0f) * 0.032f;
+        return { 0.0042f, 0.012f + travel, 0.046f - travel };
+    }
+    struct KeycapShades { RGBA top, skirt; double highlight; };
+    static KeycapShades keycapShades(RGBA fill) {
+        const double lum = 0.2126 * fill.r + 0.7152 * fill.g + 0.0722 * fill.b;
+        const bool dark = lum < 0.45;
+        // Dark caps get a slightly lifted top so the step stays visible.
+        RGBA top = dark ? blend(fill, {1.0, 1.0, 1.0, fill.a}, 0.10f) : fill;
+        RGBA skirt = blend(fill, {0.0, 0.0, 0.0, fill.a}, dark ? 0.30f : 0.24f);
+        top.a = skirt.a = fill.a;
+        return { top, skirt, dark ? 0.16 : 0.55 };
+    }
+
     static void drawKeyboard(cairo_t* cr, const CatPhysics& physics, const KeyboardSkinSpec& kbSkin, EyeColorTheme eyeTheme, bool showLegends, bool marquee, bool flipped = false) {
         Pt tl = KeyboardLayout::screenQuadPoint(-0.012f, -0.04f);
         Pt tr = KeyboardLayout::screenQuadPoint(1.012f, -0.04f);
         Pt bl = KeyboardLayout::screenQuadPoint(-0.016f, 1.04f);
         Pt br = KeyboardLayout::screenQuadPoint(1.016f, 1.04f);
-        constexpr float depth = 4.5f;
+        constexpr float depth = 6.0f;  // deeper case reads as a chunky mechanical board
 
         drawQuadPath(cr, {tl.x, tl.y + depth + 2}, {tr.x, tr.y + depth + 2},
                          {br.x, br.y + depth + 3}, {bl.x, bl.y + depth + 3});
@@ -1701,19 +1803,25 @@ private:
             float sv0 = (1.0f - (cap.row + 1) / 5.0f) + padV;
             float sv1 = (1.0f - cap.row / 5.0f) - padV;
 
-            float dy = glow * 1.9f;
-            Pt kTL = KeyboardLayout::screenQuadPoint(su0, sv0); kTL.y += dy;
-            Pt kTR = KeyboardLayout::screenQuadPoint(su1, sv0); kTR.y += dy;
-            Pt kBR = KeyboardLayout::screenQuadPoint(su1, sv1); kBR.y += dy;
-            Pt kBL = KeyboardLayout::screenQuadPoint(su0, sv1); kBL.y += dy;
+            // Mechanical keycap: the footprint is the darker skirt (side walls); the top face
+            // sits inset on it with a taller front wall, and sinks into the skirt when pressed.
+            const KeycapInset ki = keycapInset(glow);
+            Pt fTL = KeyboardLayout::screenQuadPoint(su0, sv0);
+            Pt fTR = KeyboardLayout::screenQuadPoint(su1, sv0);
+            Pt fBR = KeyboardLayout::screenQuadPoint(su1, sv1);
+            Pt fBL = KeyboardLayout::screenQuadPoint(su0, sv1);
+            const float tv0 = sv0 + ki.top, tv1 = sv1 - ki.bottom;
+            Pt kTL = KeyboardLayout::screenQuadPoint(su0 + ki.side, tv0);
+            Pt kTR = KeyboardLayout::screenQuadPoint(su1 - ki.side, tv0);
+            Pt kBR = KeyboardLayout::screenQuadPoint(su1 - ki.side, tv1);
+            Pt kBL = KeyboardLayout::screenQuadPoint(su0 + ki.side, tv1);
 
             // Where this keycap sits along the marquee axis, and how bright the comet makes it.
-            double kcx = (kTL.x + kTR.x + kBR.x + kBL.x) * 0.25;
-            double kcy = (kTL.y + kTR.y + kBR.y + kBL.y) * 0.25;
+            double kcx = (fTL.x + fTR.x + fBR.x + fBL.x) * 0.25;
+            double kcy = (fTL.y + fTR.y + fBR.y + fBL.y) * 0.25;
             float kt = std::clamp((float)(((kcx - tl.x) * bandDx + (kcy - tl.y) * bandDy) / bandLen2), 0.0f, 1.0f);
             float mq = mqWave(kt);
 
-            drawQuadPath(cr, kTL, kTR, kBR, kBL);
             RGBA fill = cap.isAmberAccent ? accentCol : keyCol;
             if (mq > 0.015f) {
                 // Head of the comet reads hot (near white), the trailing keys stay saturated.
@@ -1721,8 +1829,10 @@ private:
                 fill = blend(fill, lit, std::min(0.9f, mq * 0.88f));
             }
             if (glow > 0.02f) fill = blend(fill, glowCol, glow * 0.55);
+            const KeycapShades shades = keycapShades(fill);
 
-            setCol(cr, fill);
+            drawQuadPath(cr, fTL, fTR, fBR, fBL);
+            setCol(cr, shades.skirt);
             cairo_fill_preserve(cr);
             if (mq > 0.10f) {
                 cairo_set_source_rgba(cr, mqCol.r, mqCol.g, mqCol.b, std::min(0.84f, mq * 0.84f));
@@ -1731,6 +1841,16 @@ private:
                 setCol(cr, borderCol);
                 cairo_set_line_width(cr, 0.65);
             }
+            cairo_stroke(cr);
+
+            drawQuadPath(cr, kTL, kTR, kBR, kBL);
+            setCol(cr, shades.top);
+            cairo_fill(cr);
+            // Light catching the back edge of the top face.
+            cairo_move_to(cr, kTL.x + 0.4, kTL.y + 0.35);
+            cairo_line_to(cr, kTR.x - 0.4, kTR.y + 0.35);
+            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, shades.highlight);
+            cairo_set_line_width(cr, 0.55);
             cairo_stroke(cr);
 
             // Under-key bloom where the beam is hottest, so the light spills between caps.
@@ -1759,9 +1879,9 @@ private:
                         // The spacebar sits right under the cat: its legs hide the middle, and an
                         // unlabeled visible end looked like an odd blank patch beside the cat.
                         // Label the end that stays visible instead.
-                        Pt sp = KeyboardLayout::screenQuadPoint(su0 + (su1 - su0) * 0.82f, (sv0 + sv1) * 0.5f);
+                        Pt sp = KeyboardLayout::screenQuadPoint(su0 + (su1 - su0) * 0.82f, (tv0 + tv1) * 0.5f);
                         cx = sp.x;
-                        cy = sp.y + dy;
+                        cy = sp.y;
                     }
                     if (cap.isAmberAccent) {
                         if (kbSkin.accent.luminance() >= 0.45) {
@@ -1774,8 +1894,10 @@ private:
                     } else {
                         cairo_set_source_rgba(cr, 0.88, 0.90, 0.92, 0.82);
                     }
+                    // Count characters, not UTF-8 bytes, so ⇧ ⌫ ↑ get the single-glyph size like on macOS / Windows.
+                    const double legendSize = g_utf8_strlen(legend.c_str(), -1) <= 1 ? 5.2 : 3.8;
                     cairo_select_font_face(cr, "Sans", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
-                    cairo_set_font_size(cr, legend.size() <= 1 ? 5.2 : 3.8);
+                    cairo_set_font_size(cr, legendSize);
                     cairo_text_extents_t ext;
                     cairo_text_extents(cr, legend.c_str(), &ext);
                     cairo_save(cr);
@@ -1795,9 +1917,12 @@ private:
                         cairo_line_to(cr, -3.2, 1.2);
                         cairo_line_to(cr, -1.1, 2.9);
                         cairo_stroke(cr);
-                    } else {
+                    } else if (g_str_is_ascii(legend.c_str())) {
+                        // Measured above, before the rotation: Cairo's toy-font extents depend on the CTM.
                         cairo_move_to(cr, -(ext.width * 0.5 + ext.x_bearing), -(ext.height * 0.5 + ext.y_bearing));
                         cairo_show_text(cr, legend.c_str());
+                    } else {
+                        drawCenteredLabel(cr, legend, legendSize);
                     }
                     cairo_restore(cr);
                 }
@@ -2150,7 +2275,7 @@ private:
         fillEllipse(cr, 0.0, 11.5, 1.9, 1.4);
 
         double dazedDizzy = std::clamp((double)std::max(physics.dizzyIntensity.value, physics.scruffDizzyIntensity.value), 0.0, 1.0);
-        if (dazedDizzy > 0.28) {
+        if (dazedDizzy > 0.28 && !physics.passwordFieldFocused) {
             for (int side = 0; side < 2; ++side) {
                 double x = (side == 0) ? -11.8 : 11.8;
                 cairo_set_source_rgba(cr, 0.98, 0.98, 0.96, 0.95);
@@ -2773,8 +2898,18 @@ private:
                 cairo_paint(cr);
                 cairo_restore(cr);
 
-                // 2) Bake Head/Skull regions + marks in local Head space
-                uint64_t headKey = detail::hashSkinPartKey(skin.id, 2, skin.marks.size() + skin.regions.size(), bakeScale);
+                // 2) Bake Head/Skull regions + marks in local Head space (quantized head pose so stripes follow head turn/nod/tilt)
+                uint64_t headPoseHash = 14695981039346656037ULL;
+                auto mixPose = [&](uint64_t v) {
+                    headPoseHash ^= v;
+                    headPoseHash *= 1099511628211ULL;
+                };
+                const float bakeYaw = std::round(yaw * 16.0f) / 16.0f;
+                const float bakePitch = std::round(pitch * 16.0f) / 16.0f;
+                mixPose((uint64_t)std::llround(bakeYaw * 16.0));
+                mixPose((uint64_t)std::llround(bakePitch * 16.0));
+                mixPose(skin.headSurface == SkinHeadSurface::Dome ? 1ULL : 0ULL);
+                uint64_t headKey = detail::hashSkinPartKey(skin.id, 2, skin.marks.size() + skin.regions.size(), bakeScale, headPoseHash);
                 cairo_surface_t* headSurf = detail::BakedSurfaceCache::instance().find(headKey);
                 const int hw = (int)std::ceil(240.0 * bakeScale);
                 const int hh = (int)std::ceil(240.0 * bakeScale);
@@ -2784,12 +2919,12 @@ private:
                     cairo_scale(hcr, bakeScale, bakeScale);
                     cairo_translate(hcr, 120.0, 120.0);
                     auto localHeadMap = [&](const auto& p) -> Pt {
-                        Pt w = headMap(p);
-                        return { w.x - headCenter.x, w.y - headCenter.y };
+                        auto q = kurorig::headPoint(p.x, p.y, false, skin.headSurface == SkinHeadSurface::Dome, 1, bakeYaw, bakePitch, 0, 0, 0);
+                        return {q.x, q.y};
                     };
                     auto localSkullMap = [&](const auto& p) -> Pt {
-                        Pt w = skullMap(p);
-                        return { w.x - headCenter.x, w.y - headCenter.y };
+                        auto q = kurorig::headPoint(p.x, p.y, true, skin.headSurface == SkinHeadSurface::Dome, 1, bakeYaw, bakePitch, 0, 0, 0);
+                        return {q.x, q.y};
                     };
                     for (const SkinRegion& r : skin.regions) {
                         if (r.space == SkinSpace::Skull) drawRegion(hcr, r, localSkullMap);
@@ -2806,7 +2941,8 @@ private:
                 jawSide(cr, true, skin, headCenter, physics);
                 cairo_clip(cr);
                 cairo_translate(cr, headCenter.x, headCenter.y);
-                cairo_scale(cr, 1.0 / bakeScale, 1.0 / bakeScale);
+                cairo_rotate(cr, hTilt);
+                cairo_scale(cr, hs / bakeScale, hs / bakeScale);
                 cairo_set_source_surface(cr, headSurf, -hw * 0.5, -hh * 0.5);
                 cairo_paint(cr);
                 cairo_restore(cr);
@@ -3354,7 +3490,7 @@ private:
 
         // Mode 0: Dizzy spinning spiral eyes (@ @) — appear AFTER initial golden stars warning (>0.28)
         float dizzy = std::clamp(std::max(physics.dizzyIntensity.value, physics.scruffDizzyIntensity.value), 0.0f, 1.0f);
-        if (dizzy > 0.28f) {
+        if (dizzy > 0.28f && !physics.passwordFieldFocused) {
             cairo_set_source_rgba(cr, 0.98, 0.98, 0.96, 0.95);
             cairo_new_path(cr);
             fillEllipse(cr, 0.0, 0.0, 11.5, 11.0);
@@ -4382,8 +4518,6 @@ private:
     // MARK: - Floating Keycaps
 
     static void drawFloatingKeycaps(cairo_t* cr, const CatPhysics& physics, bool flipped = false) {
-        cairo_select_font_face(cr, "Sans", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
-
         for (const auto& b : physics.floatingKeycaps) {
             float prog = b.age / b.lifetime;
             double scale = 1.0;
@@ -4419,7 +4553,7 @@ private:
             cairo_set_line_width(cr, 1.45);
             cairo_stroke(cr);
 
-            // Draw Enter (↵) and Space (␣) as crisp vector icons so Cairo toy-font fallback never clips/tofus
+            // Draw Enter (↵) and Space (␣) as crisp vector icons.
             if (b.label == "↵") {
                 cairo_set_source_rgba(cr, 0.12, 0.12, 0.14, alpha);
                 cairo_set_line_width(cr, 1.85);
@@ -4444,12 +4578,8 @@ private:
                 cairo_line_to(cr, 5.5, -0.5);
                 cairo_stroke(cr);
             } else {
-                cairo_set_font_size(cr, glyphLen <= 1 ? 11.5 : 9.8);
-                cairo_text_extents_t ext;
-                cairo_text_extents(cr, b.label.c_str(), &ext);
                 cairo_set_source_rgba(cr, 0.12, 0.12, 0.14, alpha);
-                cairo_move_to(cr, -(ext.width * 0.5 + ext.x_bearing), -(ext.height * 0.5 + ext.y_bearing));
-                cairo_show_text(cr, b.label.c_str());
+                drawCenteredLabel(cr, b.label, glyphLen <= 1 ? 11.5 : 9.8);
             }
 
             cairo_restore(cr);
@@ -4737,7 +4867,7 @@ private:
                 drawBeagleSprite(cr, atlas, SP_BUBBLE, hx - 1*sc, hy + 51*sc, bubSc);
                 return;
             }
-            if (blinking && mode != 2 && mode != 4) {
+            if (physics.passwordFieldFocused || (blinking && mode != 2 && mode != 4)) {
                 drawBeagleSprite(cr, atlas, SP_EYE_CLOSED, hx - 54*sc, hy + 16*sc, sc);
                 drawBeagleSprite(cr, atlas, SP_EYE_CLOSED, hx + 26*sc, hy + 26*sc, sc, 0.0, true);
                 drawBeagleSprite(cr, atlas, SP_NOSE, hx - 28*sc, hy + 50*sc, sc);
@@ -5629,8 +5759,9 @@ public:
             double gazeX = poseOverride ? 0.0 : (double)physics.eyeGaze.x.value;
             double gazeY = poseOverride ? 0.0 : (double)physics.eyeGaze.y.value;
             double baseBlink = poseOverride ? 0.0 : (double)physics.blinkProgress();
-            double blink = std::max(baseBlink, smoothstepD(0.04, 0.44, morph));
-            double v2Dizzy = poseOverride ? dizzy : std::max(dizzy, std::clamp((double)physics.scruffDizzyIntensity.value, 0.0, 1.0));
+            double blink = physics.passwordFieldFocused ? 1.0f : std::max(baseBlink, smoothstepD(0.04, 0.44, morph));
+            double v2Dizzy = physics.passwordFieldFocused ? 0.0 :
+                (poseOverride ? dizzy : std::max(dizzy, std::clamp((double)physics.scruffDizzyIntensity.value, 0.0, 1.0)));
             drawV2BobaEye(cr, { 518.0, 262.0 }, 47.5, true,  gazeX, gazeY, blink, hunt, v2Dizzy, (double)physics.dizzyPhase, anger, cream, ink, catLW);
             drawV2BobaEye(cr, { 652.0, 274.0 }, 46.5, false, gazeX, gazeY, blink, hunt, v2Dizzy, (double)physics.dizzyPhase, anger, cream, ink, catLW);
 

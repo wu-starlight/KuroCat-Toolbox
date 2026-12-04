@@ -44,6 +44,7 @@ private struct RenderedPose {
     let mousePressLeft: CGFloat
     let mousePressRight: CGFloat
     let mousePressMiddle: CGFloat
+    let trackpadActive: Bool
     let pawOnMouse: Bool
     let hindFoot: CGPoint
     let hindFootActive: CGFloat
@@ -144,6 +145,7 @@ private struct RenderedPose {
         mousePressLeft = physics.mousePressLeft.value
         mousePressRight = physics.mousePressRight.value
         mousePressMiddle = physics.mousePressMiddle.value
+        trackpadActive = physics.isTrackpadActive
         pawOnMouse = physics.leftPawOnMouse
         hindFoot = physics.hindFoot.point
         hindFootActive = physics.hindFootActive.value
@@ -229,7 +231,8 @@ private struct RenderedPose {
             || toastActive != previous.toastActive
             || abs(toastProgress - previous.toastProgress) > 0.004
             || showPermissionPill != previous.showPermissionPill
-            || permissionPillText != previous.permissionPillText {
+            || permissionPillText != previous.permissionPillText
+            || trackpadActive != previous.trackpadActive {
             return true
         }
         let scale = max(appearance.foreground.size.width / CatPhysics.canvasSize.width,
@@ -1100,7 +1103,17 @@ final class OverlayWindow: NSPanel {
             let saved = CGPoint(x: x, y: y)
             // Ensure saved origin is still on a connected display
             let rect = CGRect(origin: saved, size: size)
-            if NSScreen.screens.contains(where: { $0.frame.intersects(rect) }) {
+            if let screen = NSScreen.screens.first(where: { $0.frame.intersects(rect) }) {
+                if CatSettings.shared.lastSeenChangelogVersion == "1.7.2" {
+                    let vis = screen.visibleFrame
+                    let clampedX = min(max(saved.x, vis.minX), max(vis.minX, vis.maxX - size.width))
+                    let clampedY = min(max(saved.y, vis.minY), max(vis.minY, vis.maxY - size.height))
+                    if clampedX != saved.x || clampedY != saved.y {
+                        d.set(Double(clampedX), forKey: "KuroCat.PosX")
+                        d.set(Double(clampedY), forKey: "KuroCat.PosY")
+                    }
+                    return CGPoint(x: clampedX, y: clampedY)
+                }
                 return saved
             }
         }
@@ -1701,6 +1714,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private var kbPopup: NSPopUpButton?
     private var eyePopup: NSPopUpButton?
     private var tabletPopup: NSPopUpButton?
+    private var trackpadPopup: NSPopUpButton?
     private var typingLimbPopup: NSPopUpButton?
     private var obsPopup: NSPopUpButton?
     private var langSeg: NSSegmentedControl?
@@ -1741,6 +1755,12 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private var legendsSwitch: KuroSwitchControl?
     private var marqueeSwitch: KuroSwitchControl?
     private var marqueeModePopup: NSPopUpButton!
+    private var keySoundPopup: NSPopUpButton?
+    private var keySoundSlider: NSSlider?
+    private var keySoundValLabel: NSTextField?
+    private var purrPopup: NSPopUpButton?
+    private var purrSlider: NSSlider?
+    private var purrValLabel: NSTextField?
     private var levelKeyboardSwitch: KuroSwitchControl?
     private var fullscreenOverlaySwitch: KuroSwitchControl?
     private var clickThroughSwitch: KuroSwitchControl?
@@ -1799,7 +1819,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
     private func clearControlRefs() {
         skinPopup = nil; skinsDirLabel = nil; resetSkinsDirBtn = nil
-        kbPopup = nil; eyePopup = nil; tabletPopup = nil; typingLimbPopup = nil
+        kbPopup = nil; eyePopup = nil; tabletPopup = nil; trackpadPopup = nil; typingLimbPopup = nil
         obsPopup = nil; langSeg = nil
         terminalPopup = nil; toolsEnabledSwitch = nil; shortcutRecorders = []
         toolPickerIDs = []; toolEnabledSwitch = nil; showHiddenSwitch = nil
@@ -1812,6 +1832,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         skinSwapSwitch = nil
         badgesSwitch = nil; mouseBadgesSwitch = nil; legendsSwitch = nil; marqueeSwitch = nil
         marqueeModePopup = nil
+        keySoundPopup = nil; keySoundSlider = nil; keySoundValLabel = nil
+        purrPopup = nil; purrSlider = nil; purrValLabel = nil
         levelKeyboardSwitch = nil; fullscreenOverlaySwitch = nil; clickThroughSwitch = nil
         autoHideSwitch = nil; autoHeadphonesSwitch = nil; obsHideSwitch = nil
         autoStartSwitch = nil; hourlySwitch = nil
@@ -2101,7 +2123,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                 skinSwapSwitch = swapSw
             }
         } else if activeTab == 1 {
-            addCard(rows: 13) { card, rh in
+            addCard(rows: 18) { card, rh in
                 card.addSubview(makeLabel(tr("拎起拖拽动画", "Scruff-Drag Lift Animation", "Анимация «за шкирку» при перетаскивании"), yPos: 3, width: 360))
                 let dragSw = makeSwitch(s.enableDragAnimation, action: #selector(onToggleDragAnim), yPos: 3)
                 card.addSubview(dragSw); dragAnimSwitch = dragSw
@@ -2184,7 +2206,21 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                 card.addSubview(tabP); tabletPopup = tabP
                 addRowDivider(card, yPos: r9 + rh)
 
-                let r10 = 3 + rh * 10
+                let tpRow = r9 + rh
+                card.addSubview(makeLabel(tr("触控板", "Trackpad", "Трекпад"), yPos: tpRow, width: 120))
+                let padP = NSPopUpButton(frame: NSRect(x: 144, y: tpRow + 8, width: 320, height: 24), pullsDown: false)
+                padP.addItems(withTitles: [
+                    tr("自动检测", "Auto-Detect", "Автоопределение"),
+                    tr("始终显示触控板", "Always Show Trackpad", "Всегда показывать трекпад"),
+                    tr("始终显示鼠标", "Always Show Mouse", "Всегда показывать мышь")
+                ])
+                padP.selectItem(at: max(0, min(2, s.trackpadMode)))
+                padP.target = self
+                padP.action = #selector(onTrackpadSelected)
+                card.addSubview(padP); trackpadPopup = padP
+                addRowDivider(card, yPos: tpRow + rh)
+
+                let r10 = tpRow + rh
                 card.addSubview(makeLabel(tr("始终保持狩猎姿态", "Always Stay in Hunting Pose", "Всегда в охотничьей позе"), yPos: r10, width: 360))
                 let huntSw = makeSwitch(s.alwaysHunt, action: #selector(onToggleAlwaysHunt), yPos: r10)
                 card.addSubview(huntSw); alwaysHuntSwitch = huntSw
@@ -2201,9 +2237,73 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                 gamepad.target = self
                 gamepad.action = #selector(onGamepadModeSelected(_:))
                 card.addSubview(gamepad)
-
                 addRowDivider(card, yPos: gamepadRow + rh)
-                let r11 = gamepadRow + rh
+
+                // Optional mechanical keyboard sounds (off by default) + volume.
+                let soundRow = gamepadRow + rh
+                card.addSubview(makeLabel(tr("键盘音效", "Keyboard Sound", "Звук клавиатуры"), yPos: soundRow, width: 120))
+                let soundP = NSPopUpButton(frame: NSRect(x: 144, y: soundRow + 8, width: 320, height: 24), pullsDown: false)
+                soundP.addItems(withTitles: [
+                    tr("关闭", "Off", "Выкл."),
+                    tr("红轴（线性 · 沉稳）", "Linear (Red Switch)", "Линейные (красные)"),
+                    tr("茶轴（段落 · 温润）", "Tactile (Brown Switch)", "Тактильные (коричневые)"),
+                    tr("青轴（清脆 · 咔哒）", "Clicky (Blue Switch)", "Кликающие (синие)"),
+                    tr("麻将音（厚润 · 咯哒）", "Mahjong (Marbly Thock)", "Маджонг (гулкий клик)")
+                ])
+                soundP.selectItem(at: max(0, min(4, s.keySoundProfile)))
+                soundP.target = self
+                soundP.action = #selector(onKeySoundSelected)
+                card.addSubview(soundP); keySoundPopup = soundP
+                addRowDivider(card, yPos: soundRow + rh)
+
+                let volRow = soundRow + rh
+                card.addSubview(makeLabel(tr("音效音量", "Sound Volume", "Громкость звука"), yPos: volRow, width: 120))
+                let volSl = NSSlider(value: Double(s.keySoundVolume), minValue: 0, maxValue: 100,
+                                     target: self, action: #selector(onKeySoundVolumeChanged))
+                volSl.trackFillColor = KuroUITheme.accent
+                volSl.frame = NSRect(x: 144, y: volRow + 10, width: 266, height: 20)
+                volSl.isEnabled = s.keySoundProfile != 0
+                card.addSubview(volSl); keySoundSlider = volSl
+                let volVal = NSTextField(labelWithString: "\(s.keySoundVolume)%")
+                volVal.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+                volVal.textColor = KuroUITheme.secondaryInk
+                volVal.alignment = .right
+                volVal.frame = NSRect(x: 416, y: volRow + 11, width: 48, height: 18)
+                card.addSubview(volVal); keySoundValLabel = volVal
+                addRowDivider(card, yPos: volRow + rh)
+
+                // Cozy cat purring sound (pet/sleep by default, or continuous white noise; stops on anger/dizzy).
+                let purrRow = volRow + rh
+                card.addSubview(makeLabel(tr("呼噜声", "Cat Purring", "Мурлыканье"), yPos: purrRow, width: 120))
+                let purrP = NSPopUpButton(frame: NSRect(x: 144, y: purrRow + 8, width: 320, height: 24), pullsDown: false)
+                purrP.addItems(withTitles: [
+                    tr("关闭", "Off", "Выкл."),
+                    tr("摸头与睡觉（默认）", "Pet & Sleep (Default)", "Поглаживание и сон"),
+                    tr("常驻白噪音（生气/眩晕停止）", "Always White Noise", "Постоянное (белый шум)")
+                ])
+                purrP.selectItem(at: max(0, min(2, s.purrMode)))
+                purrP.target = self
+                purrP.action = #selector(onPurrSelected)
+                card.addSubview(purrP); purrPopup = purrP
+                addRowDivider(card, yPos: purrRow + rh)
+
+                let pVolRow = purrRow + rh
+                card.addSubview(makeLabel(tr("呼噜音量", "Purr Volume", "Громкость мурлыканья"), yPos: pVolRow, width: 120))
+                let pVolSl = NSSlider(value: Double(s.purrVolume), minValue: 0, maxValue: 100,
+                                      target: self, action: #selector(onPurrVolumeChanged))
+                pVolSl.trackFillColor = KuroUITheme.accent
+                pVolSl.frame = NSRect(x: 144, y: pVolRow + 10, width: 266, height: 20)
+                pVolSl.isEnabled = s.purrMode != 0
+                card.addSubview(pVolSl); purrSlider = pVolSl
+                let pVolVal = NSTextField(labelWithString: "\(s.purrVolume)%")
+                pVolVal.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+                pVolVal.textColor = KuroUITheme.secondaryInk
+                pVolVal.alignment = .right
+                pVolVal.frame = NSRect(x: 416, y: pVolRow + 11, width: 48, height: 18)
+                card.addSubview(pVolVal); purrValLabel = pVolVal
+                addRowDivider(card, yPos: pVolRow + rh)
+
+                let r11 = pVolRow + rh
                 card.addSubview(makeLabel(tr("启用工具（悬停按钮与快捷键）", "Enable Tools (Hover Rail & Shortcuts)", "Включить инструменты (панель и сочетания)"), yPos: r11, width: 360))
                 let toolsSw = makeSwitch(s.toolsEnabled, action: #selector(onToggleToolsEnabled), yPos: r11)
                 card.addSubview(toolsSw); toolsEnabledSwitch = toolsSw
@@ -3341,6 +3441,43 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         onSettingsChanged?()
     }
 
+    @objc private func onKeySoundSelected() {
+        let idx = max(0, min(4, keySoundPopup?.indexOfSelectedItem ?? 0))
+        CatSettings.shared.keySoundProfile = idx
+        keySoundSlider?.isEnabled = idx != 0
+        KeySoundEngine.shared.configure(profile: idx, volume: CatSettings.shared.keySoundVolume)
+        KeySoundEngine.shared.preview()
+        onSettingsChanged?()
+    }
+
+    @objc private func onKeySoundVolumeChanged() {
+        guard let sl = keySoundSlider else { return }
+        let vol = Int(sl.doubleValue.rounded())
+        CatSettings.shared.keySoundVolume = vol
+        keySoundValLabel?.stringValue = "\(vol)%"
+        KeySoundEngine.shared.configure(profile: CatSettings.shared.keySoundProfile, volume: vol)
+        // Preview once the drag ends, not on every step.
+        if NSApp.currentEvent?.type == .leftMouseUp { KeySoundEngine.shared.preview() }
+    }
+
+    @objc private func onPurrSelected() {
+        let idx = max(0, min(2, purrPopup?.indexOfSelectedItem ?? 1))
+        CatSettings.shared.purrMode = idx
+        purrSlider?.isEnabled = idx != 0
+        KeySoundEngine.shared.configurePurr(mode: idx, volume: CatSettings.shared.purrVolume)
+        KeySoundEngine.shared.previewPurr()
+        onSettingsChanged?()
+    }
+
+    @objc private func onPurrVolumeChanged() {
+        guard let sl = purrSlider else { return }
+        let vol = Int(sl.doubleValue.rounded())
+        CatSettings.shared.purrVolume = vol
+        purrValLabel?.stringValue = "\(vol)%"
+        KeySoundEngine.shared.configurePurr(mode: CatSettings.shared.purrMode, volume: vol)
+        if NSApp.currentEvent?.type == .leftMouseUp { KeySoundEngine.shared.previewPurr() }
+    }
+
     @objc private func onMarqueeModeSelected() {
         let modes = KeyboardMarqueeMode.allCases
         let idx = max(0, min(modes.count - 1, marqueeModePopup.indexOfSelectedItem))
@@ -3364,6 +3501,12 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     @objc private func onTabletSelected() {
         guard let popup = tabletPopup else { return }
         CatSettings.shared.tabletMode = max(0, min(2, popup.indexOfSelectedItem))
+        onSettingsChanged?()
+    }
+
+    @objc private func onTrackpadSelected() {
+        guard let popup = trackpadPopup else { return }
+        CatSettings.shared.trackpadMode = max(0, min(2, popup.indexOfSelectedItem))
         onSettingsChanged?()
     }
 

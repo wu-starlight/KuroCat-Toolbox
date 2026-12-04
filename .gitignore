@@ -13,3 +13,6 @@ preview.png
 preview_siamese.png
 *.log
 .worktrees/
+
+# Python bytecode (scripts/gen-icons.py, assets/readme/source)
+__pycache__/

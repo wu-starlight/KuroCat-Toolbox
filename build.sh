@@ -115,6 +115,7 @@ SWIFT_SOURCES=(
     "$ROOT/Sources/CatPhysics.swift"
     "$ROOT/Sources/BeagleAtlas.swift"
     "$ROOT/Sources/CatRenderer.swift"
+    "$ROOT/Sources/KeySound.swift"
     "$ROOT/Sources/CoatPatterns.swift"
     "$ROOT/Sources/Tools/ToolModel.swift"
     "$ROOT/Sources/Tools/FileMenuTool.swift"
@@ -149,6 +150,7 @@ SWIFT_SOURCES=(
     "$ROOT/Sources/Tools/ImageProcessor/ImageProcessorWindowController.swift"
     "$ROOT/Sources/Tools/ImageProcessor/ImageProcessorTool.swift"
     "$ROOT/Sources/OverlayWindow.swift"
+    "$ROOT/Sources/NowPlayingMonitor.swift"
     "$ROOT/Sources/AppDelegate.swift"
     "$ROOT/Sources/main.swift"
 )
@@ -162,6 +164,7 @@ COMMON_FLAGS=(
     -framework QuartzCore
     -framework IOKit
     -framework CoreAudio
+    -framework AVFoundation
     -framework GameController
     -framework ApplicationServices
     -framework Carbon
@@ -221,6 +224,94 @@ fi
 strip -x "$MACOS_DIR/$APP_NAME"
 lipo -info "$MACOS_DIR/$APP_NAME"
 
+# Now Playing reader (third_party/mediaremote-adapter, BSD-3). /usr/bin/perl loads the
+# framework, which still reads MediaRemote on macOS 15.4+. Falls back to direct clang
+# compilation when cmake is unavailable or KUROCAT_ARCH_ONLY=arm64 is used.
+MRA_SRC="$ROOT/third_party/mediaremote-adapter"
+MRA_BUILD="$TMP_BIN_DIR/mediaremote-adapter"
+FRAMEWORKS_DIR="$CONTENTS/Frameworks"
+rm -rf "$FRAMEWORKS_DIR/MediaRemoteAdapter.framework"
+mkdir -p "$FRAMEWORKS_DIR"
+
+if [ -z "$ARCH_ONLY" ] && command -v cmake >/dev/null 2>&1; then
+    echo "==> Building MediaRemoteAdapter via cmake (universal, macOS 11.0+)..."
+    cmake -S "$MRA_SRC" -B "$MRA_BUILD" -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 >/dev/null
+    cmake --build "$MRA_BUILD" -j 4 >/dev/null
+    cp -R "$MRA_BUILD/MediaRemoteAdapter.framework" "$FRAMEWORKS_DIR/"
+    cp "$MRA_BUILD/MediaRemoteAdapterTestClient" "$MACOS_DIR/"
+else
+    if [ "$ARCH_ONLY" = "arm64" ]; then
+        MRA_ARCH_FLAGS=(-arch arm64)
+        echo "==> Building MediaRemoteAdapter via clang (arm64, macOS 11.0+)..."
+    else
+        MRA_ARCH_FLAGS=(-arch arm64 -arch x86_64)
+        echo "==> Building MediaRemoteAdapter via clang (universal, macOS 11.0+)..."
+    fi
+    MRA_FW="$FRAMEWORKS_DIR/MediaRemoteAdapter.framework"
+    mkdir -p "$MRA_FW/Versions/A/Headers" "$MRA_FW/Versions/A/Resources"
+    clang -dynamiclib -O2 -fobjc-arc -fvisibility=default \
+        -mmacosx-version-min=11.0 "${MRA_ARCH_FLAGS[@]}" \
+        -I"$MRA_SRC/include" -I"$MRA_SRC/src" \
+        "$MRA_SRC/src/adapter/env.m" \
+        "$MRA_SRC/src/adapter/get.m" \
+        "$MRA_SRC/src/adapter/globals.m" \
+        "$MRA_SRC/src/adapter/keys.m" \
+        "$MRA_SRC/src/adapter/now_playing.m" \
+        "$MRA_SRC/src/adapter/repeat.m" \
+        "$MRA_SRC/src/adapter/seek.m" \
+        "$MRA_SRC/src/adapter/send.m" \
+        "$MRA_SRC/src/adapter/shuffle.m" \
+        "$MRA_SRC/src/adapter/speed.m" \
+        "$MRA_SRC/src/adapter/stream.m" \
+        "$MRA_SRC/src/adapter/commands.m" \
+        "$MRA_SRC/src/adapter/test.m" \
+        "$MRA_SRC/src/private/MediaRemote.m" \
+        "$MRA_SRC/src/utility/Debounce.m" \
+        "$MRA_SRC/src/utility/helpers.m" \
+        -framework Foundation -framework AppKit -framework UniformTypeIdentifiers \
+        -install_name "@rpath/MediaRemoteAdapter.framework/Versions/A/MediaRemoteAdapter" \
+        -o "$MRA_FW/Versions/A/MediaRemoteAdapter"
+    cp "$MRA_SRC/include/MediaRemoteAdapter.h" "$MRA_FW/Versions/A/Headers/"
+    cat > "$MRA_FW/Versions/A/Resources/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>English</string>
+    <key>CFBundleExecutable</key>
+    <string>MediaRemoteAdapter</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.vandenbe.MediaRemoteAdapter</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>MediaRemoteAdapter</string>
+    <key>CFBundlePackageType</key>
+    <string>FMWK</string>
+    <key>CFBundleShortVersionString</key>
+    <string>0.1</string>
+    <key>CFBundleVersion</key>
+    <string>0.1.0</string>
+</dict>
+</plist>
+PLIST
+    ln -s A "$MRA_FW/Versions/Current"
+    ln -s Versions/Current/MediaRemoteAdapter "$MRA_FW/MediaRemoteAdapter"
+    ln -s Versions/Current/Headers "$MRA_FW/Headers"
+    ln -s Versions/Current/Resources "$MRA_FW/Resources"
+
+    clang -O2 -fobjc-arc -mmacosx-version-min=11.0 "${MRA_ARCH_FLAGS[@]}" \
+        -I"$MRA_SRC/src/test" \
+        "$MRA_SRC/src/test/main.m" \
+        "$MRA_SRC/src/test/NowPlayingTest.m" \
+        -framework Foundation -framework MediaPlayer \
+        -o "$MACOS_DIR/MediaRemoteAdapterTestClient"
+fi
+cp "$MRA_SRC/bin/mediaremote-adapter.pl" "$RES_DIR/"
+cp "$MRA_SRC/LICENSE" "$RES_DIR/mediaremote-adapter-LICENSE.txt"
+
 # Keep a consistent signing identity across builds so macOS can match privacy grants.
 # Switching identities can require granting Input Monitoring again. Order of preference:
 #   1. $KUROCAT_SIGN_IDENTITY (CI imports the shared certificate and sets this)
@@ -243,9 +334,19 @@ if [ -z "$SIGN_IDENTITY" ]; then
     SIGN_IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Apple Development:/{print $2; exit}')"
 fi
 
+# Sign nested code first with its own identifier, then the app itself. (`--deep` with
+# `--identifier` would stamp com.wu-starlight.kurocat-toolbox onto the nested framework too.)
+sign_bundle() {
+    local identity="$1"
+    codesign --force --sign "$identity" "$FRAMEWORKS_DIR/MediaRemoteAdapter.framework"
+    codesign --force --sign "$identity" --identifier "com.wu-starlight.kurocat-toolbox.mediaremote-testclient" \
+        "$MACOS_DIR/MediaRemoteAdapterTestClient"
+    codesign --force --sign "$identity" --identifier "com.wu-starlight.kurocat-toolbox" "$APP_BUNDLE"
+}
+
 if [ -n "$SIGN_IDENTITY" ]; then
     echo "==> Signing with stable certificate: $SIGN_IDENTITY"
-    codesign --force --deep --sign "$SIGN_IDENTITY" --identifier "com.wu-starlight.kurocat-toolbox" "$APP_BUNDLE"
+    sign_bundle "$SIGN_IDENTITY"
 else
     echo "==> WARNING: no stable signing certificate found — signing ad-hoc." >&2
     echo "    Users will have to re-enable Input Monitoring after EVERY update." >&2
@@ -254,7 +355,7 @@ else
         echo "[ERROR] KUROCAT_REQUIRE_STABLE_SIGNATURE is set: refusing to ship an ad-hoc build." >&2
         exit 1
     fi
-    codesign --force --deep --sign - --identifier "com.wu-starlight.kurocat-toolbox" "$APP_BUNDLE"
+    sign_bundle -
 fi
 echo "==> Designated requirement (what macOS uses to recognise KuroCat-Toolbox across updates):"
 codesign -d -r- "$APP_BUNDLE" 2>&1 | grep -i designated || true

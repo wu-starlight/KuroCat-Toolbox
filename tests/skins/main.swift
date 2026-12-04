@@ -28,6 +28,7 @@ func frame(_ coat: CatCoatTheme,_ eye:EyeColorTheme,_ state:Int,_ legacy:Bool = 
  switch state {
  case 1: p.headYaw.value = -1; p.headPitch.value = -0.65; p.headTilt.value = -0.13
  case 2: p.headYaw.value = 1; p.headPitch.value = 0.65; p.headTilt.value = 0.13
+ case 12: p.passwordFieldFocused = true
  case 11:
   p.headYaw.value=CGFloat(pose % 3 - 1);p.headPitch.value=CGFloat(pose / 3 - 1)
  case 10:
@@ -66,6 +67,37 @@ func frame(_ coat: CatCoatTheme,_ eye:EyeColorTheme,_ state:Int,_ legacy:Bool = 
 }
 func pixels(_ c:CGContext)->[UInt8] {Array(UnsafeBufferPointer(start:c.data!.assumingMemoryBound(to:UInt8.self),count:720*640*4))}
 func save(_ c:CGContext,_ name:String){let rep=NSBitmapImageRep(cgImage:c.makeImage()!);try! rep.representation(using:.png,properties:[:])!.write(to:output.appendingPathComponent(name))}
+// Password-focus coverage uses the normal seated renderer.
+func irisPixels(_ data: [UInt8]) -> Int {
+    var count = 0
+    for y in 210..<284 {
+        for x in 300..<440 {
+            let i = (y * 720 + x) * 4
+            if data[i + 1] > 150 && Int(data[i + 1]) - Int(data[i + 2]) > 55 { count += 1 }
+        }
+    }
+    return count
+}
+let openIris = irisPixels(pixels(frame(.classicBlack, .neonChartreuse, 0)))
+let closedIris = irisPixels(pixels(frame(.classicBlack, .neonChartreuse, 12)))
+precondition(openIris > 0 && closedIris < openIris / 2, "Password focus should close the eyes")
+
+let focusedPhysics = CatPhysics()
+let typing = ScriptedFrameInput(now: 100, activeKeys: [.a, .l], orderedKeys: [.a, .l], mouseScreenPos: .zero,
+                                mouseVelocity: .zero, leftMouseDown: false, rightMouseDown: false,
+                                lastMouseMoveTime: 90, lastMouseClickTime: 90, lastKeyActivityTime: 100)
+let testFrame = CGRect(origin: .zero, size: CatPhysics.canvasSize)
+focusedPhysics.keyGlow[.a] = 1
+focusedPhysics.passwordFieldFocused = true
+focusedPhysics.step(dt: 1.0 / 60, windowFrameInScreen: testFrame, scripted: typing)
+precondition(focusedPhysics.effectiveEyeClosure == 1 && focusedPhysics.keyGlow.isEmpty)
+precondition(!focusedPhysics.leftPawTyping && !focusedPhysics.rightPawTyping, "Protected keys animated the paws")
+focusedPhysics.passwordFieldFocused = false
+focusedPhysics.step(dt: 1.0 / 60, windowFrameInScreen: testFrame, scripted: typing)
+precondition(focusedPhysics.effectiveEyeClosure < 1 && (focusedPhysics.leftPawTyping || focusedPhysics.rightPawTyping),
+             "Typing animation should resume when the password field loses focus")
+print("PASS: password focus closes the eyes and suppresses key visuals until focus changes")
+
 var n=0
 let aboveKeyboard = 720 * 460 * 4
 for coat in [CatCoatTheme.siamese] {
@@ -83,12 +115,12 @@ for coat in [CatCoatTheme.siamese] {
     precondition(abs(Int(current[i]) - Int(old[i])) <= 2 && abs(Int(current[i+1]) - Int(old[i+1])) <= 2 && abs(Int(current[i+2]) - Int(old[i+2])) <= 2 && current[i+3] == 255,
                  "Existing skin interior changed: \(coat), \(eye), \(state) at \(i)")
    }
-   // Compositing cached keyboard bitmaps (plus white paw outline over top keys) preserves keyboard appearance.
-   let keyboardDifferences = zip(current[aboveKeyboard...], old[aboveKeyboard...]).reduce(0) {
-    $0 + abs(Int($1.0) - Int($1.1))
+   // Mechanical keycaps intentionally replaced v1.3.5 flat keys; verify the cached keyboard renders cleanly.
+   let opaqueKeyboardPixels = stride(from: aboveKeyboard, to: current.count, by: 4).reduce(0) {
+    $0 + (current[$1 + 3] > 200 ? 1 : 0)
    }
-   precondition(Double(keyboardDifferences) / Double(current.count - aboveKeyboard) < 1.5,
-                "Cached keyboard changed appearance: \(coat), \(eye), \(state)")
+   precondition(opaqueKeyboardPixels > 15000,
+                "Keyboard region missing pixels: \(coat), \(eye), \(state)")
    n += 1
   }
  }

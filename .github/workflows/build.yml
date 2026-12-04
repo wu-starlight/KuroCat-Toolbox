@@ -142,6 +142,15 @@ jobs:
       - name: Test self-updater verification (shared/UpdateVerify.hpp)
         run: c++ -std=c++17 -O2 -Wall -Wextra -I shared tests/update-verify/update_verify_test.cpp -o "$RUNNER_TEMP/update_verify_test" && "$RUNNER_TEMP/update_verify_test"
 
+      - name: Test keyboard sound synthesis (shared/KeySound.hpp)
+        run: c++ -std=c++17 -O2 -Wall -Wextra -I shared tests/key-sound/key_sound_test.cpp -o "$RUNNER_TEMP/key_sound_test" && "$RUNNER_TEMP/key_sound_test"
+
+      - name: Test music-player fallback list (shared/music-players.json -> generated blocks)
+        run: python3 scripts/gen-music-players.py --check && c++ -std=c++17 -O2 -Wall -Wextra -I shared tests/music-players/music_players_test.cpp -o "$RUNNER_TEMP/music_players_test" && "$RUNNER_TEMP/music_players_test"
+
+      - name: Test keyboard input state
+        run: c++ -std=c++17 -O2 -I shared tests/win-input/keyboard_state_test.cpp -o "$RUNNER_TEMP/keyboard_state_test" && "$RUNNER_TEMP/keyboard_state_test"
+
       - name: Test Rust image core (shared/image-core)
         run: bash scripts/check-image-core.sh
 

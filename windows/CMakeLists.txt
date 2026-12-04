@@ -6,6 +6,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 add_executable(KuroCat WIN32
     src/main.cpp
+    src/Smtc.cpp
     resource.rc
     app.manifest
 )
@@ -18,4 +19,4 @@ else()
     target_compile_options(KuroCat PRIVATE -O2 -municode)
 endif()
 
-target_link_libraries(KuroCat PRIVATE user32 gdi32 gdiplus shell32 advapi32 winhttp wtsapi32 hid ole32)
+target_link_libraries(KuroCat PRIVATE user32 gdi32 gdiplus shell32 advapi32 winhttp wtsapi32 hid ole32 oleaut32 winmm)

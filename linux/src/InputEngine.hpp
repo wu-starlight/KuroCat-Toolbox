@@ -54,6 +54,7 @@ public:
 
     Pt lastCursorPos = { 0.0f, 0.0f };
     Pt mouseVelocity = { 0.0f, 0.0f };
+    std::function<bool()> suppressStats;
     int totalKeystrokesToday = 0;
 
     std::atomic<bool> isXI2Active{false};
@@ -137,15 +138,13 @@ public:
         for (const auto& e : batch) {
             if (e.isResetKeys) {
                 if (!activeKeys.empty() && (now - lastKeyActivityTime > 0.30)) {
-                    auto prev = activeKeys;
+                    // Stuck-key reset: clear state silently. onKeyUp is reserved for real
+                    // releases (it drives the key-release sound).
                     evdevKeys_.clear();
                     xi2Keys_.clear();
                     activeKeys.clear();
                     keyDownTime_.clear();
                     pressedOrder.clear();
-                    for (PhysicalKey k : prev) {
-                        if (onKeyUp) onKeyUp(k);
-                    }
                 }
             } else if (e.isMouseBtn) {
                 updateMouseButton(e.mouseButton, e.isDown);
@@ -456,8 +455,10 @@ private:
             double now = nowSeconds();
             keyDownTime_[key] = now;
             lastKeyActivityTime = now;
-            recentKeyTimes_.push_back(now);
-            totalKeystrokesToday++;
+            if (!suppressStats || !suppressStats()) {
+                recentKeyTimes_.push_back(now);
+                totalKeystrokesToday++;
+            }
             if (onKeyDown) onKeyDown(key, keycode);
         } else if (wasActive && !isNowActive) {
             keyDownTime_.erase(key);
@@ -552,8 +553,8 @@ private:
                 unsigned int maskRet = 0;
                 if (XQueryPointer(dpy, root, &rRet, &cRet, &rx, &ry, &wx, &wy, &maskRet)) {
                     std::lock_guard<std::mutex> lk(mu_);
-                    if (waylandSession_ && cRet != 0 &&
-                        (!hasXCursor_ || cRet != xCursorWindow_ || rx != xCursorX_ || ry != xCursorY_)) {
+                    if (waylandSession_ &&
+                        (!hasXCursor_ || rx != xCursorX_ || ry != xCursorY_ || (cRet != 0 && cRet != xCursorWindow_))) {
                         newXCursor_ = true;
                         // The absolute sample already includes motion gathered before this point.
                         evdevRelX_ = evdevRelY_ = 0.0f;

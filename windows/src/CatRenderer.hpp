@@ -9,6 +9,8 @@
 #include <vector>
 #include <unordered_map>
 #include <algorithm>
+#include <array>
+#include <cstddef>
 #include <memory>
 #include <string>
 #include "CatPhysics.hpp"
@@ -114,15 +116,31 @@ class CatRenderer {
 public:
     static constexpr float RadToDeg = 57.2957795f;
 
+    struct ScratchBitmapSlot {
+        int w = 0, h = 0;
+        bool inUse = false;
+        std::unique_ptr<Gdiplus::Bitmap> bmp;
+    };
+
     struct GdiplusCachePool {
         std::unordered_map<uint32_t, std::unique_ptr<Gdiplus::SolidBrush>> brushes;
         std::unordered_map<uint64_t, std::unique_ptr<Gdiplus::Pen>> pens;
-        std::unordered_map<uint64_t, std::unique_ptr<Gdiplus::Bitmap>> scratchBitmaps;
+        std::vector<ScratchBitmapSlot> scratchBitmaps;
         std::unordered_map<std::string, std::unique_ptr<Gdiplus::Bitmap>> bakedCoatTextures;
         std::unordered_map<std::string, std::unique_ptr<Gdiplus::Bitmap>> partHeadDomeCache;
         std::vector<std::string> partHeadDomeOrder;
+        static constexpr size_t kMaxLegendFonts = 16;
+        struct LegendFontEntry {
+            uint32_t key = 0;
+            std::unique_ptr<Gdiplus::Font> font;
+        };
+        std::unique_ptr<Gdiplus::FontFamily> legendFontFamily;
+        std::array<LegendFontEntry, kMaxLegendFonts> legendFonts{};
+        size_t legendFontCount = 0;
     };
 
+    // These caches are UI-thread only: draw() and both drawKeyboard() call sites run on the
+    // same thread. A renderer-wide lock would cost more than the cache lookups themselves.
     static inline GdiplusCachePool& cachePool() {
         static GdiplusCachePool pool;
         return pool;
@@ -136,6 +154,9 @@ public:
         pool.bakedCoatTextures.clear();
         pool.partHeadDomeCache.clear();
         pool.partHeadDomeOrder.clear();
+        for (auto& entry : pool.legendFonts) entry.font.reset();
+        pool.legendFontCount = 0;
+        pool.legendFontFamily.reset();
     }
 
     static Gdiplus::SolidBrush* cachedBrush(const Gdiplus::Color& c) {
@@ -163,19 +184,85 @@ public:
         return ptr;
     }
 
-    static Gdiplus::Bitmap* cachedScratchBitmap(int w, int h) {
-        auto& bmps = cachePool().scratchBitmaps;
-        uint64_t key = (static_cast<uint64_t>(static_cast<uint32_t>(w)) << 32) |
-                       static_cast<uint32_t>(h);
-        auto it = bmps.find(key);
-        if (it != bmps.end()) return it->second.get();
-        if (bmps.size() >= 16) bmps.clear();
-        auto b = std::make_unique<Gdiplus::Bitmap>(w, h, PixelFormat32bppPARGB);
-        if (b->GetLastStatus() != Gdiplus::Ok) return nullptr;
-        Gdiplus::Bitmap* ptr = b.get();
-        bmps.emplace(key, std::move(b));
+    // Keycap legends are drawn 60+ times per frame; constructing a GDI+ Font per key was
+    // measurable. Reuse one family and one font per (pixel size, style).
+    static Gdiplus::Font* cachedLegendFont(float px, int style) {
+        auto& pool = cachePool();
+        if (!pool.legendFontFamily) {
+            auto fam = std::make_unique<Gdiplus::FontFamily>(L"Segoe UI");
+            if (fam->GetLastStatus() != Gdiplus::Ok) return nullptr;
+            pool.legendFontFamily = std::move(fam);
+        }
+        uint32_t key = (static_cast<uint32_t>(std::lround(px * 100.0f)) << 8) |
+                       static_cast<uint32_t>(style & 0xFF);
+        for (size_t i = 0; i < pool.legendFontCount; ++i) {
+            if (pool.legendFonts[i].key == key) return pool.legendFonts[i].font.get();
+        }
+        // Fixed slots, no eviction: a returned Font stays valid for the process lifetime.
+        // The keyboard currently uses two sizes; if this ever fills, skip the legend instead
+        // of invalidating pointers already handed out.
+        if (pool.legendFontCount >= pool.legendFonts.size()) return nullptr;
+        auto f = std::make_unique<Gdiplus::Font>(pool.legendFontFamily.get(), px,
+                                                 style, Gdiplus::UnitPixel);
+        if (f->GetLastStatus() != Gdiplus::Ok) return nullptr;
+        Gdiplus::Font* ptr = f.get();
+        auto& entry = pool.legendFonts[pool.legendFontCount++];
+        entry.key = key;
+        entry.font = std::move(f);
         return ptr;
     }
+
+    class ScopedScratchBitmap {
+    public:
+        ScopedScratchBitmap(int w, int h) {
+            if (w <= 0 || h <= 0) return;
+            auto& slots = cachePool().scratchBitmaps;
+            for (size_t i = 0; i < slots.size(); ++i) {
+                auto& s = slots[i];
+                if (!s.inUse && s.w == w && s.h == h && s.bmp) {
+                    s.inUse = true;
+                    slotIndex_ = i;
+                    ptr_ = s.bmp.get();
+                    return;
+                }
+            }
+            auto b = std::make_unique<Gdiplus::Bitmap>(w, h, PixelFormat32bppPARGB);
+            if (b->GetLastStatus() != Gdiplus::Ok) return;
+            if (slots.size() < 16) {
+                slotIndex_ = slots.size();
+                ptr_ = b.get();
+                slots.push_back({ w, h, true, std::move(b) });
+                return;
+            }
+            for (size_t i = 0; i < slots.size(); ++i) {
+                if (!slots[i].inUse) {
+                    slotIndex_ = i;
+                    slots[i].w = w;
+                    slots[i].h = h;
+                    slots[i].inUse = true;
+                    slots[i].bmp = std::move(b);
+                    ptr_ = slots[i].bmp.get();
+                    return;
+                }
+            }
+            owned_ = std::move(b);
+            ptr_ = owned_.get();
+        }
+        ~ScopedScratchBitmap() {
+            if (slotIndex_ != kNoSlot) {
+                auto& slots = cachePool().scratchBitmaps;
+                if (slotIndex_ < slots.size()) slots[slotIndex_].inUse = false;
+            }
+        }
+        ScopedScratchBitmap(const ScopedScratchBitmap&) = delete;
+        ScopedScratchBitmap& operator=(const ScopedScratchBitmap&) = delete;
+        Gdiplus::Bitmap* get() const { return ptr_; }
+    private:
+        static constexpr size_t kNoSlot = static_cast<size_t>(-1);
+        size_t slotIndex_ = kNoSlot;
+        std::unique_ptr<Gdiplus::Bitmap> owned_;
+        Gdiplus::Bitmap* ptr_ = nullptr;
+    };
 
     static uint64_t skinArtHash(const SkinSpec& skin) {
         uint64_t h = 14695981039346656037ULL;
@@ -337,7 +424,12 @@ public:
         g.GetTransform(&baseMatrix);
         g.SetSmoothingMode(SmoothingModeHighQuality);
         g.SetPixelOffsetMode(PixelOffsetModeHighQuality);
-        g.SetCompositingQuality(CompositingQualityHighQuality);
+        // GDI+ HighQuality compositing applies per-pixel gamma correction to every fill,
+        // including fully opaque shapes, and is several times slower here. This renderer is
+        // mostly opaque colour blocks, so the visual difference is limited to soft shadow /
+        // glow edges. Keep SmoothingModeHighQuality for geometry; eyes keep HighQuality for
+        // their 80x80 supersampled composite.
+        g.SetCompositingQuality(CompositingQualityHighSpeed);
         bool isIntScale = std::fabs(settings.scale - std::round(settings.scale)) < 0.01f;
         g.SetInterpolationMode(isIntScale ? InterpolationModeBilinear : InterpolationModeHighQualityBicubic);
         g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
@@ -625,7 +717,7 @@ public:
             g.Restore(st);
             return;
         }
-        // Fade through a private layer: cachedScratchBitmap() may be reused by the cat drawing itself.
+        // Fade through a private layer: ScopedScratchBitmap avoids nested-slot eviction.
         constexpr float pad = 60.0f;
         const float x = -pad, y = -pad, w = CatPhysics::CanvasWidth + pad * 2.0f, h = CatPhysics::CanvasHeight + pad * 2.0f;
         Matrix mat;
@@ -1653,13 +1745,32 @@ private:
         }
     }
 
+    // MARK: - Mechanical keycap geometry & shading (same numbers on macOS / Windows / Linux)
+    // Insets of the keycap top face inside its footprint, in keyboard quad units (su / sv).
+    struct KeycapInset { float side, top, bottom; };
+    static KeycapInset keycapInset(float press) {
+        // Resting: 0.5 px back, ~2 px front wall. Fully pressed the top travels ~1.4 px down.
+        const float travel = std::clamp(press, 0.0f, 1.0f) * 0.032f;
+        return { 0.0042f, 0.012f + travel, 0.046f - travel };
+    }
+    struct KeycapShades { Gdiplus::Color top, skirt; BYTE highlight; };
+    static KeycapShades keycapShades(Gdiplus::Color fill) {
+        using Gdiplus::Color;
+        const float lum = (0.2126f * fill.GetR() + 0.7152f * fill.GetG() + 0.0722f * fill.GetB()) / 255.0f;
+        const bool dark = lum < 0.45f;
+        // Dark caps get a slightly lifted top so the step stays visible.
+        Color top = dark ? blendColor(fill, Color(fill.GetA(), 255, 255, 255), 0.10f) : fill;
+        Color skirt = blendColor(fill, Color(fill.GetA(), 0, 0, 0), dark ? 0.30f : 0.24f);
+        return { top, skirt, (BYTE)(dark ? 41 : 140) };
+    }
+
     static void drawKeyboard(Gdiplus::Graphics& g, const CatPhysics& physics, const KeyboardSkinSpec& kbSkin, EyeColorTheme eyeTheme, bool showLegends, bool marquee, bool flipped = false) {
         using namespace Gdiplus;
         Pt tl = KeyboardLayout::screenQuadPoint(-0.012f, -0.04f);
         Pt tr = KeyboardLayout::screenQuadPoint(1.012f, -0.04f);
         Pt bl = KeyboardLayout::screenQuadPoint(-0.016f, 1.04f);
         Pt br = KeyboardLayout::screenQuadPoint(1.016f, 1.04f);
-        constexpr float depth = 4.5f;
+        constexpr float depth = 6.0f;  // deeper case reads as a chunky mechanical board
 
         // Shadow
         {
@@ -1741,10 +1852,11 @@ private:
         constexpr float padU = 0.0028f;
         constexpr float padV = 0.014f;
         Pen keyBorderPen(borderCol, 0.65f);
-        FontFamily kbFF(L"Segoe UI");
         StringFormat kbSF;
         kbSF.SetAlignment(StringAlignmentCenter);
         kbSF.SetLineAlignment(StringAlignmentCenter);
+        StringFormat noclipSF(&kbSF);
+        noclipSF.SetFormatFlags(noclipSF.GetFormatFlags() | StringFormatFlagsNoClip);
 
         for (const auto& cap : KeyboardLayout::keycaps()) {
             float glow = 0.0f;
@@ -1757,20 +1869,25 @@ private:
             float sv0 = (1.0f - (cap.row + 1) / 5.0f) + padV;
             float sv1 = (1.0f - cap.row / 5.0f) - padV;
 
-            float dy = glow * 1.9f;
-            Pt kTL = KeyboardLayout::screenQuadPoint(su0, sv0); kTL.y += dy;
-            Pt kTR = KeyboardLayout::screenQuadPoint(su1, sv0); kTR.y += dy;
-            Pt kBR = KeyboardLayout::screenQuadPoint(su1, sv1); kBR.y += dy;
-            Pt kBL = KeyboardLayout::screenQuadPoint(su0, sv1); kBL.y += dy;
+            // Mechanical keycap: the footprint is the darker skirt (side walls); the top face
+            // sits inset on it with a taller front wall, and sinks into the skirt when pressed.
+            const KeycapInset ki = keycapInset(glow);
+            Pt fTL = KeyboardLayout::screenQuadPoint(su0, sv0);
+            Pt fTR = KeyboardLayout::screenQuadPoint(su1, sv0);
+            Pt fBR = KeyboardLayout::screenQuadPoint(su1, sv1);
+            Pt fBL = KeyboardLayout::screenQuadPoint(su0, sv1);
+            const float tv0 = sv0 + ki.top, tv1 = sv1 - ki.bottom;
+            Pt kTL = KeyboardLayout::screenQuadPoint(su0 + ki.side, tv0);
+            Pt kTR = KeyboardLayout::screenQuadPoint(su1 - ki.side, tv0);
+            Pt kBR = KeyboardLayout::screenQuadPoint(su1 - ki.side, tv1);
+            Pt kBL = KeyboardLayout::screenQuadPoint(su0 + ki.side, tv1);
 
             // Where this keycap sits along the marquee axis, and how bright the comet makes it.
-            float kcx = (kTL.x + kTR.x + kBR.x + kBL.x) * 0.25f;
-            float kcy = (kTL.y + kTR.y + kBR.y + kBL.y) * 0.25f;
+            float kcx = (fTL.x + fTR.x + fBR.x + fBL.x) * 0.25f;
+            float kcy = (fTL.y + fTR.y + fBR.y + fBL.y) * 0.25f;
             float kt = std::clamp(((kcx - tl.x) * bandDx + (kcy - tl.y) * bandDy) / bandLen2, 0.0f, 1.0f);
             float mq = mqWave(kt);
 
-            GraphicsPath kp;
-            addQuadPoly(kp, kTL, kTR, kBR, kBL);
             Color fill = cap.isAmberAccent ? accentCol : keyCol;
             if (mq > 0.015f) {
                 // Head of the comet reads hot (near white), the trailing keys stay saturated.
@@ -1778,16 +1895,27 @@ private:
                 fill = blendColor(fill, lit, std::clamp(mq * 0.88f, 0.0f, 0.9f));
             }
             if (glow > 0.02f) fill = blendColor(fill, glowCol, glow * 0.55f);
+            const KeycapShades shades = keycapShades(fill);
 
-            SolidBrush kb(fill);
-            g.FillPath(&kb, &kp);
+            GraphicsPath fp;
+            addQuadPoly(fp, fTL, fTR, fBR, fBL);
+            SolidBrush skirtBrush(shades.skirt);
+            g.FillPath(&skirtBrush, &fp);
             if (mq > 0.10f) {
                 Pen litPen(Color((BYTE)std::clamp(mq * 215.0f, 0.0f, 215.0f),
                                  mqCol.GetR(), mqCol.GetG(), mqCol.GetB()), 1.0f);
-                g.DrawPath(&litPen, &kp);
+                g.DrawPath(&litPen, &fp);
             } else {
-                g.DrawPath(&keyBorderPen, &kp);
+                g.DrawPath(&keyBorderPen, &fp);
             }
+
+            GraphicsPath kp;
+            addQuadPoly(kp, kTL, kTR, kBR, kBL);
+            SolidBrush topBrush(shades.top);
+            g.FillPath(&topBrush, &kp);
+            // Light catching the back edge of the top face.
+            Pen edgePen(Color(shades.highlight, 255, 255, 255), 0.55f);
+            g.DrawLine(&edgePen, PointF(kTL.x + 0.4f, kTL.y + 0.35f), PointF(kTR.x - 0.4f, kTR.y + 0.35f));
 
             // Under-key bloom where the beam is hottest, so the light spills between caps.
             if (mq > 0.45f) {
@@ -1815,9 +1943,9 @@ private:
                         // The spacebar sits right under the cat: its legs hide the middle, and an
                         // unlabeled visible end looked like an odd blank patch beside the cat.
                         // Label the end that stays visible instead.
-                        Pt sp = KeyboardLayout::screenQuadPoint(su0 + (su1 - su0) * 0.82f, (sv0 + sv1) * 0.5f);
+                        Pt sp = KeyboardLayout::screenQuadPoint(su0 + (su1 - su0) * 0.82f, (tv0 + tv1) * 0.5f);
                         cx = sp.x;
-                        cy = sp.y + dy;
+                        cy = sp.y;
                     }
                     Color txtCol;
                     if (cap.isAmberAccent) {
@@ -1831,7 +1959,8 @@ private:
                     }
                     SolidBrush tb(txtCol);
                     float fSz = legend.size() <= 1 ? 5.2f : 3.9f;
-                    Font kf(&kbFF, fSz, FontStyleBold, UnitPixel);
+                    Font* kf = cachedLegendFont(fSz, FontStyleBold);
+                    if (!kf) continue;
                     GraphicsState ks = g.Save();
                     g.TranslateTransform(cx, cy);
                     // The keyboard is laid out 180° to face the cat, so the legends must be too
@@ -1846,9 +1975,7 @@ private:
                         PointF head[3] = { PointF(-1.1f, -0.5f), PointF(-3.2f, 1.2f), PointF(-1.1f, 2.9f) };
                         g.DrawLines(&ep, head, 3);
                     } else {
-                        StringFormat noclipSF(&kbSF);
-                        noclipSF.SetFormatFlags(noclipSF.GetFormatFlags() | StringFormatFlagsNoClip);
-                        g.DrawString(legend.c_str(), -1, &kf, RectF(-16.0f, -8.0f, 32.0f, 16.0f), &noclipSF, &tb);
+                        g.DrawString(legend.c_str(), -1, kf, RectF(-16.0f, -8.0f, 32.0f, 16.0f), &noclipSF, &tb);
                     }
                     g.Restore(ks);
                 }
@@ -3066,7 +3193,7 @@ private:
         g.FillEllipse(&nose, -1.9f, 10.1f, 3.8f, 2.8f);
 
         float dazedDizzy = std::clamp(std::max(physics.dizzyIntensity.value, physics.scruffDizzyIntensity.value), 0.0f, 1.0f);
-        if (dazedDizzy > 0.28f) {
+        if (dazedDizzy > 0.28f && !physics.passwordFieldFocused) {
             for (int side = 0; side < 2; ++side) {
                 float x = (side == 0) ? -11.8f : 11.8f;
                 SolidBrush bg(Color(242, 250, 250, 245));
@@ -3246,7 +3373,7 @@ private:
 
         // Mode 0: Dizzy spinning spiral eyes (@ @) after 10s of rapid mouse shaking or scruff shaking
         float dizzy = std::clamp(std::max(physics.dizzyIntensity.value, physics.scruffDizzyIntensity.value), 0.0f, 1.0f);
-        if (dizzy > 0.28f) {
+        if (dizzy > 0.28f && !physics.passwordFieldFocused) {
             SolidBrush bg(Color(242, 250, 250, 245));
             g.FillEllipse(&bg, -11.5f, -11.0f, 23.0f, 22.0f);
             Pen sp(Color(242, 36, 36, 46), 1.85f);
@@ -3333,8 +3460,9 @@ private:
         constexpr float kEyeHalf = 20.0f;
         constexpr float kSS = 2.0f;
         constexpr int kEyeBmp = (int)(kEyeHalf * 2.0f * kSS); // 80x80
-        Bitmap* eyeBmpPtr = cachedScratchBitmap(kEyeBmp, kEyeBmp);
-        if (!eyeBmpPtr) return;
+        ScopedScratchBitmap eyeScratch(kEyeBmp, kEyeBmp);
+        Bitmap* eyeBmpPtr = eyeScratch.get();
+        if (!eyeBmpPtr) { g.Restore(st); return; }
         Bitmap& eyeBmp = *eyeBmpPtr;
         {
             Graphics eg(&eyeBmp);
@@ -4470,7 +4598,8 @@ private:
         int bw = std::max(1, (int)std::ceil(w * ss));
         int bh = std::max(1, (int)std::ceil(h * ss));
 
-        Bitmap* layerPtr = cachedScratchBitmap(bw, bh);
+        ScopedScratchBitmap layerScratch(bw, bh);
+        Bitmap* layerPtr = layerScratch.get();
         if (!layerPtr || layerPtr->GetLastStatus() != Ok) {
             drawFn(g);
             return;
@@ -4767,7 +4896,7 @@ private:
                 drawBeagleSprite(dg, atlas, SP_BUBBLE, hx - 1*sc, hy + 51*sc, bubSc);
                 return;
             }
-            if (blinking && mode != 2 && mode != 4) {
+            if (physics.passwordFieldFocused || (blinking && mode != 2 && mode != 4)) {
                 drawBeagleSprite(dg, atlas, SP_EYE_CLOSED, hx - 54*sc, hy + 16*sc, sc);
                 drawBeagleSprite(dg, atlas, SP_EYE_CLOSED, hx + 26*sc, hy + 26*sc, sc, 0, true);
                 drawBeagleSprite(dg, atlas, SP_NOSE, hx - 28*sc, hy + 50*sc, sc);
@@ -6190,8 +6319,8 @@ private:
                 float gazeX = poseOverride ? 0.0f : physics.eyeGaze.x.value;
                 float gazeY = poseOverride ? 0.0f : physics.eyeGaze.y.value;
                 float baseBlink = poseOverride ? 0.0f : physics.blinkProgress();
-                float blink = std::max(baseBlink, smoothstep(0.04f, 0.44f, morph));
-                float v2Dizzy = std::max(dizzy, std::clamp(physics.scruffDizzyIntensity.value, 0.0f, 1.0f));
+                float blink = physics.passwordFieldFocused ? 1.0f : std::max(baseBlink, smoothstep(0.04f, 0.44f, morph));
+                float v2Dizzy = physics.passwordFieldFocused ? 0.0f : std::max(dizzy, std::clamp(physics.scruffDizzyIntensity.value, 0.0f, 1.0f));
                 drawV2BobaEye(lg, { 518.0f, 262.0f }, 47.5f, true, gazeX, gazeY, blink,
                               hunt, v2Dizzy, physics.dizzyPhase, anger, cream, ink, catLW);
                 drawV2BobaEye(lg, { 652.0f, 274.0f }, 46.5f, false, gazeX, gazeY, blink,

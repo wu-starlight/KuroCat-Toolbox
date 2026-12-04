@@ -44,6 +44,7 @@ __CRT_UUID_DECL(IAudioMeterInformation, 0xc02216f6, 0x8c67, 0x4b5b,
 #include <initializer_list>
 #include <unordered_set>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cwchar>
 #include <cwctype>
@@ -58,6 +59,14 @@ __CRT_UUID_DECL(IAudioMeterInformation, 0xc02216f6, 0x8c67, 0x4b5b,
 #include "GamepadInput.hpp"
 #include "CatRenderer.hpp"
 #include "SkinLibrary.hpp"
+#include "KeySoundPlayer.hpp"
+#include "PasswordFocus.hpp"
+#include "../../shared/MusicPlayers.hpp"
+#include "Smtc.hpp"
+
+#ifndef AUDCLNT_S_NO_SINGLE_PROCESS
+#define AUDCLNT_S_NO_SINGLE_PROCESS static_cast<HRESULT>(0x0889000DL)
+#endif
 
 #ifndef WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY
 #define WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY 4
@@ -80,10 +89,11 @@ __CRT_UUID_DECL(IAudioMeterInformation, 0xc02216f6, 0x8c67, 0x4b5b,
 #pragma comment(lib, "advapi32.lib")
 #pragma comment(lib, "winhttp.lib")
 #pragma comment(lib, "wtsapi32.lib")
+#pragma comment(lib, "winmm.lib")
 
 namespace {
 
-constexpr const wchar_t* APP_VERSION = L"1.6.3";
+constexpr const wchar_t* APP_VERSION = L"1.7.3";
 constexpr const wchar_t* VERSION_PROP = L"KuroCatVersion"; // set on the tray owner window so newer builds can take over older ones
 constexpr const wchar_t* TRAY_OWNER_CLASS = L"KuroCatTrayOwnerClass";
 constexpr const wchar_t* OVERLAY_CLASS = L"KuroCatOverlayWindowClass";
@@ -222,6 +232,7 @@ struct RenderedPoseSnapshot {
     int language = 0;
     bool isMusicPlaying = false;
     int gamepadFrame = -1;
+    bool passwordFieldFocused = false;
     bool foregroundBlocksKeys = false;
     bool leftMouseDown = false;
     bool rightMouseDown = false;
@@ -245,6 +256,7 @@ struct RenderedPoseSnapshot {
                flipHorizontal == o.flipHorizontal && rotationDeg10 == o.rotationDeg10 &&
                isEditMode == o.isEditMode && showKeyOverlay == o.showKeyOverlay &&
                showStats == o.showStats && language == o.language &&
+               passwordFieldFocused == o.passwordFieldFocused &&
                isMusicPlaying == o.isMusicPlaying && gamepadFrame == o.gamepadFrame && foregroundBlocksKeys == o.foregroundBlocksKeys &&
                leftMouseDown == o.leftMouseDown && rightMouseDown == o.rightMouseDown &&
                activeKeyCount == o.activeKeyCount && activeKeyHash == o.activeKeyHash &&
@@ -268,6 +280,8 @@ struct AppState {
     NOTIFYICONDATAW nid = {};
 
     CatSettings settings;
+    KeySoundPlayer keySound;
+    PasswordFocus passwordFocus;
     InputEngine input;
     CatPhysics physics;
     WindowsGamepadInput gamepadInput;
@@ -1078,13 +1092,15 @@ void ensureTrayIcon(AppState& app) {
     }
 }
 
-HICON createCatTrayIcon() {
+// The cat's head as an icon of the given size. It is drawn in a 32 x 32 frame and scaled, so that every
+// size a window asks for (the title bar's small icon varies with the display scale) stays sharp.
+HICON createCatIcon(int size) {
     using namespace Gdiplus;
-    constexpr int sz = 32;
-    Bitmap bmp(sz, sz, PixelFormat32bppPARGB);
+    Bitmap bmp(size, size, PixelFormat32bppPARGB);
     Graphics g(&bmp);
     g.SetSmoothingMode(SmoothingModeAntiAlias);
     g.Clear(Color(0, 0, 0, 0));
+    g.ScaleTransform(size / 32.0f, size / 32.0f);
 
     SolidBrush black(Color(255, 22, 22, 26));
     PointF lEar[3] = { {4, 15}, {6, 3}, {14, 11} };
@@ -1102,6 +1118,10 @@ HICON createCatTrayIcon() {
     HICON hIcon = nullptr;
     bmp.GetHICON(&hIcon);
     return hIcon;
+}
+
+HICON createCatTrayIcon() {
+    return createCatIcon(32);
 }
 
 void computeDefaultOrigin(int w, int h, int& outX, int& outY) {
@@ -1181,6 +1201,23 @@ void applyWindowScaleAndPosition(AppState& app, bool anchorBottomCenter, bool pe
         computeDefaultOrigin(newW, newH, x, y);
     }
 
+    // One-time rescue for users upgrading from v1.7.2 whose cat was parked past a screen edge.
+    bool rescuedFrom172Edge = false;
+    if (app.settings.lastSeenChangelogVersion == "1.7.2") {
+        MONITORINFO mi = {};
+        mi.cbSize = sizeof(mi);
+        HMONITOR mon = MonitorFromPoint(POINT{ x + newW / 2, y + newH / 2 }, MONITOR_DEFAULTTONEAREST);
+        if (mon && GetMonitorInfoW(mon, &mi)) {
+            int cx = std::clamp(x, (int)mi.rcWork.left, std::max((int)mi.rcWork.left, (int)mi.rcWork.right - newW));
+            int cy = std::clamp(y, (int)mi.rcWork.top, std::max((int)mi.rcWork.top, (int)mi.rcWork.bottom - newH));
+            if (cx != x || cy != y) {
+                x = cx;
+                y = cy;
+                rescuedFrom172Edge = true;
+            }
+        }
+    }
+
     bool updateBlockingTopmost = (app.updateWnd && IsWindow(app.updateWnd) && IsWindowVisible(app.updateWnd) && !IsIconic(app.updateWnd));
     bool wantTopmost = app.settings.alwaysOnTop
         && !(app.settings.obsCaptureMode == 1 && app.settings.obsHideDesktop)
@@ -1193,7 +1230,7 @@ void applyWindowScaleAndPosition(AppState& app, bool anchorBottomCenter, bool pe
     }
     setCatClientBounds(app, x, y, newW, newH, insertAfter, SWP_NOACTIVATE);
     app.forceRedraw = true;
-    if (persist) {
+    if (persist || rescuedFrom172Edge) {
         app.settings.posX = x;
         app.settings.posY = y;
         app.settings.saveToRegistry();
@@ -1219,6 +1256,7 @@ void assertTopmost(AppState& app) {
 
 void setPetVisible(AppState& app, bool visible, bool showHintBalloon = false) {
     app.isVisible = visible;
+    if (!visible) app.keySound.silencePurr();
     app.hiddenByFullscreen = false;
     if (app.hwnd && IsWindow(app.hwnd)) {
         ShowWindow(app.hwnd, visible ? SW_SHOWNOACTIVATE : SW_HIDE);
@@ -1293,8 +1331,37 @@ void recoverAfterSystemEvent(AppState& app) {
     app.pendingTopmostTime = now + 1.5; // some games re-assert topmost shortly after a mode switch
 }
 
-/// Detect audible playback on an unmuted render endpoint with an active application session.
-static bool isSystemAudioPlaying() {
+/// Resolve the lowercase-ready UTF-8 executable basename for `pid` (e.g. "cloudmusic.exe").
+/// Returns empty string if the process cannot be queried or has exited.
+static std::string queryProcessExeBasenameUtf8(DWORD pid) {
+    if (pid == 0) return {};
+    HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!hProc) return {};
+    wchar_t pathBuf[MAX_PATH * 2] = {};
+    DWORD pathLen = static_cast<DWORD>(sizeof(pathBuf) / sizeof(pathBuf[0]));
+    const BOOL ok = QueryFullProcessImageNameW(hProc, 0, pathBuf, &pathLen);
+    CloseHandle(hProc);
+    if (!ok || pathLen == 0) return {};
+    std::wstring full(pathBuf, pathLen);
+    const size_t sep = full.find_last_of(L"\\/");
+    const std::wstring base = (sep == std::wstring::npos) ? full : full.substr(sep + 1);
+    if (base.empty()) return {};
+    const int needed = WideCharToMultiByte(CP_UTF8, 0, base.data(), static_cast<int>(base.size()),
+                                           nullptr, 0, nullptr, nullptr);
+    if (needed <= 0) return {};
+    std::string utf8(static_cast<size_t>(needed), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, base.data(), static_cast<int>(base.size()),
+                        utf8.data(), needed, nullptr, nullptr);
+    return utf8;
+}
+
+/// Headphones signal: an audio session on an unmuted render endpoint has a non-zero peak AND
+/// either (a) some app reports Playing to the system media controls (SMTC: music players,
+/// browsers), or (b) the session belongs to a listed music player that may not use SMTC
+/// (shared/music-players.json). SMTC is not matched to a specific session: while anything
+/// reports Playing, any audible session counts. Always excludes KuroCat and system sounds.
+static bool isMediaAudiblyPlaying() {
+    const bool smtcPlaying = smtcState() == SmtcState::Playing;
     IMMDeviceEnumerator* enumerator = nullptr;
     HRESULT hr = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
                                   __uuidof(IMMDeviceEnumerator), (void**)&enumerator);
@@ -1320,6 +1387,7 @@ static bool isSystemAudioPlaying() {
         return false;
     }
 
+    const DWORD ownPid = GetCurrentProcessId();
     UINT devCount = 0;
     collection->GetCount(&devCount);
     bool found = false;
@@ -1344,15 +1412,6 @@ static bool isSystemAudioPlaying() {
             continue;
         }
 
-        // Browser and offloaded audio may only appear on the endpoint meter.
-        bool endpointAudible = false;
-        IAudioMeterInformation* epMeter = nullptr;
-        if (SUCCEEDED(device->Activate(__uuidof(IAudioMeterInformation), CLSCTX_ALL, nullptr, (void**)&epMeter)) && epMeter) {
-            float peak = 0.0f;
-            endpointAudible = SUCCEEDED(epMeter->GetPeakValue(&peak)) && peak > 0.00015f;
-            epMeter->Release();
-        }
-
         IAudioSessionManager2* mgr = nullptr;
         if (SUCCEEDED(device->Activate(__uuidof(IAudioSessionManager2), CLSCTX_ALL, nullptr, (void**)&mgr)) && mgr) {
             IAudioSessionEnumerator* sessionEnum = nullptr;
@@ -1364,32 +1423,40 @@ static bool isSystemAudioPlaying() {
                     if (FAILED(sessionEnum->GetSession(i, &ctrl)) || !ctrl) continue;
                     AudioSessionState st = AudioSessionStateInactive;
                     if (SUCCEEDED(ctrl->GetState(&st)) && st == AudioSessionStateActive) {
-                        bool isSystemSound = false;
+                        bool isMusicSession = false;
                         IAudioSessionControl2* ctrl2 = nullptr;
                         if (SUCCEEDED(ctrl->QueryInterface(__uuidof(IAudioSessionControl2), (void**)&ctrl2)) && ctrl2) {
-                            if (ctrl2->IsSystemSoundsSession() == S_OK) isSystemSound = true;
+                            const bool isSys = (ctrl2->IsSystemSoundsSession() == S_OK);
+                            DWORD pid = 0;
+                            const HRESULT pidHr = ctrl2->GetProcessId(&pid);
+                            if (!isSys && SUCCEEDED(pidHr) && pidHr != AUDCLNT_S_NO_SINGLE_PROCESS &&
+                                pid != 0 && pid != ownPid) {
+                                isMusicSession = smtcPlaying ||
+                                                 kuro_music::isFallbackMusicExe(queryProcessExeBasenameUtf8(pid));
+                            }
                             ctrl2->Release();
                         }
-                        bool sessionMuted = false;
-                        float sessionVolume = 1.0f;
-                        ISimpleAudioVolume* sVol = nullptr;
-                        if (SUCCEEDED(ctrl->QueryInterface(__uuidof(ISimpleAudioVolume), (void**)&sVol)) && sVol) {
-                            BOOL sm = FALSE;
-                            if (SUCCEEDED(sVol->GetMute(&sm)) && sm) sessionMuted = true;
-                            float sv = 1.0f;
-                            if (SUCCEEDED(sVol->GetMasterVolume(&sv))) sessionVolume = sv;
-                            sVol->Release();
-                        }
-                        if (!isSystemSound && !sessionMuted && sessionVolume > 0.001f) {
-                            float sessionPeak = 0.0f;
-                            bool sessionAudible = false;
-                            IAudioMeterInformation* sMeter = nullptr;
-                            if (SUCCEEDED(ctrl->QueryInterface(__uuidof(IAudioMeterInformation), (void**)&sMeter)) && sMeter) {
-                                sessionAudible = SUCCEEDED(sMeter->GetPeakValue(&sessionPeak)) && sessionPeak > 0.0001f;
-                                sMeter->Release();
+                        if (isMusicSession) {
+                            bool sessionMuted = false;
+                            float sessionVolume = 1.0f;
+                            ISimpleAudioVolume* sVol = nullptr;
+                            if (SUCCEEDED(ctrl->QueryInterface(__uuidof(ISimpleAudioVolume), (void**)&sVol)) && sVol) {
+                                BOOL sm = FALSE;
+                                if (SUCCEEDED(sVol->GetMute(&sm)) && sm) sessionMuted = true;
+                                float sv = 1.0f;
+                                if (SUCCEEDED(sVol->GetMasterVolume(&sv))) sessionVolume = sv;
+                                sVol->Release();
                             }
-                            // An active session can keep submitting silence indefinitely.
-                            found = sessionAudible || endpointAudible;
+                            if (!sessionMuted && sessionVolume > 0.001f) {
+                                float sessionPeak = 0.0f;
+                                IAudioMeterInformation* sMeter = nullptr;
+                                if (SUCCEEDED(ctrl->QueryInterface(__uuidof(IAudioMeterInformation), (void**)&sMeter)) && sMeter) {
+                                    if (SUCCEEDED(sMeter->GetPeakValue(&sessionPeak)) && sessionPeak > 0.0001f) {
+                                        found = true;
+                                    }
+                                    sMeter->Release();
+                                }
+                            }
                         }
                     }
                     ctrl->Release();
@@ -1431,6 +1498,7 @@ void housekeeping(AppState& app) {
         if (fullscreenFg) {
             if (!app.hiddenByFullscreen) {
                 app.hiddenByFullscreen = true;
+                app.keySound.silencePurr();
                 ShowWindow(app.hwnd, SW_HIDE);
             }
         } else if (app.hiddenByFullscreen) {
@@ -2476,6 +2544,1080 @@ void confirmDeleteKeyboardSkin(AppState& app, const std::string& id) {
     refreshDressingRoom(app);
 }
 
+// MARK: - Settings window controls drawn in the product's design language
+//
+// The frame, tab bar and buttons of the settings window were already drawn by hand, while the check
+// boxes, drop-downs and the two scroll bars were still stock controls (and without visual styles those
+// look like Windows 95), so one window showed two visual styles. The code below replaces their look:
+// switches (check boxes underneath), flat drop-downs, sliders, labels that draw themselves in one step.
+// It also holds the rules that are the same for all of them: every repaint goes through an offscreen
+// buffer (no flicker), the hover state eases in and out, the hand cursor shows only where a control
+// reacts to the pointer, and a click with the mouse leaves no focus mark behind. Colours are the design
+// tokens shared by every port: near-black on light, off-white on dark, no accent hue.
+
+static void addGdipRoundedRect(Gdiplus::GraphicsPath& path, float x, float y, float w, float h, float r);
+
+namespace kuro_ui {
+inline Gdiplus::Color pick(bool dark, int lr, int lg, int lb, int dr, int dg, int db) {
+    return dark ? Gdiplus::Color(255, (BYTE)dr, (BYTE)dg, (BYTE)db) : Gdiplus::Color(255, (BYTE)lr, (BYTE)lg, (BYTE)lb);
+}
+// a at t = 0, b at t = 1: what hover transitions blend along.
+inline Gdiplus::Color mix(Gdiplus::Color a, Gdiplus::Color b, float t) {
+    t = std::clamp(t, 0.0f, 1.0f);
+    const auto step = [t](BYTE from, BYTE to) { return (BYTE)std::lround(from + (to - from) * t); };
+    return Gdiplus::Color(step(a.GetA(), b.GetA()), step(a.GetR(), b.GetR()), step(a.GetG(), b.GetG()), step(a.GetB(), b.GetB()));
+}
+inline Gdiplus::Color cardBg(bool d)           { return pick(d, 255, 255, 255,  32,  32,  35); }
+inline Gdiplus::Color surfaceHover(bool d)     { return pick(d, 234, 234, 239,  54,  54,  59); }
+inline Gdiplus::Color border(bool d)           { return pick(d, 230, 230, 235,  54,  54,  60); }
+inline Gdiplus::Color ink(bool d)              { return pick(d,  19,  19,  22, 245, 245, 247); }
+inline Gdiplus::Color secondaryInk(bool d)     { return pick(d, 110, 110, 115, 152, 152, 159); }
+inline Gdiplus::Color accent(bool d)           { return pick(d,  24,  24,  27, 240, 240, 243); }
+inline Gdiplus::Color accentForeground(bool d) { return pick(d, 255, 255, 255,  19,  19,  22); }
+inline Gdiplus::Color switchOff(bool d)        { return pick(d, 218, 218, 224,  68,  68,  74); }
+inline Gdiplus::Color switchOffHover(bool d)    { return pick(d, 200, 200, 208,  84,  84,  92); }
+inline Gdiplus::Color accentHover(bool d)      { return pick(d,  58,  58,  64, 219, 219, 225); }   // accent under the pointer, a clear step
+inline Gdiplus::Color accentDown(bool d)        { return pick(d,  37,  37,  41, 200, 200, 208); }   // accent, pressed
+inline Gdiplus::Color borderHover(bool d)       { return pick(d, 165, 165, 172, 104, 104, 114); }   // between border and ink
+inline Gdiplus::Color disabledText(bool d)     { return pick(d, 170, 170, 178, 100, 100, 108); }
+
+inline bool isDark() { return g_app && g_app->settingsDark; }
+inline float scale() { return (g_app && g_app->settingsScale > 0.1f) ? g_app->settingsScale : 1.0f; }
+
+// Every control below sits on the content card, so that is the colour painted behind it. Plain GDI,
+// not GDI+: an anti-aliased GDI+ fill leaves the boundary pixels half-blended, which showed on the
+// (initially undefined) offscreen bitmaps as dark lines at the edges of a control.
+inline void paintCard(HDC dc, const RECT& rc) {
+    const Gdiplus::Color c = cardBg(isDark());
+    HBRUSH br = CreateSolidBrush(RGB(c.GetRed(), c.GetGreen(), c.GetBlue()));
+    FillRect(dc, &rc, br);
+    DeleteObject(br);
+}
+
+inline void drawChevron(Gdiplus::Graphics& g, float cx, float cy, Gdiplus::Color c) {
+    const float k = scale();
+    Gdiplus::Pen pen(c, 1.5f * k);
+    pen.SetStartCap(Gdiplus::LineCapRound);
+    pen.SetEndCap(Gdiplus::LineCapRound);
+    pen.SetLineJoin(Gdiplus::LineJoinRound);
+    const Gdiplus::PointF pts[3] = {
+        Gdiplus::PointF(cx - 4.0f * k, cy - 2.0f * k), Gdiplus::PointF(cx, cy + 2.0f * k), Gdiplus::PointF(cx + 4.0f * k, cy - 2.0f * k)
+    };
+    g.DrawLines(&pen, pts, 3);
+}
+
+inline void drawLabel(HDC dc, HFONT font, const std::wstring& text, RECT rc, COLORREF color) {
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, color);
+    HGDIOBJ oldF = font ? SelectObject(dc, font) : nullptr;
+    DrawTextW(dc, text.c_str(), -1, &rc, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+    if (oldF) SelectObject(dc, oldF);
+}
+} // namespace kuro_ui
+
+// Original window procedure of a subclassed control, kept in a window property rather than in
+// GWLP_USERDATA so nothing a control stores there itself gets overwritten.
+static const wchar_t* const kBaseProcProp = L"KuroCatBaseProc";
+
+// Hands a control's messages over to `proc`; the control's own procedure is kept for it to call.
+static void subclassControl(HWND h, WNDPROC proc) {
+    SetPropW(h, kBaseProcProp, (HANDLE)GetWindowLongPtrW(h, GWLP_WNDPROC));
+    SetWindowLongPtrW(h, GWLP_WNDPROC, (LONG_PTR)proc);
+}
+
+// --- Offscreen drawing --------------------------------------------------------------------------------
+// A repaint that draws straight to the screen shows its steps one after another (background, shapes,
+// text), which reads as a flicker. Controls draw into this buffer instead and copy the result over in
+// one step. The buffer starts undefined: whatever draws into it must cover it completely.
+struct Offscreen {
+    HDC target = nullptr, mem = nullptr;
+    HBITMAP bitmap = nullptr;
+    HGDIOBJ oldBitmap = nullptr;
+    int w, h;
+    Offscreen(HDC targetDc, int width, int height) : target(targetDc), w(std::max(1, width)), h(std::max(1, height)) {
+        mem = CreateCompatibleDC(targetDc);
+        bitmap = CreateCompatibleBitmap(targetDc, w, h);
+        oldBitmap = SelectObject(mem, bitmap);
+    }
+    ~Offscreen() {
+        if (bitmap) { SelectObject(mem, oldBitmap); DeleteObject(bitmap); }
+        if (mem) DeleteDC(mem);
+    }
+    Offscreen(const Offscreen&) = delete;
+    Offscreen& operator=(const Offscreen&) = delete;
+    void copyTo(int x, int y) const {
+        // The buffer's origin is never moved: whatever draws into it uses coordinates that start at its
+        // own (0, 0).
+        if (mem && bitmap) BitBlt(target, x, y, w, h, mem, 0, 0, SRCCOPY);
+    }
+};
+
+// --- Hover -------------------------------------------------------------------------------------------
+// The stock controls have no visual styles, so nothing told the user what the pointer was over. A
+// control that follows the pointer keeps a flag in a window property (kHoverProp); the flag follows the
+// pointer position on WM_MOUSEMOVE and is cleared on WM_MOUSELEAVE, which arrives only if the control
+// asked for it (TrackMouseEvent). The look does not jump: a 16 ms timer eases a value from 0 to 1
+// (kHoverTProp, stored as permille) and back, about 120 ms each way, and the paint code blends between
+// the normal and the hovered colour with it (kuro_ui::mix).
+static const wchar_t* const kHoverProp = L"KuroCatHover";
+static const wchar_t* const kHoverTrackedProp = L"KuroCatHoverTracked";
+static const wchar_t* const kHoverTProp = L"KuroCatHoverT";
+constexpr UINT_PTR kHoverTimer = 0x4B43;   // timer id inside a control ('KC')
+
+// 0 when not hovered, 1 when fully hovered, and moving in between while a transition runs.
+static float hoverAmount(HWND h) {
+    return (float)(INT_PTR)GetPropW(h, kHoverTProp) / 1000.0f;
+}
+
+// One animation step on the control's timer. Returns true when it handled the message.
+static bool stepHoverAnimation(HWND h, UINT msg, WPARAM wp) {
+    if (msg != WM_TIMER || wp != kHoverTimer) return false;
+    const int target = GetPropW(h, kHoverProp) ? 1000 : 0;
+    int t = (int)(INT_PTR)GetPropW(h, kHoverTProp);
+    t += (target - t) * 34 / 100;              // eases out: large steps first
+    if (std::abs(target - t) < 40) t = target;
+    SetPropW(h, kHoverTProp, (HANDLE)(INT_PTR)t);
+    if (t == target) KillTimer(h, kHoverTimer);
+    InvalidateRect(h, nullptr, FALSE);
+    return true;
+}
+
+// Whether a pointer at `pt` (control coordinates) is over the part of the control that reacts to it:
+// the whole control, unless `active` narrows it. It decides the hover state and the hand cursor.
+static bool overActivePart(HWND h, const RECT* active, POINT pt) {
+    RECT rc = {};
+    GetClientRect(h, &rc);
+    if (active) rc = *active;
+    return PtInRect(&rc, pt) != FALSE;
+}
+
+// The drop-downs of the settings window, to find the one whose list is open.
+static std::vector<HWND> g_settingsDropDowns;
+
+// The drop-down next to `control` (a control of the same window) whose list is open, if any.
+static HWND openDropDownNextTo(HWND control) {
+    const HWND parent = control ? GetParent(control) : nullptr;
+    if (!parent) return nullptr;
+    for (HWND c : g_settingsDropDowns) {
+        if (c && IsWindow(c) && GetParent(c) == parent && SendMessageW(c, CB_GETDROPPEDSTATE, 0, 0) != 0) return c;
+    }
+    return nullptr;
+}
+
+// Common part of every hover-aware subclass: pointer tracking, the transition timer and the hand cursor.
+// `active` narrows the part of the control that reacts to the pointer (client coordinates); by default
+// it is the whole control. Returns true when the message is fully handled.
+static bool handleHoverMessages(HWND h, UINT msg, WPARAM wp, LPARAM lp, const RECT* active = nullptr) {
+    if (msg == WM_MOUSEMOVE) {
+        if (!GetPropW(h, kHoverTrackedProp)) {
+            SetPropW(h, kHoverTrackedProp, (HANDLE)(INT_PTR)1);
+            TRACKMOUSEEVENT tme = { sizeof(tme), TME_LEAVE, h, 0 };
+            TrackMouseEvent(&tme);
+        }
+        // The flag follows the position this message reports: while a control has the pointer captured
+        // (a pressed button) it also hears moves made outside itself.
+        POINT pt = { (short)LOWORD(lp), (short)HIWORD(lp) };
+        const bool inside = overActivePart(h, active, pt);
+        if (inside != (GetPropW(h, kHoverProp) != nullptr)) {
+            if (inside) SetPropW(h, kHoverProp, (HANDLE)(INT_PTR)1);
+            else RemovePropW(h, kHoverProp);
+            SetTimer(h, kHoverTimer, 16, nullptr);
+        }
+        return false;                           // the control still wants the move
+    }
+    if (msg == WM_MOUSELEAVE) {
+        RemovePropW(h, kHoverTrackedProp);
+        if (RemovePropW(h, kHoverProp)) SetTimer(h, kHoverTimer, 16, nullptr);
+        return true;
+    }
+    if (stepHoverAnimation(h, msg, wp)) return true;
+    if (msg == WM_SETCURSOR && IsWindowEnabled(h)) {
+        // WM_SETCURSOR carries no position (its lParam holds the hit-test code and the mouse message),
+        // so the pointer is asked for. The hand shows only over the part of the control that reacts to
+        // the pointer; elsewhere the control's own cursor applies.
+        if (HWND open = openDropDownNextTo(h); open && open != h) {
+            // While a list is open nothing else takes the pointer: a click anywhere else only closes the
+            // list. (The list normally holds the mouse, and nobody is asked about the cursor then; this
+            // is for a window that is not in the foreground, where the list does not get the mouse.)
+            SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+            return true;
+        }
+        POINT pt = {};
+        GetCursorPos(&pt);
+        ScreenToClient(h, &pt);
+        if (!overActivePart(h, active, pt)) return false;
+        SetCursor(LoadCursorW(nullptr, IDC_HAND));
+        return true;
+    }
+    return false;
+}
+
+// What a subclass answers once handleHoverMessages() has dealt with a message: for WM_SETCURSOR that is
+// TRUE ("the cursor is set, process it no further"), for the other messages 0.
+static LRESULT hoverAnswer(UINT msg) { return msg == WM_SETCURSOR ? TRUE : 0; }
+
+// Subclass for controls whose painting already happens elsewhere and only needs the hover state:
+// the owner-drawn buttons and tabs (painted by WM_DRAWITEM in settingsWndProc).
+static LRESULT CALLBACK hoverWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    const WNDPROC base = (WNDPROC)GetPropW(h, kBaseProcProp);
+    if (handleHoverMessages(h, msg, wp, lp)) return hoverAnswer(msg);
+    if (msg == WM_ERASEBKGND) return 1;   // WM_DRAWITEM paints the whole item; erasing first would flash
+    if (msg == WM_NCDESTROY && base) SetWindowLongPtrW(h, GWLP_WNDPROC, (LONG_PTR)base);
+    return base ? CallWindowProcW(base, h, msg, wp, lp) : DefWindowProcW(h, msg, wp, lp);
+}
+
+// The type (the BS_* part of the style) of a window of the "Button" class, or -1 for any other window.
+static int buttonType(HWND h) {
+    wchar_t cls[16] = {};
+    GetClassNameW(h, cls, 16);
+    if (wcscmp(cls, L"Button") != 0) return -1;
+    return (int)(GetWindowLongPtrW(h, GWL_STYLE) & BS_TYPEMASK);
+}
+
+// --- Toggle switch -----------------------------------------------------------------------------------
+// A check box (BS_AUTOCHECKBOX / BS_CHECKBOX) keeps all of its behaviour (click, Space, focus, BN_CLICKED,
+// BM_GETCHECK and its accessible check-box role) and only changes appearance: a label and a switch.
+
+static bool isSwitchControl(HWND h) {
+    const int type = buttonType(h);
+    return type == BS_CHECKBOX || type == BS_AUTOCHECKBOX;
+}
+
+static float labelWidthPx(HDC dc, HFONT font, const wchar_t* text) {
+    HGDIOBJ oldF = font ? SelectObject(dc, font) : nullptr;
+    SIZE ext = {};
+    const bool ok = GetTextExtentPoint32W(dc, text, (int)wcslen(text), &ext) != FALSE;
+    if (oldF) SelectObject(dc, oldF);
+    return ok ? (float)ext.cx : 0.0f;
+}
+
+// Each switch remembers where its label starts and where the switch itself sits, in window pixels
+// (see measureSwitchColumns).
+static const wchar_t* const kSwitchXProp = L"KuroCatSwitchX";
+static const wchar_t* const kSwitchLabelXProp = L"KuroCatSwitchLabelX";
+
+constexpr float kSwitchW = 30.0f;             // design px
+constexpr float kSwitchH = 18.0f;
+constexpr float kSwitchGap = 6.0f;            // label area to switch
+constexpr float kSwitchSlack = 2.0f;          // measuring and drawing a label can differ by a pixel or two
+constexpr float kSwitchMinColumnGap = 20.0f;  // kept between the two columns when labels are long
+
+// Works out, for every switch of the settings window, where its label starts and where the switch sits.
+// The labels of a column all start at the column's left edge and its switches share one vertical line.
+//  * Tabs with several switch rows line their columns up across all tabs: a column is as wide as its
+//    longest label (over those tabs) plus gap plus switch, within what its cells offer and so that the
+//    two columns keep a minimum distance; the left column is flush left, the right one flush right.
+//  * A tab with a single switch per column has nothing to line up with: each of its two groups (label
+//    plus switch) is only as wide as its own label, the left group flush left and the right group flush right.
+//  * A switch on a row that reaches across both columns (under a wide drop-down) is a group of its own
+//    as well: the label at the row's left edge, the switch right after it.
+static void measureSwitchColumns(HWND win) {
+    AppState* app = g_app;
+    HDC dc = GetDC(win);
+    if (!app || !dc) return;
+    struct Item { HWND h; int col; int tab; float labelW; float cellL; float cellR; bool wide; };
+    std::vector<Item> items;
+    RECT crc = {};
+    GetClientRect(win, &crc);
+    for (HWND c = GetWindow(win, GW_CHILD); c; c = GetWindow(c, GW_HWNDNEXT)) {
+        if (!isSwitchControl(c)) continue;
+        Item it = {};
+        it.h = c;
+        it.tab = -1;
+        for (int t = 0; it.tab < 0 && t < 3; ++t) {
+            if (std::find(app->settingsTabCtrls[t].begin(), app->settingsTabCtrls[t].end(), c) != app->settingsTabCtrls[t].end()) it.tab = t;
+        }
+        RECT cr = {};
+        GetWindowRect(c, &cr);
+        MapWindowPoints(nullptr, win, (POINT*)&cr, 2);
+        wchar_t txt[128] = {};
+        GetWindowTextW(c, txt, 127);
+        it.col = (cr.left * 2 >= crc.right) ? 1 : 0;
+        it.cellL = (float)cr.left;
+        it.cellR = (float)cr.right;
+        // A row of its own that reaches across both columns (a switch under a wide drop-down): more
+        // than 60 % of the window wide.
+        it.wide = (cr.right - cr.left) * 10 > (crc.right - crc.left) * 6;
+        it.labelW = labelWidthPx(dc, app->settingsFont, txt);
+        items.push_back(it);
+    }
+    ReleaseDC(win, dc);
+    if (items.empty()) return;
+
+    int perTab[3][2] = {};
+    for (const Item& it : items) if (it.tab >= 0 && !it.wide) ++perTab[it.tab][it.col];
+    auto hugs = [&perTab](const Item& it) { return it.wide || (it.tab >= 0 && perTab[it.tab][0] <= 1 && perTab[it.tab][1] <= 1); };
+
+    float widest[2] = {0.0f, 0.0f};
+    float colL = 1e9f, colR = 0.0f, rightCellL = 1e9f;   // rightCellL: left edge of the right column's cells
+    for (const Item& it : items) {
+        if (hugs(it)) continue;
+        widest[it.col] = std::max(widest[it.col], it.labelW);
+        colL = std::min(colL, it.cellL);
+        colR = std::max(colR, it.cellR);
+        if (it.col == 1) rightCellL = std::min(rightCellL, it.cellL);
+    }
+    const float k = kuro_ui::scale();
+    const float gap = kSwitchGap * k, sw = kSwitchW * k, slack = kSwitchSlack * k;
+    // Label area of each column: what its longest label needs. The right column's labels cannot start
+    // left of its cells, and together the two groups have to leave a minimum gap between the columns;
+    // what a column does not need stays free between the columns. A wider label gets an ellipsis.
+    const float need0 = widest[0] + slack, need1 = widest[1] + slack;
+    const float areaR = std::max(0.0f, std::min({ need1, colR - rightCellL - gap - sw }));
+    const float areaL = std::max(0.0f, std::min({ need0, colR - colL - kSwitchMinColumnGap * k - gap - sw - (areaR + gap + sw) }));
+    const float area[2] = { areaL, areaR };
+
+    for (const Item& it : items) {
+        const bool hug = hugs(it);
+        const float left = hug ? it.cellL : colL;    // where this column's labels start
+        const float right = hug ? it.cellR : colR;   // where this column's switches end
+        const float a = hug ? (it.labelW + slack) : area[it.col];
+        float switchX = right - sw;                  // right column: flush right
+        float labelX = left;                         // left column: flush left
+        if (it.col == 0) switchX = left + a + gap;
+        else labelX = switchX - gap - a;
+        // A cell narrower than its column keeps both inside itself.
+        labelX = std::max(labelX, it.cellL);
+        switchX = std::clamp(switchX, it.cellL, std::max(it.cellL, it.cellR - sw));
+        SetPropW(it.h, kSwitchXProp, (HANDLE)(INT_PTR)std::lround(switchX));
+        SetPropW(it.h, kSwitchLabelXProp, (HANDLE)(INT_PTR)std::lround(labelX));
+    }
+}
+
+// Where the pill of this switch starts (sx) and where its label starts, in control pixels. They are
+// what measureSwitchColumns() worked out; without a measurement the pill sits at the cell's right
+// edge, after its label.
+static void switchColumns(HWND h, float w, float& sx, float& labelX) {
+    const float k = kuro_ui::scale();
+    const float sw = kSwitchW * k, gap = kSwitchGap * k;
+    float cellLeft = 0.0f;   // this cell's left edge in the window: the measured positions are window pixels
+    if (HWND parent = GetParent(h)) {
+        POINT at = {};
+        MapWindowPoints(h, parent, &at, 1);
+        cellLeft = (float)at.x;
+    }
+    sx = w - sw;
+    labelX = 0.0f;
+    if (HANDLE px = GetPropW(h, kSwitchXProp)) {
+        sx = (float)(INT_PTR)px - cellLeft;
+        labelX = (float)(INT_PTR)GetPropW(h, kSwitchLabelXProp) - cellLeft;
+    }
+    sx = std::clamp(sx, 0.0f, std::max(0.0f, w - sw));
+    labelX = std::clamp(labelX, 0.0f, std::max(0.0f, sx - gap));
+}
+
+// The pill itself in control pixels: the part of a switch that reacts to the pointer (hover, hand
+// cursor, click). The label beside it does not and behaves like the empty
+// window behind it.
+static RECT switchPillRect(HWND h) {
+    RECT r = {};
+    GetClientRect(h, &r);
+    const float k = kuro_ui::scale();
+    float sx = 0.0f, labelX = 0.0f;
+    switchColumns(h, (float)(r.right - r.left), sx, labelX);
+    const float sh = kSwitchH * k, sy = ((float)(r.bottom - r.top) - sh) * 0.5f;
+    return { (LONG)std::floor(sx), (LONG)std::floor(sy), (LONG)std::ceil(sx + kSwitchW * k), (LONG)std::ceil(sy + sh) };
+}
+
+static void drawSwitch(HWND h) {
+    PAINTSTRUCT ps = {};
+    HDC dc = BeginPaint(h, &ps);
+    AppState* app = g_app;
+    if (app) {
+        const bool dk = app->settingsDark;
+        const float k = kuro_ui::scale();
+        RECT r = {};
+        GetClientRect(h, &r);
+        const float w = (float)(r.right - r.left), hgt = (float)(r.bottom - r.top);
+        const bool on = SendMessageW(h, BM_GETCHECK, 0, 0) == BST_CHECKED;
+        const bool enabled = IsWindowEnabled(h) != FALSE;
+
+        Offscreen buffer(dc, (int)std::lround(w), (int)std::lround(hgt));
+        kuro_ui::paintCard(buffer.mem, r);
+        Gdiplus::Graphics g(buffer.mem);
+        g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+
+        wchar_t txt[128] = {};
+        GetWindowTextW(h, txt, 127);
+
+        const float sw = kSwitchW * k, sh = kSwitchH * k, gap = kSwitchGap * k;
+        // Switch and label start where measureSwitchColumns() put them for this control.
+        float sx = 0.0f, labelX = 0.0f;
+        switchColumns(h, w, sx, labelX);
+        const float sy = (hgt - sh) * 0.5f;
+        // Focus shows as a faint outline around the item (label through switch, with a little air
+        // around it, kept inside the cell). It is for the keyboard: while the pointer holds the switch
+        // pressed (the control holds the mouse then) it is not drawn, and after a click the focus has
+        // already gone to the window.
+        if (enabled && GetFocus() == h && GetCapture() != h) {
+            const float itemL = std::max(0.5f, labelX - 2.5f * k);
+            const float itemR = std::min(w - 0.5f, sx + sw + 2.5f * k);
+            Gdiplus::GraphicsPath ring;
+            addGdipRoundedRect(ring, itemL, 0.5f, itemR - itemL, hgt - 1.0f, 7.0f * k);
+            const Gdiplus::Color ringCol = kuro_ui::secondaryInk(dk);
+            Gdiplus::Pen ringPen(Gdiplus::Color(90, ringCol.GetRed(), ringCol.GetGreen(), ringCol.GetBlue()), 1.0f);
+            g.DrawPath(&ringPen, &ring);
+        }
+        // Under the pointer the track moves one step towards the text colour (the same step the primary
+        // button takes) and the knob grows a little (like the slider's core), both eased in over a
+        // moment. A disabled switch ignores it.
+        const float t = enabled ? hoverAmount(h) : 0.0f;
+        Gdiplus::Color trackCol = on ? kuro_ui::mix(kuro_ui::accent(dk), kuro_ui::accentHover(dk), t)
+                                     : kuro_ui::mix(kuro_ui::switchOff(dk), kuro_ui::switchOffHover(dk), t);
+        Gdiplus::Color knobCol = on ? kuro_ui::accentForeground(dk) : Gdiplus::Color(255, 255, 255, 255);
+        if (!enabled) {
+            trackCol = Gdiplus::Color(115, trackCol.GetRed(), trackCol.GetGreen(), trackCol.GetBlue());
+            knobCol = Gdiplus::Color(185, knobCol.GetRed(), knobCol.GetGreen(), knobCol.GetBlue());
+        }
+        Gdiplus::GraphicsPath track;
+        addGdipRoundedRect(track, sx + 0.5f, sy + 0.5f, sw - 1.0f, sh - 1.0f, sh * 0.5f);
+        Gdiplus::SolidBrush trackBr(trackCol);
+        g.FillPath(&trackBr, &track);
+        const float d = (sh - 4.0f * k) + 2.0f * k * t;
+        const float inset = (sh - d) * 0.5f;
+        Gdiplus::SolidBrush knobBr(knobCol);
+        g.FillEllipse(&knobBr, on ? (sx + sw - d - inset) : (sx + inset), sy + inset, d, d);
+
+        // The label starts at the column's left edge and ends before the switch.
+        g.Flush();   // GDI+ draws in batches: settle the canvas before GDI draws on it and it is copied over
+        RECT trc = { (LONG)labelX, r.top, (LONG)(sx - gap), r.bottom };
+        kuro_ui::drawLabel(buffer.mem, app->settingsFont, txt, trc, (enabled ? kuro_ui::ink(dk) : kuro_ui::disabledText(dk)).ToCOLORREF());
+        buffer.copyTo(0, 0);
+    }
+    EndPaint(h, &ps);
+}
+
+static LRESULT CALLBACK switchWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    const WNDPROC base = (WNDPROC)GetPropW(h, kBaseProcProp);
+    auto switchFocusToWindow = [h] {
+        if (GetFocus() == h) {
+            if (HWND parent = GetParent(h)) SetFocus(parent);
+        }
+    };
+    // Only the pill reacts to the pointer: hover, hand cursor, click. The label beside it behaves like
+    // the empty window behind it, so a click there is handed on to the window.
+    const bool aboutThePointer = msg == WM_MOUSEMOVE || msg == WM_SETCURSOR || msg == WM_LBUTTONDOWN
+                              || msg == WM_LBUTTONUP || msg == WM_LBUTTONDBLCLK;
+    RECT pill = {};
+    if (aboutThePointer) pill = switchPillRect(h);
+    if (handleHoverMessages(h, msg, wp, lp, &pill)) return hoverAnswer(msg);
+    switch (msg) {
+        case WM_PAINT:
+            drawSwitch(h);
+            return 0;
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_MOUSEMOVE:
+            // While the switch is pressed it holds the pointer and hears every move. The stock control
+            // would draw its own box on these moves, in its own old style, over the label; it is not told
+            // about them. Whether the release toggles is decided here anyway, by where it is made.
+            if (GetCapture() == h) return 0;
+            break;
+        case WM_LBUTTONDOWN:
+        case WM_LBUTTONDBLCLK: {
+            POINT pt = { (short)LOWORD(lp), (short)HIWORD(lp) };
+            if (!PtInRect(&pill, pt)) {
+                // A click on the label is a click on the window behind it (in that window's coordinates).
+                if (HWND parent = GetParent(h)) {
+                    ClientToScreen(h, &pt);
+                    ScreenToClient(parent, &pt);
+                    SendMessageW(parent, msg, wp, MAKELPARAM(pt.x, pt.y));
+                }
+                return 0;
+            }
+            // Pressed, the stock control paints its own box at once: the switch is painted over it in
+            // the same step. (The focus mark is not drawn while the switch is pressed, see drawSwitch.)
+            const LRESULT res = base ? CallWindowProcW(base, h, msg, wp, lp) : DefWindowProcW(h, msg, wp, lp);
+            RedrawWindow(h, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+            return res;
+        }
+        case WM_LBUTTONUP: {
+            // A press that began on the pill but ends on the label does not toggle. A click (press and
+            // release on the pill) toggles and leaves the focus with the window:
+            // the focus mark does not stay on the switch and its label after a click with the mouse.
+            POINT pt = { (short)LOWORD(lp), (short)HIWORD(lp) };
+            if (!PtInRect(&pill, pt)) {
+                if (GetCapture() == h) ReleaseCapture();   // the control drops its pressed state
+                switchFocusToWindow();
+                RedrawWindow(h, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+                return 0;
+            }
+            const LRESULT res = base ? CallWindowProcW(base, h, msg, wp, lp) : DefWindowProcW(h, msg, wp, lp);
+            switchFocusToWindow();
+            RedrawWindow(h, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+            return res;
+        }
+        case WM_CAPTURECHANGED:
+            // The press ended some other way (another window took the mouse, for instance): whatever was
+            // pressed is dropped, and the focus, which the press had given the control, goes back too.
+            switchFocusToWindow();
+            RedrawWindow(h, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+            break;
+        case BM_SETCHECK:
+        case WM_ENABLE:
+        case WM_SETFOCUS:
+        case WM_KILLFOCUS: {
+            // The control keeps its state machine; only the repaint is ours.
+            const LRESULT res = base ? CallWindowProcW(base, h, msg, wp, lp) : DefWindowProcW(h, msg, wp, lp);
+            InvalidateRect(h, nullptr, FALSE);
+            return res;
+        }
+        case WM_NCDESTROY:
+            if (base) SetWindowLongPtrW(h, GWLP_WNDPROC, (LONG_PTR)base);
+            break;
+    }
+    return base ? CallWindowProcW(base, h, msg, wp, lp) : DefWindowProcW(h, msg, wp, lp);
+}
+
+// --- Slider -----------------------------------------------------------------------------------------
+// Replaces the two stock scroll bars (scale, rotation). It notifies its owner exactly like a scroll bar
+// does (WM_HSCROLL with SB_LINELEFT / SB_PAGERIGHT / SB_THUMBTRACK..., position in the high word) and,
+// like a scroll bar, never moves on its own: the owner clamps and writes the position back with kSetPos.
+namespace kuro_slider {
+constexpr const wchar_t* kClass = L"KuroCatSliderClass";
+constexpr UINT kGetPos = WM_USER + 101;      // -> position
+constexpr UINT kSetPos = WM_USER + 102;      // wParam = position (clamped to the range), redraws
+constexpr UINT kSetRange = WM_USER + 103;    // wParam = minimum, lParam = maximum
+constexpr UINT kGetRange = WM_USER + 104;    // -> MAKELRESULT(minimum, maximum)
+
+struct State {
+    int lo = 0, hi = 100, pos = 0;
+    bool dragging = false;
+    int grab = 0;   // pointer offset from the thumb centre while dragging
+};
+
+inline int getPos(HWND h) { return (int)SendMessageW(h, kGetPos, 0, 0); }
+inline void setPos(HWND h, int pos) { SendMessageW(h, kSetPos, (WPARAM)(INT_PTR)pos, 0); }
+inline void setRange(HWND h, int lo, int hi) { SendMessageW(h, kSetRange, (WPARAM)(INT_PTR)lo, (LPARAM)(INT_PTR)hi); }
+inline void getRange(HWND h, int& lo, int& hi) {
+    const LRESULT r = SendMessageW(h, kGetRange, 0, 0);
+    lo = (short)LOWORD(r);
+    hi = (short)HIWORD(r);
+}
+
+inline float radius() { return 8.0f * kuro_ui::scale(); }
+inline float trackSpan(float w) { return std::max(1.0f, w - 2.0f * radius()); }
+inline float centreX(const State& s, float w, int pos) {
+    const float t = (s.hi > s.lo) ? (float)(pos - s.lo) / (float)(s.hi - s.lo) : 0.0f;
+    return radius() + t * trackSpan(w);
+}
+inline int posAt(const State& s, float w, float x) {
+    const float t = std::clamp((x - radius()) / trackSpan(w), 0.0f, 1.0f);
+    return s.lo + (int)std::lround(t * (float)(s.hi - s.lo));
+}
+inline void notify(HWND h, UINT code, int pos) {
+    SendMessageW(GetParent(h), WM_HSCROLL, MAKEWPARAM(code, (WORD)(short)pos), (LPARAM)h);
+}
+inline float pointerX(LPARAM lp) { return (float)(short)LOWORD(lp); }
+inline float width(HWND h) {
+    RECT r = {};
+    GetClientRect(h, &r);
+    return (float)(r.right - r.left);
+}
+
+// Thin track with the part left of the thumb in the accent colour; round thumb with a small core
+// that grows while hovered or dragged.
+inline void paint(HWND h, HDC dc) {
+    RECT r = {};
+    GetClientRect(h, &r);
+    const State* s = (const State*)GetWindowLongPtrW(h, GWLP_USERDATA);
+    const bool dk = kuro_ui::isDark();
+    const float k = kuro_ui::scale();
+    const float w = (float)(r.right - r.left), hgt = (float)(r.bottom - r.top), cy = std::round(hgt * 0.5f);
+    const float rad = radius();
+    const float cx = s ? centreX(*s, w, s->pos) : rad;
+    // Hover eases in and out (see handleHoverMessages); while dragged the live look shows at once.
+    const float live = std::max(hoverAmount(h), s && s->dragging ? 1.0f : 0.0f);
+
+    Offscreen buffer(dc, (int)std::lround(w), (int)std::lround(hgt));
+    kuro_ui::paintCard(buffer.mem, r);
+    Gdiplus::Graphics g(buffer.mem);
+    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+
+    Gdiplus::Pen trackPen(kuro_ui::mix(kuro_ui::switchOff(dk), kuro_ui::secondaryInk(dk), live), 4.0f * k);
+    trackPen.SetStartCap(Gdiplus::LineCapRound);
+    trackPen.SetEndCap(Gdiplus::LineCapRound);
+    g.DrawLine(&trackPen, rad, cy, w - rad, cy);
+    Gdiplus::Pen done(kuro_ui::accent(dk), 4.0f * k);
+    done.SetStartCap(Gdiplus::LineCapRound);
+    done.SetEndCap(Gdiplus::LineCapRound);
+    g.DrawLine(&done, rad, cy, cx, cy);
+
+    Gdiplus::SolidBrush thumb(kuro_ui::accent(dk));
+    g.FillEllipse(&thumb, cx - rad, cy - rad, rad * 2.0f, rad * 2.0f);
+    Gdiplus::SolidBrush core(kuro_ui::accentForeground(dk));
+    const float ir = (2.5f + 0.5f * live) * k;
+    g.FillEllipse(&core, cx - ir, cy - ir, ir * 2.0f, ir * 2.0f);
+    g.Flush();   // GDI+ draws in batches: settle the canvas before it is copied over
+    buffer.copyTo(0, 0);
+}
+
+inline LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    State* s = (State*)GetWindowLongPtrW(h, GWLP_USERDATA);
+    if (handleHoverMessages(h, msg, wp, lp)) return hoverAnswer(msg);
+    switch (msg) {
+        case WM_NCCREATE:
+            s = new State();
+            SetWindowLongPtrW(h, GWLP_USERDATA, (LONG_PTR)s);
+            break;
+        case WM_NCDESTROY:
+            delete s;
+            SetWindowLongPtrW(h, GWLP_USERDATA, 0);
+            return 0;
+        case WM_SETFOCUS:
+        case WM_KILLFOCUS:
+            InvalidateRect(h, nullptr, FALSE);
+            return 0;
+        case WM_PAINT: {
+            PAINTSTRUCT ps = {};
+            HDC dc = BeginPaint(h, &ps);
+            paint(h, dc);
+            if (GetFocus() == h) { RECT focus{}; GetClientRect(h, &focus); InflateRect(&focus, -1, -1); DrawFocusRect(dc, &focus); }
+            EndPaint(h, &ps);
+            return 0;
+        }
+        case WM_ERASEBKGND:
+            return 1;
+        case kGetPos:
+            return (LRESULT)(s ? s->pos : 0);
+        case kGetRange:
+            return s ? MAKELRESULT((WORD)(short)s->lo, (WORD)(short)s->hi) : 0;
+        case kSetPos:
+            if (s) {
+                const int p = std::clamp((int)(INT_PTR)wp, s->lo, s->hi);
+                if (p != s->pos) {
+                    s->pos = p;
+                    InvalidateRect(h, nullptr, FALSE);
+                }
+            }
+            return 0;
+        case kSetRange:
+            if (s) {
+                s->lo = (int)(INT_PTR)wp;
+                s->hi = std::max(s->lo, (int)(INT_PTR)lp);
+                s->pos = std::clamp(s->pos, s->lo, s->hi);
+                InvalidateRect(h, nullptr, FALSE);
+            }
+            return 0;
+        case WM_MOUSEMOVE:
+            if (s && s->dragging) {
+                const int p = posAt(*s, width(h), pointerX(lp) - (float)s->grab);
+                if (p != s->pos) notify(h, SB_THUMBTRACK, p);
+            }
+            return 0;
+        case WM_LBUTTONDOWN: {
+            if (!s) return 0;
+            SetFocus(h);
+            SetCapture(h);
+            s->dragging = true;
+            const float w = width(h), x = pointerX(lp), cx = centreX(*s, w, s->pos);
+            if (std::fabs(x - cx) <= radius()) {
+                s->grab = (int)std::lround(x - cx);
+            } else {
+                // Clicked on the track: jump there, then keep dragging.
+                s->grab = 0;
+                notify(h, SB_THUMBTRACK, posAt(*s, w, x));
+            }
+            return 0;
+        }
+        case WM_LBUTTONUP:
+            if (s && s->dragging) {
+                s->dragging = false;
+                if (GetCapture() == h) ReleaseCapture();
+                notify(h, SB_THUMBPOSITION, s->pos);
+            }
+            return 0;
+        case WM_CAPTURECHANGED:
+            if (s) {
+                s->dragging = false;
+                InvalidateRect(h, nullptr, FALSE);
+            }
+            return 0;
+        case WM_MOUSEWHEEL:
+            if (s) notify(h, ((short)HIWORD(wp) >= 0) ? SB_LINELEFT : SB_LINERIGHT, s->pos);
+            return 0;
+        case WM_KEYDOWN:
+            if (!s) return 0;
+            switch (wp) {
+                case VK_LEFT:  notify(h, SB_LINELEFT, s->pos); return 0;
+                case VK_RIGHT: notify(h, SB_LINERIGHT, s->pos); return 0;
+                case VK_PRIOR: notify(h, SB_PAGELEFT, s->pos); return 0;
+                case VK_NEXT:  notify(h, SB_PAGERIGHT, s->pos); return 0;
+                case VK_HOME:  notify(h, SB_THUMBTRACK, s->lo); return 0;
+                case VK_END:   notify(h, SB_THUMBTRACK, s->hi); return 0;
+            }
+            break;
+    }
+    return DefWindowProcW(h, msg, wp, lp);
+}
+
+inline void ensureClass() {
+    static bool tried = false;
+    if (tried) return;
+    tried = true;
+    WNDCLASSEXW wc = {};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = proc;
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.hCursor = LoadCursorW(nullptr, IDC_HAND);
+    wc.lpszClassName = kClass;
+    RegisterClassExW(&wc);
+}
+} // namespace kuro_slider
+
+// --- Drop-down list frame ----------------------------------------------------------------------------
+// The pop-up list of a drop-down gets a hairline in the theme's border colour and a soft shadow instead
+// of the raised system frame. The items themselves are painted by WM_DRAWITEM in settingsWndProc.
+// The list is not a child window of its drop-down, so each list keeps a note of which one it belongs to.
+static const wchar_t* const kComboProp = L"KuroCatCombo";
+
+// After a click closed the list: the click made on the drop-down's own field, the one that chose a
+// row, or the one made elsewhere. All of them leave the drop-down without the focus, as a click on
+// empty space does; with the keyboard the focus stays where it is. Then the
+// cursor is settled for where the pointer is now.
+static void listClosedByClick(HWND list) {
+    const HWND combo = (HWND)GetPropW(list, kComboProp);   // the list is not a child of its drop-down
+    if (!combo) return;
+    if (SendMessageW(combo, CB_GETDROPPEDSTATE, 0, 0) != 0) return;   // still open
+    if (GetFocus() == combo) {
+        if (HWND owner = GetParent(combo)) SetFocus(owner);
+    }
+    // The cursor was the list's while the list held the mouse. The pointer has not moved since and
+    // nobody asks for a cursor until it does: ask the window under the pointer now, as a mouse move
+    // would (only a window of this program; elsewhere the ordinary pointer).
+    POINT cursor = {};
+    GetCursorPos(&cursor);
+    HWND under = WindowFromPoint(cursor);
+    if (under && under != list && GetCurrentThreadId() == GetWindowThreadProcessId(under, nullptr)) {
+        SendMessageW(under, WM_SETCURSOR, (WPARAM)under, MAKELPARAM(HTCLIENT, WM_MOUSEMOVE));
+    } else {
+        SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+    }
+}
+
+// Whether the hand shows while a drop-down's list is open for a pointer at `pt` (screen coordinates):
+// over the open list and over the drop-down's own field, nowhere beyond.
+static bool listHandAt(HWND list, POINT pt) {
+    RECT listRc = {}, field = {};
+    GetWindowRect(list, &listRc);
+    if (HWND combo = (HWND)GetPropW(list, kComboProp)) GetWindowRect(combo, &field);   // the whole dropped area while open
+    return PtInRect(&listRc, pt) != FALSE || (field.right > field.left && PtInRect(&field, pt));
+}
+
+static LRESULT CALLBACK comboListWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    const WNDPROC base = (WNDPROC)GetPropW(h, kBaseProcProp);
+    if (msg == WM_MOUSEMOVE) {
+        // While the list is open it holds the mouse, so every movement of the pointer reaches this
+        // window wherever the pointer is. The cursor is made to follow the pointer here, so it does not
+        // depend on which window the system asks through WM_SETCURSOR: the hand over the open list and
+        // the drop-down's field, the ordinary pointer beyond.
+        const LRESULT res = base ? CallWindowProcW(base, h, msg, wp, lp) : DefWindowProcW(h, msg, wp, lp);
+        POINT pt = {};
+        GetCursorPos(&pt);
+        SetCursor(LoadCursorW(nullptr, listHandAt(h, pt) ? IDC_HAND : IDC_ARROW));
+        return res;
+    }
+    if (msg == WM_SETCURSOR) {
+        // While the list is open it holds the pointer and is asked about the cursor wherever that is;
+        // before this was answered, the hand stayed on after the pointer had left.
+        POINT pt = {};
+        GetCursorPos(&pt);
+        SetCursor(LoadCursorW(nullptr, listHandAt(h, pt) ? IDC_HAND : IDC_ARROW));
+        return TRUE;
+    }
+    if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP) {
+        // While the list is open it holds the pointer, so the clicks that reach nothing else end here:
+        // on the drop-down's field, on a row, or anywhere beyond.
+        const LRESULT res = base ? CallWindowProcW(base, h, msg, wp, lp) : DefWindowProcW(h, msg, wp, lp);
+        listClosedByClick(h);
+        return res;
+    }
+    if (msg == WM_NCPAINT && g_app) {
+        DefWindowProcW(h, msg, wp, lp);   // validates the frame so nothing flickers
+        HDC dc = GetWindowDC(h);
+        if (dc) {
+            RECT frame = {};
+            GetWindowRect(h, &frame);
+            const POINT origin = { frame.left, frame.top };
+            RECT client = {};
+            GetClientRect(h, &client);
+            MapWindowPoints(h, nullptr, (POINT*)&client, 2);
+            OffsetRect(&frame, -origin.x, -origin.y);
+            OffsetRect(&client, -origin.x, -origin.y);
+            ExcludeClipRect(dc, frame.left + 1, frame.top + 1, frame.right - 1, frame.bottom - 1);
+            const bool dk = kuro_ui::isDark();
+            HBRUSH fill = CreateSolidBrush(kuro_ui::cardBg(dk).ToCOLORREF());
+            HBRUSH line = CreateSolidBrush(kuro_ui::border(dk).ToCOLORREF());
+            FillRect(dc, &frame, fill);
+            FrameRect(dc, &frame, line);
+            DeleteObject(fill);
+            DeleteObject(line);
+            ReleaseDC(h, dc);
+        }
+        return 0;
+    }
+    if (msg == WM_NCDESTROY && base) SetWindowLongPtrW(h, GWLP_WNDPROC, (LONG_PTR)base);
+    return base ? CallWindowProcW(base, h, msg, wp, lp) : DefWindowProcW(h, msg, wp, lp);
+}
+
+static std::wstring comboItemText(HWND combo, int index) {
+    const LRESULT len = SendMessageW(combo, CB_GETLBTEXTLEN, (WPARAM)index, 0);
+    if (len <= 0) return std::wstring();
+    std::wstring s((size_t)len + 1, L'\0');
+    SendMessageW(combo, CB_GETLBTEXT, (WPARAM)index, (LPARAM)s.data());
+    s.resize((size_t)len);
+    return s;
+}
+
+// The closed field, painted whole and offscreen: tinted background, one hairline with rounded corners,
+// the selected text, the arrow. An owner-drawn CBS_DROPDOWNLIST would draw its own raised frame and arrow
+// button and only hand the text area to WM_DRAWITEM, so the stock painting is skipped entirely (see
+// comboWndProc): a field drawn on top of it ended up inside the system chrome, and the chrome flashed
+// on screen for a moment before being covered.
+static void paintCombo(HWND h, HDC dc) {
+    AppState* app = g_app;
+    if (!app) return;
+    RECT win = {};
+    GetWindowRect(h, &win);
+    // The whole control: its window rect is the closed field (field row plus the system frame around it);
+    // the drop-down list is a separate window.
+    const float w = (float)(win.right - win.left);
+    const float hgt = (float)(win.bottom - win.top);
+    if (w <= 0.0f || hgt <= 0.0f) return;
+    const bool dk = app->settingsDark;
+    const float k = kuro_ui::scale();
+    const bool enabled = IsWindowEnabled(h) != FALSE;
+    const bool active = enabled && (GetFocus() == h || SendMessageW(h, CB_GETDROPPEDSTATE, 0, 0) != 0);
+    const float t = enabled ? hoverAmount(h) : 0.0f;   // hover eases in and out
+
+    Offscreen buffer(dc, (int)std::lround(w), (int)std::lround(hgt));
+    // The card colour goes everywhere first: it is what shows outside the field's rounded corners.
+    RECT field = { 0, 0, (LONG)std::lround(w), (LONG)std::lround(hgt) };
+    kuro_ui::paintCard(buffer.mem, field);
+
+    Gdiplus::Graphics g(buffer.mem);
+    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    Gdiplus::GraphicsPath p;
+    addGdipRoundedRect(p, 0.5f, 0.5f, w - 1.0f, hgt - 1.0f, 7.0f * k);
+    // Inside the hairline the field takes the hover tint, so the corners stay the card's colour.
+    Gdiplus::SolidBrush fieldFill(kuro_ui::mix(kuro_ui::cardBg(dk), kuro_ui::surfaceHover(dk), t));
+    g.FillPath(&fieldFill, &p);
+    // Border: firm while focused or open; otherwise it firms up a step under the pointer.
+    Gdiplus::Color lineCol = kuro_ui::mix(kuro_ui::border(dk), kuro_ui::borderHover(dk), t);
+    if (active) lineCol = kuro_ui::ink(dk);
+    Gdiplus::Pen line(lineCol, 1.0f);
+    g.DrawPath(&line, &p);
+    kuro_ui::drawChevron(g, w - 15.0f * k, hgt * 0.5f, enabled ? kuro_ui::mix(kuro_ui::secondaryInk(dk), kuro_ui::ink(dk), t) : kuro_ui::disabledText(dk));
+
+    std::wstring txt;
+    const LRESULT sel = SendMessageW(h, CB_GETCURSEL, 0, 0);
+    if (sel >= 0) txt = comboItemText(h, (int)sel);
+    RECT trc = { (LONG)std::lround(10.0f * k), 0, (LONG)std::lround(w - 26.0f * k), (LONG)std::lround(hgt) };
+    g.Flush();   // GDI+ draws in batches: settle the canvas before GDI draws on it and it is copied over
+    kuro_ui::drawLabel(buffer.mem, app->settingsFont, txt, trc, (enabled ? kuro_ui::ink(dk) : kuro_ui::disabledText(dk)).ToCOLORREF());
+    buffer.copyTo(0, 0);
+}
+
+// Paints the closed field whole, over whatever the stock control may have just drawn there.
+static void repaintComboField(HWND h) {
+    HDC dc = GetWindowDC(h);
+    if (dc) {
+        paintCombo(h, dc);
+        ReleaseDC(h, dc);
+    }
+}
+
+static LRESULT CALLBACK comboWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    const WNDPROC base = (WNDPROC)GetPropW(h, kBaseProcProp);
+    if (msg == WM_MOUSELEAVE && handleHoverMessages(h, msg, wp, lp)) {
+        // The control tracks the pointer for its own purposes: let it see the message too.
+        return base ? CallWindowProcW(base, h, msg, wp, lp) : 0;
+    }
+    if (handleHoverMessages(h, msg, wp, lp)) return hoverAnswer(msg);
+    switch (msg) {
+        case WM_PAINT: {
+            // The field is painted in one go by paintCombo(); the stock painting is skipped (see there).
+            PAINTSTRUCT ps = {};
+            BeginPaint(h, &ps);
+            EndPaint(h, &ps);
+            repaintComboField(h);
+            return 0;
+        }
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_NCPAINT: {
+            // Validate the frame without letting the stock frame be drawn, then paint the field.
+            HDC dc = GetDCEx(h, (HRGN)wp == (HRGN)1 ? nullptr : (HRGN)wp, DCX_WINDOW | DCX_INTERSECTRGN | DCX_VALIDATE | DCX_LOCKWINDOWUPDATE);
+            if (dc) ReleaseDC(h, dc);
+            repaintComboField(h);
+            return 0;
+        }
+        case WM_SETFOCUS:
+        case WM_KILLFOCUS: {
+            // The border colour depends on focus, so the field has to be repainted when focus moves.
+            const LRESULT res = base ? CallWindowProcW(base, h, msg, wp, lp) : 0;
+            InvalidateRect(h, nullptr, FALSE);
+            return res;
+        }
+        case WM_NCDESTROY:
+            if (base) SetWindowLongPtrW(h, GWLP_WNDPROC, (LONG_PTR)base);
+            break;
+    }
+    return base ? CallWindowProcW(base, h, msg, wp, lp) : DefWindowProcW(h, msg, wp, lp);
+}
+
+static void frameComboList(HWND combo) {
+    COMBOBOXINFO info = {};
+    info.cbSize = sizeof(info);
+    if (!GetComboBoxInfo(combo, &info) || !info.hwndList) return;
+    HWND list = info.hwndList;
+    SetWindowLongPtrW(list, GWL_STYLE, GetWindowLongPtrW(list, GWL_STYLE) | WS_BORDER);
+    SetWindowLongPtrW(list, GWL_EXSTYLE, GetWindowLongPtrW(list, GWL_EXSTYLE) & ~(WS_EX_CLIENTEDGE | WS_EX_WINDOWEDGE));
+    SetClassLongPtrW(list, GCL_STYLE, GetClassLongPtrW(list, GCL_STYLE) | CS_DROPSHADOW);
+    SetWindowPos(list, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    SetPropW(list, kComboProp, (HANDLE)combo);
+    subclassControl(list, comboListWndProc);
+}
+
+// Sizes a drop-down's list to what it holds: whole rows, and a scroll bar beyond a maximum. The height
+// a drop-down is created with is only the ceiling for its list (see addCtrl); the height set here is
+// the one the list opens with. Measured on this control: the list gets
+// floor((height - field - 2) / row) rows, field being the item height of the closed part.
+static void fitDropDownList(HWND combo) {
+    if (SendMessageW(combo, CB_GETDROPPEDSTATE, 0, 0) != 0) return;   // not while it is open
+    const int rows = (int)SendMessageW(combo, CB_GETCOUNT, 0, 0);
+    const int rowH = std::max(1, (int)SendMessageW(combo, CB_GETITEMHEIGHT, 0, 0));
+    const int field = (int)SendMessageW(combo, CB_GETITEMHEIGHT, (WPARAM)-1, 0);
+    const int maxRows = 8;
+    const int shown = std::clamp(rows, 1, maxRows);
+    const int height = field + shown * rowH + 2 + (rowH - 1);   // the last term: slack below one more row
+    RECT wr = {};
+    GetWindowRect(combo, &wr);
+    const int width = std::max(1L, wr.right - wr.left);
+    SetWindowPos(combo, nullptr, 0, 0, width, height, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    // Resized, a closed drop-down keeps the new height as the height of its window, which would cover
+    // the rows below it. Announcing the height of the field again makes the window go back to the
+    // closed size; the new height stays with the list (measured on this control).
+    SendMessageW(combo, CB_SETITEMHEIGHT, (WPARAM)-1, (LPARAM)field);
+}
+
+// True for a control that lies on the content card (between the tab bar and the footer line). It asks
+// for the control's real position: the rcItem an owner-drawn button gets is relative to the button
+// itself and says nothing about where the button lies.
+static bool onSettingsCard(HWND ctl) {
+    AppState* app = g_app;
+    HWND win = ctl ? GetParent(ctl) : nullptr;
+    if (!app || !win) return false;
+    RECT cr = {};
+    GetWindowRect(ctl, &cr);
+    MapWindowPoints(nullptr, win, (POINT*)&cr, 2);
+    RECT rc = {};
+    GetClientRect(win, &rc);
+    const float k = kuro_ui::scale();
+    return cr.top >= std::lround(106.0f * k) && cr.bottom <= rc.bottom - std::lround(58.0f * k);
+}
+
+// The colour behind a control of the settings window: the card, or the window colour outside it.
+static COLORREF settingsSurfaceColor(HWND ctl, bool dk) {
+    if (onSettingsCard(ctl)) return kuro_ui::cardBg(dk).ToCOLORREF();
+    return dk ? RGB(24, 24, 26) : RGB(255, 255, 255);
+}
+
+// --- Text labels --------------------------------------------------------------------------------------
+// A stock static draws in two steps: it erases its box, then draws the text. While a tab appears that
+// shows as a blink. The label keeps its text, font and accessible role and draws itself in one step.
+static void drawLabelControl(HWND h) {
+    PAINTSTRUCT ps = {};
+    HDC screen = BeginPaint(h, &ps);
+    HWND parent = GetParent(h);
+    if (parent) {
+        RECT r = {};
+        GetClientRect(h, &r);
+        Offscreen buffer(screen, r.right - r.left, r.bottom - r.top);
+        // The window says what lies behind the label and in which colour the text goes (the same
+        // WM_CTLCOLORSTATIC answer the stock control got).
+        HBRUSH bg = (HBRUSH)SendMessageW(parent, WM_CTLCOLORSTATIC, (WPARAM)buffer.mem, (LPARAM)h);
+        if (bg) FillRect(buffer.mem, &r, bg);
+        const LONG style = (LONG)GetWindowLongPtrW(h, GWL_STYLE);
+        UINT flags = DT_SINGLELINE | DT_TOP;                       // the stock label starts at the top too
+        switch (style & SS_TYPEMASK) {
+            case SS_CENTER: flags |= DT_CENTER; break;
+            case SS_RIGHT:  flags |= DT_RIGHT;  break;
+            default:        flags |= DT_LEFT;   break;
+        }
+        const DWORD ellipsis = (DWORD)style & SS_ELLIPSISMASK;
+        if (ellipsis) flags |= DT_EDITCONTROL | ((ellipsis == SS_PATHELLIPSIS) ? DT_PATH_ELLIPSIS : DT_END_ELLIPSIS);
+        if (style & SS_NOPREFIX) flags |= DT_NOPREFIX;
+        wchar_t txt[512] = {};
+        GetWindowTextW(h, txt, 511);
+        HGDIOBJ oldF = SelectObject(buffer.mem, (HGDIOBJ)SendMessageW(h, WM_GETFONT, 0, 0));
+        DrawTextW(buffer.mem, txt, -1, &r, flags);
+        if (oldF) SelectObject(buffer.mem, oldF);
+        buffer.copyTo(0, 0);
+    }
+    EndPaint(h, &ps);
+}
+
+static LRESULT CALLBACK labelWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    const WNDPROC base = (WNDPROC)GetPropW(h, kBaseProcProp);
+    switch (msg) {
+        case WM_PAINT:
+            drawLabelControl(h);
+            return 0;
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_NCDESTROY:
+            if (base) SetWindowLongPtrW(h, GWLP_WNDPROC, (LONG_PTR)base);
+            break;
+    }
+    return base ? CallWindowProcW(base, h, msg, wp, lp) : DefWindowProcW(h, msg, wp, lp);
+}
+
+// --- Applying it to the controls showSettingsWindow() just created -----------------------------------
+static HBRUSH g_settingsCardBrush = nullptr;   // background of the drop-down lists, colour of the content card
+
+static BOOL CALLBACK restyleSettingsControl(HWND h, LPARAM) {
+    if (isSwitchControl(h)) {
+        subclassControl(h, switchWndProc);
+        return TRUE;
+    }
+    if (buttonType(h) == BS_OWNERDRAW) {
+        // Buttons and tabs are painted by WM_DRAWITEM; they only need the hover flag.
+        subclassControl(h, hoverWndProc);
+        return TRUE;
+    }
+    wchar_t cls[16] = {};
+    GetClassNameW(h, cls, 16);
+    if (wcscmp(cls, L"Static") == 0) {
+        subclassControl(h, labelWndProc);
+        return TRUE;
+    }
+    if (wcscmp(cls, L"ComboBox") == 0) {
+        // The closed control is the field row plus the system frame around it. Size the row so the closed
+        // control is exactly as tall as the 24 px buttons beside it (measure the frame, so this holds at any
+        // scale); the rows of the open list get their own comfortable height.
+        const LONG buttonH = std::lround(24.0f * kuro_ui::scale());
+        SendMessageW(h, CB_SETITEMHEIGHT, (WPARAM)-1, (LPARAM)buttonH);
+        RECT wr = {};
+        GetWindowRect(h, &wr);
+        const LONG frame = std::max(0L, (wr.bottom - wr.top) - buttonH);
+        SendMessageW(h, CB_SETITEMHEIGHT, (WPARAM)-1, (LPARAM)std::max(8L, buttonH - frame));
+        SendMessageW(h, CB_SETITEMHEIGHT, 0, (LPARAM)std::lround(26.0f * kuro_ui::scale()));
+        subclassControl(h, comboWndProc);
+        SetWindowPos(h, nullptr, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        frameComboList(h);
+        fitDropDownList(h);
+        g_settingsDropDowns.push_back(h);
+    }
+    return TRUE;
+}
+
+static void restyleSettingsControls(HWND win) {
+    g_settingsDropDowns.clear();   // the window's controls are made anew every time it opens
+    EnumChildWindows(win, restyleSettingsControl, 0);
+    measureSwitchColumns(win);   // once every control exists: the columns depend on all the labels
+}
+
 namespace settings_ui {
 enum CtrlId : int {
     ID_COAT_COMBO = 2001,
@@ -2507,6 +3649,10 @@ enum CtrlId : int {
     ID_CHK_SKIN_SWAP,
     ID_TYPING_LIMB_COMBO,
     ID_TABLET_COMBO,
+    ID_KEY_SOUND_COMBO,
+    ID_KEY_SOUND_VOLUME_COMBO,
+    ID_PURR_MODE_COMBO,
+    ID_PURR_VOLUME_COMBO,
     ID_CHK_TOPMOST,
     ID_CHK_AUTOHIDE_FS,
     ID_CHK_AUTO_HEADPHONES,
@@ -2529,6 +3675,16 @@ enum CtrlId : int {
     ID_TAB_2,
     ID_HEADER_SUB
 };
+
+// Windows has no slider control in this window, so volume is a 5-step dropdown.
+static constexpr int kKeySoundVolumeSteps = 5;
+static constexpr int kKeySoundVolumeLevels[kKeySoundVolumeSteps] = {20, 40, 60, 80, 100};
+static int keySoundVolumeIndex(int volume) {
+    int best = 0;
+    for (int i = 1; i < kKeySoundVolumeSteps; ++i)
+        if (std::abs(kKeySoundVolumeLevels[i] - volume) < std::abs(kKeySoundVolumeLevels[best] - volume)) best = i;
+    return best;
+}
 
 bool isWindowsDarkMode() {
     HKEY hKey = nullptr;
@@ -2654,15 +3810,15 @@ void rebuildCombosAndSync(AppState& app) {
         SendMessageW(kbCb, CB_SETCURSEL, (WPARAM)sel, 0);
     }
 
-    // Scale & Rotation scrollbars
+    // Scale & Rotation sliders
     int scalePct = std::clamp((int)std::lround(app.settings.scale * 100.0f), 45, 250);
-    SetScrollPos(GetDlgItem(hwnd, ID_SCALE_SCROLL), SB_CTL, scalePct, TRUE);
+    kuro_slider::setPos(GetDlgItem(hwnd, ID_SCALE_SCROLL), scalePct);
     wchar_t sBuf[32] = {};
     swprintf_s(sBuf, L"%d%%", scalePct);
     SetWindowTextW(GetDlgItem(hwnd, ID_SCALE_VAL), sBuf);
 
     int rotDeg = std::clamp((int)std::lround(app.settings.rotationDeg), -180, 180);
-    SetScrollPos(GetDlgItem(hwnd, ID_ROT_SCROLL), SB_CTL, rotDeg, TRUE);
+    kuro_slider::setPos(GetDlgItem(hwnd, ID_ROT_SCROLL), rotDeg);
     wchar_t rBuf[32] = {};
     swprintf_s(rBuf, L"%d\u00B0", rotDeg);
     SetWindowTextW(GetDlgItem(hwnd, ID_ROT_VAL), rBuf);
@@ -2698,6 +3854,14 @@ void rebuildCombosAndSync(AppState& app) {
         : (app.settings.tailEasterEgg ? 2 : 3);
     SendMessageW(GetDlgItem(hwnd, ID_TYPING_LIMB_COMBO), CB_SETCURSEL, (WPARAM)limbIdx, 0);
     SendMessageW(GetDlgItem(hwnd, ID_TABLET_COMBO), CB_SETCURSEL, (WPARAM)app.settings.tabletMode, 0);
+    SendMessageW(GetDlgItem(hwnd, ID_KEY_SOUND_COMBO), CB_SETCURSEL, (WPARAM)app.settings.keySoundProfile, 0);
+    SendMessageW(GetDlgItem(hwnd, ID_KEY_SOUND_VOLUME_COMBO), CB_SETCURSEL,
+                 (WPARAM)keySoundVolumeIndex(app.settings.keySoundVolume), 0);
+    EnableWindow(GetDlgItem(hwnd, ID_KEY_SOUND_VOLUME_COMBO), app.settings.keySoundProfile != 0);
+    SendMessageW(GetDlgItem(hwnd, ID_PURR_MODE_COMBO), CB_SETCURSEL, (WPARAM)app.settings.purrMode, 0);
+    SendMessageW(GetDlgItem(hwnd, ID_PURR_VOLUME_COMBO), CB_SETCURSEL,
+                 (WPARAM)keySoundVolumeIndex(app.settings.purrVolume), 0);
+    EnableWindow(GetDlgItem(hwnd, ID_PURR_VOLUME_COMBO), app.settings.purrMode != 0);
     SendMessageW(GetDlgItem(hwnd, ID_OBS_COMBO), CB_SETCURSEL, (WPARAM)app.settings.obsCaptureMode, 0);
     SendMessageW(GetDlgItem(hwnd, ID_LANG_COMBO), CB_SETCURSEL, (WPARAM)std::clamp(app.settings.language, 0, 2), 0);
 
@@ -2708,6 +3872,9 @@ void rebuildCombosAndSync(AppState& app) {
         EnableWindow(hResetDir, SkinLibrary::isUsingCustomDir() ? TRUE : FALSE);
         InvalidateRect(hResetDir, nullptr, TRUE);
     }
+
+    // The skin and keyboard lists change in length: every list is sized to what it holds now.
+    for (HWND c : g_settingsDropDowns) fitDropDownList(c);
 
     app.settingsUpdating = false;
 }
@@ -2810,17 +3977,28 @@ void applySkinsDirectory(AppState& app, const std::wstring& dirW) {
 
 void switchSettingsTab(AppState& app, int tab) {
     app.settingsTab = std::clamp(tab, 0, 2);
+    HWND win = (app.settingsWnd && IsWindow(app.settingsWnd)) ? app.settingsWnd : nullptr;
+    // While the window is on screen its controls are shown and hidden without any repaint by the
+    // system: hiding a control made the system wipe its area at once, and the card stayed blank until
+    // the new tab's controls were drawn. Afterwards the window is repainted as a whole, in one go.
+    const UINT redraw = (win && IsWindowVisible(win)) ? SWP_NOREDRAW : 0;
     for (int t = 0; t < 3; ++t) {
-        int cmd = (t == app.settingsTab) ? SW_SHOW : SW_HIDE;
+        const UINT cmd = (t == app.settingsTab) ? SWP_SHOWWINDOW : SWP_HIDEWINDOW;
         for (HWND c : app.settingsTabCtrls[t]) {
-            if (c && IsWindow(c)) ShowWindow(c, cmd);
+            if (c && IsWindow(c)) {
+                SetWindowPos(c, nullptr, 0, 0, 0, 0, cmd | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | redraw);
+            }
         }
     }
-    if (app.settingsWnd && IsWindow(app.settingsWnd)) {
+    if (win) {
         for (int id : { settings_ui::ID_TAB_0, settings_ui::ID_TAB_1, settings_ui::ID_TAB_2 }) {
-            if (HWND tb = GetDlgItem(app.settingsWnd, id)) InvalidateRect(tb, nullptr, TRUE);
+            if (HWND tb = GetDlgItem(win, id)) InvalidateRect(tb, nullptr, redraw ? FALSE : TRUE);
         }
-        InvalidateRect(app.settingsWnd, nullptr, TRUE);
+        if (redraw) {
+            RedrawWindow(win, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+        } else {
+            InvalidateRect(win, nullptr, TRUE);
+        }
     }
 }
 
@@ -2841,16 +4019,12 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
     AppState* app = g_app;
     switch (msg) {
         case WM_ERASEBKGND:
-            if (app && app->settingsBgBrush) {
-                RECT rc = {};
-                GetClientRect(hwnd, &rc);
-                FillRect((HDC)wParam, &rc, app->settingsBgBrush);
-                return TRUE;
-            }
-            break;
+            // WM_PAINT draws the whole window in one step. Erasing first and drawing afterwards left the
+            // tab bar, the card and its border missing for a moment whenever the window repainted.
+            return 1;
         case WM_PAINT: {
             PAINTSTRUCT ps = {};
-            HDC hdc = BeginPaint(hwnd, &ps);
+            HDC screen = BeginPaint(hwnd, &ps);
             if (app) {
                 float k = app->settingsScale > 0.1f ? app->settingsScale : 1.0f;
                 auto px = [&](float v) { return v * k; };
@@ -2859,6 +4033,11 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                 GetClientRect(hwnd, &crc);
                 float cw = (float)(crc.right - crc.left);
                 float ch = (float)(crc.bottom - crc.top);
+
+                Offscreen buffer(screen, (int)cw, (int)ch);
+                HDC hdc = buffer.mem;   // everything below is drawn offscreen and copied over at the end
+                RECT all = { 0, 0, (LONG)cw, (LONG)ch };
+                if (app->settingsBgBrush) FillRect(hdc, &all, app->settingsBgBrush);
 
                 Gdiplus::Graphics g(hdc);
                 g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
@@ -2906,6 +4085,8 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                     Gdiplus::Pen divPen(dk ? Gdiplus::Color(255, 45, 45, 50) : Gdiplus::Color(255, 240, 240, 243), 1.0f);
                     g.DrawLine(&divPen, px(20), fy, cw - px(20), fy);
                 }
+                g.Flush();   // GDI+ draws in batches: settle the canvas before it is copied over
+                buffer.copyTo(0, 0);
             }
             EndPaint(hwnd, &ps);
             return 0;
@@ -2924,16 +4105,28 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                 } else {
                     SetTextColor(hdc, app->settingsDark ? RGB(245, 245, 247) : RGB(19, 19, 22));
                 }
-                return (LRESULT)app->settingsBgBrush;
+                // A label fills its box with this brush before drawing its text. Labels on the content
+                // card take the card's colour: in dark mode the window background is darker than the
+                // card, and the box would show. The header labels keep the window colour.
+                const bool onCard = ctl && g_settingsCardBrush && onSettingsCard(ctl);
+                return (LRESULT)(onCard ? g_settingsCardBrush : app->settingsBgBrush);
+            }
+            break;
+        case WM_CTLCOLORLISTBOX:
+            // Background of the open drop-down lists (their items are painted over it in WM_DRAWITEM).
+            if (app && g_settingsCardBrush) {
+                SetBkColor((HDC)wParam, kuro_ui::cardBg(app->settingsDark).ToCOLORREF());
+                SetTextColor((HDC)wParam, kuro_ui::ink(app->settingsDark).ToCOLORREF());
+                return (LRESULT)g_settingsCardBrush;
             }
             break;
         case WM_HSCROLL: {
             if (!app || app->settingsUpdating) return 0;
             HWND sb = (HWND)lParam;
             int id = GetDlgCtrlID(sb);
-            int cur = GetScrollPos(sb, SB_CTL);
+            int cur = kuro_slider::getPos(sb);
             int lo = 0, hi = 100;
-            GetScrollRange(sb, SB_CTL, &lo, &hi);
+            kuro_slider::getRange(sb, lo, hi);
             int stepSmall = (id == settings_ui::ID_ROT_SCROLL) ? 1 : 2;
             int stepPage = (id == settings_ui::ID_ROT_SCROLL) ? 15 : 10;
             switch (LOWORD(wParam)) {
@@ -2946,7 +4139,7 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                 default: return 0;
             }
             cur = std::clamp(cur, lo, hi);
-            SetScrollPos(sb, SB_CTL, cur, TRUE);
+            kuro_slider::setPos(sb, cur);
             if (id == settings_ui::ID_SCALE_SCROLL) {
                 app->settings.scale = (float)cur / 100.0f;
                 applyWindowScaleAndPosition(*app, true, true);
@@ -2957,7 +4150,7 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                 if (std::abs(cur) <= 3) cur = 0;
                 else if (std::abs(cur - 90) <= 3) cur = 90;
                 else if (std::abs(cur + 90) <= 3) cur = -90;
-                SetScrollPos(sb, SB_CTL, cur, TRUE);
+                kuro_slider::setPos(sb, cur);
                 app->settings.rotationDeg = (float)cur;
                 app->settings.saveToRegistry();
                 wchar_t buf[32] = {};
@@ -2974,17 +4167,66 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                 bool dk = app->settingsDark;
                 bool disabled = (dis->itemState & ODS_DISABLED) != 0;
                 bool pressed = (dis->itemState & ODS_SELECTED) != 0;
+                const float hoverT = disabled ? 0.0f : hoverAmount(dis->hwndItem);   // hover eases in and out
                 float k = app->settingsScale > 0.1f ? app->settingsScale : 1.0f;
 
                 RECT r = dis->rcItem;
                 float w = (float)(r.right - r.left);
                 float h = (float)(r.bottom - r.top);
 
-                // Clear item background first
-                bool isTab = (cid == ID_TAB_0 || cid == ID_TAB_1 || cid == ID_TAB_2);
-                COLORREF outerBg = isTab
-                    ? (dk ? RGB(42, 42, 46) : RGB(244, 244, 246))
-                    : (dk ? RGB(24, 24, 26) : RGB(255, 255, 255));
+                // Drop-downs: the rows of the open list are drawn here, offscreen like everything else in
+                // this window. The closed field is painted as a whole by paintCombo(). Everything below is
+                // the owner-drawn tab and button code.
+                if (dis->CtlType == ODT_COMBOBOX) {
+                    if (dis->itemState & ODS_COMBOBOXEDIT) {
+                        // The stock control asks its owner to draw the closed field at moments when it
+                        // has just wiped that field itself, in its own colours: white. That happens when
+                        // a row was chosen while the drop-down has the focus, and the wipe stayed on
+                        // screen (a white field without its text). The field is painted whole here, as
+                        // on every repaint.
+                        if (HWND combo = dis->hwndItem) RedrawWindow(combo, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+                        return TRUE;
+                    }
+                    if (dis->itemID == (UINT)-1) return TRUE;   // the list's own request above its first row
+                    // A row of the open list. Its rectangle comes in the coordinates of the list; the row
+                    // is drawn into the buffer in the buffer's own coordinates (which start at 0, 0)
+                    // and copied to where the rectangle is.
+                    const RECT cr = dis->rcItem;
+                    const float cw = (float)(cr.right - cr.left), ch = (float)(cr.bottom - cr.top);
+                    RECT local = { 0, 0, (LONG)std::lround(cw), (LONG)std::lround(ch) };
+                    Offscreen buffer(dis->hDC, (int)std::lround(cw), (int)std::lround(ch));
+                    kuro_ui::paintCard(buffer.mem, local);
+                    Gdiplus::Graphics g(buffer.mem);
+                    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+                    if (dis->itemState & ODS_SELECTED) {
+                        Gdiplus::GraphicsPath p;
+                        addGdipRoundedRect(p, 3.0f * k + 0.5f, 1.5f, cw - 6.0f * k - 1.0f, ch - 3.0f, 6.0f * k);
+                        Gdiplus::SolidBrush hot(kuro_ui::surfaceHover(dk));
+                        g.FillPath(&hot, &p);
+                    }
+                    const std::wstring txt = comboItemText(dis->hwndItem, (int)dis->itemID);
+                    RECT trc = { (LONG)std::lround(10.0f * k), 0, (LONG)std::lround(cw - 10.0f * k), local.bottom };
+                    g.Flush();   // GDI+ draws in batches: settle the canvas before GDI draws on it and it is copied over
+                    kuro_ui::drawLabel(buffer.mem, app->settingsFont, txt, trc, kuro_ui::ink(dk).ToCOLORREF());
+                    buffer.copyTo(cr.left, cr.top);
+                    return TRUE;
+                }
+
+                // Clear item background first with what lies behind the button: the tab bar's track, the
+                // card for a button on it, the window colour for the footer buttons. Its rounded corners
+                // then blend into that surface.
+                const bool isTab = (cid == ID_TAB_0 || cid == ID_TAB_1 || cid == ID_TAB_2);
+                const COLORREF outerBg = isTab ? (dk ? RGB(42, 42, 46) : RGB(244, 244, 246))
+                                               : settingsSurfaceColor(dis->hwndItem, dk);
+                // The item is drawn into a buffer and copied over in one step: clearing, shapes and text
+                // drawn straight to the screen show as a flicker on every hover repaint. (The rectangle
+                // of an owner-drawn button starts at 0, 0 of the device context it comes with.)
+                const HDC target = dis->hDC;
+                Offscreen buffer(target, (int)std::lround(w), (int)std::lround(h));
+                DRAWITEMSTRUCT onBuffer = *dis;
+                onBuffer.hDC = buffer.mem;
+                dis = &onBuffer;
+
                 HBRUSH clearBr = CreateSolidBrush(outerBg);
                 FillRect(dis->hDC, &r, clearBr);
                 DeleteObject(clearBr);
@@ -2998,15 +4240,28 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                 if (isTab) {
                     int tabIdx = (cid == ID_TAB_0) ? 0 : ((cid == ID_TAB_1) ? 1 : 2);
                     bool active = (app->settingsTab == tabIdx);
+                    const Gdiplus::Color trackCol(dk ? Gdiplus::Color(255, 42, 42, 46) : Gdiplus::Color(255, 244, 244, 246));
+                    const Gdiplus::Color pillCol(dk ? Gdiplus::Color(255, 60, 60, 66) : Gdiplus::Color(255, 255, 255, 255));
+                    const Gdiplus::Color pillBorder(dk ? Gdiplus::Color(255, 72, 72, 80) : Gdiplus::Color(220, 226, 226, 232));
                     if (active) {
                         Gdiplus::GraphicsPath p;
                         addGdipRoundedRect(p, (float)r.left + 0.5f, (float)r.top + 0.5f, w - 1.0f, h - 1.0f, 6.5f * k);
-                        Gdiplus::SolidBrush fill(dk ? Gdiplus::Color(255, 60, 60, 66) : Gdiplus::Color(255, 255, 255, 255));
-                        Gdiplus::Pen border(dk ? Gdiplus::Color(255, 72, 72, 80) : Gdiplus::Color(220, 226, 226, 232), 1.0f);
+                        Gdiplus::SolidBrush fill(pillCol);
+                        Gdiplus::Pen border(pillBorder, 1.0f);
                         g.FillPath(&fill, &p);
                         g.DrawPath(&border, &p);
                         txtCol = dk ? RGB(245, 245, 247) : RGB(19, 19, 22);
                         useBold = true;
+                    } else if (hoverT > 0.0f) {
+                        // An inactive tab rises towards the active pill under the pointer and its text darkens
+                        // from the secondary to the normal colour; both ease in and out.
+                        Gdiplus::GraphicsPath p;
+                        addGdipRoundedRect(p, (float)r.left + 0.5f, (float)r.top + 0.5f, w - 1.0f, h - 1.0f, 6.5f * k);
+                        Gdiplus::SolidBrush fill(kuro_ui::mix(trackCol, pillCol, hoverT));
+                        g.FillPath(&fill, &p);
+                        Gdiplus::Pen border(Gdiplus::Color((BYTE)std::lround(255.0f * 0.86f * hoverT), pillBorder.GetRed(), pillBorder.GetGreen(), pillBorder.GetBlue()), 1.0f);
+                        g.DrawPath(&border, &p);
+                        txtCol = kuro_ui::mix(kuro_ui::secondaryInk(dk), kuro_ui::ink(dk), hoverT).ToCOLORREF();
                     } else {
                         txtCol = dk ? RGB(152, 152, 159) : RGB(110, 110, 115);
                     }
@@ -3023,25 +4278,27 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                         txtCol = dk ? RGB(100, 100, 108) : RGB(170, 170, 178);
                     } else if (isPrimary) {
                         hasStroke = false;
-                        if (dk) {
-                            fillCol = pressed ? Gdiplus::Color(255, 210, 210, 216) : Gdiplus::Color(255, 240, 240, 243);
-                            txtCol = RGB(19, 19, 22);
-                        } else {
-                            fillCol = pressed ? Gdiplus::Color(255, 50, 50, 55) : Gdiplus::Color(255, 24, 24, 27);
-                            txtCol = RGB(255, 255, 255);
-                        }
+                        // Under the pointer the near-black button lightens by a clearly visible step;
+                        // pressing goes back towards its resting colour.
+                        fillCol = pressed ? kuro_ui::accentDown(dk)
+                                          : kuro_ui::mix(kuro_ui::accent(dk), kuro_ui::accentHover(dk), hoverT);
+                        txtCol = dk ? RGB(19, 19, 22) : RGB(255, 255, 255);
                         useBold = true;
                     } else if (isDanger) {
                         fillCol = pressed
                             ? (dk ? Gdiplus::Color(255, 76, 32, 34) : Gdiplus::Color(255, 254, 226, 226))
-                            : (dk ? Gdiplus::Color(255, 32, 32, 35) : Gdiplus::Color(255, 255, 255, 255));
-                        strokeCol = dk ? Gdiplus::Color(110, 239, 68, 68) : Gdiplus::Color(95, 220, 38, 38);
+                            : kuro_ui::mix(kuro_ui::cardBg(dk),
+                                           dk ? Gdiplus::Color(255, 58, 30, 32) : Gdiplus::Color(255, 254, 242, 242), hoverT);
+                        strokeCol = dk ? kuro_ui::mix(Gdiplus::Color(110, 239, 68, 68), Gdiplus::Color(150, 239, 68, 68), hoverT)
+                                       : kuro_ui::mix(Gdiplus::Color(95, 220, 38, 38), Gdiplus::Color(140, 220, 38, 38), hoverT);
                         txtCol = dk ? RGB(239, 68, 68) : RGB(220, 38, 38);
                     } else {
+                        // Hovering tints the button and firms the hairline; pressing goes one step further.
                         fillCol = pressed
-                            ? (dk ? Gdiplus::Color(255, 54, 54, 60) : Gdiplus::Color(255, 234, 234, 239))
-                            : (dk ? Gdiplus::Color(255, 32, 32, 35) : Gdiplus::Color(255, 255, 255, 255));
-                        strokeCol = dk ? Gdiplus::Color(255, 58, 58, 66) : Gdiplus::Color(255, 228, 228, 234);
+                            ? (dk ? Gdiplus::Color(255, 70, 70, 78) : Gdiplus::Color(255, 221, 221, 228))
+                            : kuro_ui::mix(kuro_ui::cardBg(dk), kuro_ui::surfaceHover(dk), hoverT);
+                        strokeCol = kuro_ui::mix(kuro_ui::border(dk), kuro_ui::borderHover(dk), hoverT);
+                        if (pressed) strokeCol = dk ? Gdiplus::Color(255, 120, 120, 132) : Gdiplus::Color(255, 150, 150, 162);
                         txtCol = dk ? RGB(245, 245, 247) : RGB(19, 19, 22);
                     }
 
@@ -3055,18 +4312,28 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                     }
                 }
 
+                g.Flush();   // GDI+ draws in batches: settle the canvas before GDI draws on it and it is copied over
                 SetBkMode(dis->hDC, TRANSPARENT);
                 SetTextColor(dis->hDC, txtCol);
                 HFONT f = useBold ? app->settingsBoldFont : app->settingsFont;
                 HGDIOBJ oldF = f ? SelectObject(dis->hDC, f) : nullptr;
                 wchar_t txt[128] = {};
                 GetWindowTextW(dis->hwndItem, txt, 127);
-                DrawTextW(dis->hDC, txt, -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                // A caption wider than its button (some Russian ones) ends with an ellipsis instead of
+                // spilling out over both rounded borders.
+                DrawTextW(dis->hDC, txt, -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
                 if (oldF) SelectObject(dis->hDC, oldF);
+                buffer.copyTo(r.left, r.top);
                 return TRUE;
             }
             break;
         }
+        case WM_LBUTTONDOWN:
+            // A click on empty space belongs to the window itself and leaves no control focused, so a
+            // drop-down that was clicked before does not stay with its firm border. A click on a
+            // switch's label arrives here too: only the pill of a switch reacts to the pointer.
+            SetFocus(hwnd);
+            return 0;
         case WM_COMMAND: {
             if (!app || app->settingsUpdating) return 0;
             int id = LOWORD(wParam);
@@ -3120,6 +4387,28 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                 } else if (id == ID_TABLET_COMBO && sel <= 2) {
                     app->settings.tabletMode = sel;
                     app->settings.saveToRegistry();
+                } else if (id == ID_KEY_SOUND_COMBO && sel >= 0 && sel <= 4) {
+                    app->settings.keySoundProfile = sel;
+                    app->settings.saveToRegistry();
+                    app->keySound.configure(app->settings.keySoundProfile, app->settings.keySoundVolume);
+                    app->keySound.preview();
+                    EnableWindow(GetDlgItem(hwnd, ID_KEY_SOUND_VOLUME_COMBO), sel != 0);
+                } else if (id == ID_KEY_SOUND_VOLUME_COMBO && sel >= 0 && sel < kKeySoundVolumeSteps) {
+                    app->settings.keySoundVolume = kKeySoundVolumeLevels[sel];
+                    app->settings.saveToRegistry();
+                    app->keySound.configure(app->settings.keySoundProfile, app->settings.keySoundVolume);
+                    app->keySound.preview();
+                } else if (id == ID_PURR_MODE_COMBO && sel >= 0 && sel <= 2) {
+                    app->settings.purrMode = sel;
+                    app->settings.saveToRegistry();
+                    app->keySound.configurePurr(app->settings.purrMode, app->settings.purrVolume);
+                    app->keySound.previewPurr();
+                    EnableWindow(GetDlgItem(hwnd, ID_PURR_VOLUME_COMBO), sel != 0);
+                } else if (id == ID_PURR_VOLUME_COMBO && sel >= 0 && sel < kKeySoundVolumeSteps) {
+                    app->settings.purrVolume = kKeySoundVolumeLevels[sel];
+                    app->settings.saveToRegistry();
+                    app->keySound.configurePurr(app->settings.purrMode, app->settings.purrVolume);
+                    app->keySound.previewPurr();
                 } else if (id == ID_OBS_COMBO && sel <= 2) {
                     app->settings.obsCaptureMode = sel;
                     if (sel != 1) app->settings.obsHideDesktop = false;
@@ -3306,6 +4595,7 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                 if (app->settingsTitleFont) { DeleteObject(app->settingsTitleFont); app->settingsTitleFont = nullptr; }
                 if (app->settingsSubFont) { DeleteObject(app->settingsSubFont); app->settingsSubFont = nullptr; }
                 if (app->settingsBgBrush) { DeleteObject(app->settingsBgBrush); app->settingsBgBrush = nullptr; }
+                if (g_settingsCardBrush) { DeleteObject(g_settingsCardBrush); g_settingsCardBrush = nullptr; }
             }
             return 0;
     }
@@ -3326,7 +4616,11 @@ void showSettingsWindow(AppState& app) {
         wc.cbSize = sizeof(wc);
         wc.lpfnWndProc = settingsWndProc;
         wc.hInstance = inst;
+        // The window shows the cat of the tray as its icon, in the title bar and wherever Windows lists
+        // the window. Each size is drawn at the size this display uses. They belong to the window class.
         wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        wc.hIcon = createCatIcon(GetSystemMetrics(SM_CXICON));
+        wc.hIconSm = createCatIcon(GetSystemMetrics(SM_CXSMICON));
         wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
         wc.lpszClassName = SETTINGS_WINDOW_CLASS;
         registered = RegisterClassExW(&wc) != 0;
@@ -3336,8 +4630,11 @@ void showSettingsWindow(AppState& app) {
     float dpiScale = GetDeviceCaps(screen, LOGPIXELSY) / 96.0f;
     ReleaseDC(nullptr, screen);
 
-    const int W = 520, H = 570;
-    const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU;
+    const int W = 520, H = 604;
+    // WS_CLIPCHILDREN: when the window repaints itself (a tab switch), its erasing and painting leave
+    // the controls alone. Without it the whole content was wiped first and drawn again control by
+    // control, which showed as the card going blank for a moment.
+    const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
     RECT frameRc = { 0, 0, 0, 0 };
     AdjustWindowRectEx(&frameRc, style, FALSE, 0);
     int frameW = frameRc.right - frameRc.left, frameH = frameRc.bottom - frameRc.top;
@@ -3352,6 +4649,8 @@ void showSettingsWindow(AppState& app) {
 
     app.settingsDark = settings_ui::isWindowsDarkMode();
     app.settingsBgBrush = CreateSolidBrush(app.settingsDark ? RGB(24, 24, 26) : RGB(255, 255, 255));
+    g_settingsCardBrush = CreateSolidBrush(kuro_ui::cardBg(app.settingsDark).ToCOLORREF());
+    kuro_slider::ensureClass();
     app.settingsFont = CreateFontW(-px(13), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
         DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
     app.settingsBoldFont = CreateFontW(-px(13), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
@@ -3379,6 +4678,14 @@ void showSettingsWindow(AppState& app) {
     settings_ui::applyDwmDarkTitleBar(win, app.settingsDark);
 
     auto addCtrl = [&](const wchar_t* cls, const wchar_t* txt, DWORD st, int x, int y, int w, int h, int id, HFONT font = nullptr) -> HWND {
+        // Drop-downs are owner-drawn so they can be painted in the window's style (paintCombo / WM_DRAWITEM).
+        if (wcscmp(cls, L"COMBOBOX") == 0) {
+            st |= CBS_OWNERDRAWFIXED | CBS_HASSTRINGS;
+            // The height a drop-down is created with is the ceiling for the height of its open list and
+            // cannot be raised afterwards. Every list gets the same generous ceiling (eight rows);
+            // fitDropDownList() then gives each list exactly the height its rows need.
+            h = 240;
+        }
         HWND c = CreateWindowExW(0, cls, txt, WS_CHILD | WS_VISIBLE | st,
             px(x), px(y), px(w), px(h), win, (HMENU)(INT_PTR)id, inst, nullptr);
         if (c) SendMessageW(c, WM_SETFONT, (WPARAM)(font ? font : app.settingsFont), TRUE);
@@ -3400,115 +4707,151 @@ void showSettingsWindow(AppState& app) {
     addCtrl(L"BUTTON", tr(L"\u4E92\u52A8", L"Interaction", L"Взаимодействие"), BS_OWNERDRAW | WS_TABSTOP, 181, 65, 158, 26, ID_TAB_1);
     addCtrl(L"BUTTON", tr(L"\u7CFB\u7EDF", L"System", L"Система"), BS_OWNERDRAW | WS_TABSTOP, 339, 65, 158, 26, ID_TAB_2);
 
+    // Rows. Every row of every tab is dy high, and a control h px tall is centred on the row's line,
+    // whatever it is (a 24 px button or drop-down sits at y, a 22 px switch at y + 1, a label at y + 2).
+    constexpr int dy = 38;
+    int y = 0;
+    auto mid = [&](int h) { return y + (24 - h) / 2; };
+
     // --- Tab 0: Appearance ---
     {
         const int xL = 36, xC = 120;
-        int y = 122;
-        const int dy = 42;
+        y = 122;
 
-        addTabCtrl(0, L"STATIC", tr(L"\u732B\u54AA\u76AE\u80A4", L"Cat Skin", L"Скин кота"), SS_LEFT, xL, y + 3, 80, 20, 0);
+        addTabCtrl(0, L"STATIC", tr(L"\u732B\u54AA\u76AE\u80A4", L"Cat Skin", L"Скин кота"), SS_LEFT, xL, mid(20), 80, 20, 0);
         addTabCtrl(0, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, xC, y, 246, 220, ID_COAT_COMBO);
         addTabCtrl(0, L"BUTTON", tr(L"\u6539\u540D", L"Rename", L"Переименовать"), BS_OWNERDRAW | WS_TABSTOP, 372, y, 52, 24, ID_BTN_RENAME_SKIN);
         addTabCtrl(0, L"BUTTON", tr(L"\u5220\u9664", L"Delete", L"Удалить"), BS_OWNERDRAW | WS_TABSTOP, 430, y, 54, 24, ID_BTN_DEL_SKIN);
         y += dy;
 
-        addTabCtrl(0, L"STATIC", tr(L"\u76AE\u80A4\u76EE\u5F55", L"Skins Dir", L"Папка"), SS_LEFT, xL, y + 3, 80, 20, 0);
-        addTabCtrl(0, L"STATIC", L"", SS_LEFT | SS_PATHELLIPSIS | SS_NOPREFIX, xC, y + 4, 162, 18, ID_SKINS_DIR_PATH, app.settingsSubFont);
+        addTabCtrl(0, L"STATIC", tr(L"\u76AE\u80A4\u76EE\u5F55", L"Skins Dir", L"Папка"), SS_LEFT, xL, mid(20), 80, 20, 0);
+        addTabCtrl(0, L"STATIC", L"", SS_LEFT | SS_PATHELLIPSIS | SS_NOPREFIX, xC, mid(18), 162, 18, ID_SKINS_DIR_PATH, app.settingsSubFont);
         addTabCtrl(0, L"BUTTON", tr(L"\u66F4\u6539", L"Choose", L"Изменить"), BS_OWNERDRAW | WS_TABSTOP, 288, y, 60, 24, ID_BTN_CHOOSE_SKINS_DIR);
         addTabCtrl(0, L"BUTTON", tr(L"\u6253\u5F00", L"Open", L"Открыть"), BS_OWNERDRAW | WS_TABSTOP, 354, y, 58, 24, ID_BTN_OPEN_SKINS_DIR);
         addTabCtrl(0, L"BUTTON", tr(L"\u9ED8\u8BA4", L"Reset", L"Сбросить"), BS_OWNERDRAW | WS_TABSTOP, 418, y, 66, 24, ID_BTN_RESET_SKINS_DIR);
         y += dy;
 
-        addTabCtrl(0, L"STATIC", tr(L"\u952E\u76D8\u914D\u8272", L"Keyboard", L"Клавиатура"), SS_LEFT, xL, y + 3, 80, 20, 0);
+        addTabCtrl(0, L"STATIC", tr(L"\u952E\u76D8\u914D\u8272", L"Keyboard", L"Клавиатура"), SS_LEFT, xL, mid(20), 80, 20, 0);
         addTabCtrl(0, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, xC, y, 280, 220, ID_KB_COMBO);
         addTabCtrl(0, L"BUTTON", tr(L"\u5BFC\u5165\u2026", L"Import...", L"Импорт..."), BS_OWNERDRAW | WS_TABSTOP, 406, y, 78, 24, ID_BTN_IMPORT_KB);
         y += dy;
 
-        addTabCtrl(0, L"STATIC", tr(L"\u77B3\u8272", L"Eye Color", L"Глаза"), SS_LEFT, xL, y + 3, 80, 20, 0);
+        addTabCtrl(0, L"STATIC", tr(L"\u77B3\u8272", L"Eye Color", L"Глаза"), SS_LEFT, xL, mid(20), 80, 20, 0);
         addTabCtrl(0, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, xC, y, 280, 220, ID_EYE_COMBO);
         addTabCtrl(0, L"BUTTON", tr(L"\u6846\u9009\u8C03\u6574", L"Edit Box", L"Рамка правки"), BS_OWNERDRAW | WS_TABSTOP, 406, y, 78, 24, ID_BTN_EDIT_MODE);
         y += dy;
 
-        addTabCtrl(0, L"BUTTON", tr(L"\u767D\u8272\u5916\u63CF\u8FB9\uFF08\u8D34\u7EB8\u98CE\uFF09", L"White Sticker Outline", L"Белая обводка (как у стикера)"), BS_AUTOCHECKBOX | WS_TABSTOP, xL, y + 2, 220, 22, ID_CHK_OUTLINE);
-        addTabCtrl(0, L"BUTTON", tr(L"\u6C34\u5E73\u955C\u50CF\u7FFB\u8F6C", L"Flip Horizontal", L"Отразить по горизонтали"), BS_AUTOCHECKBOX | WS_TABSTOP, 270, y + 2, 210, 22, ID_CHK_FLIP);
+        addTabCtrl(0, L"BUTTON", tr(L"\u767D\u8272\u5916\u63CF\u8FB9\uFF08\u8D34\u7EB8\u98CE\uFF09", L"White Sticker Outline", L"Белая обводка (как у стикера)"), BS_AUTOCHECKBOX | WS_TABSTOP, xL, mid(22), 220, 22, ID_CHK_OUTLINE);
+        addTabCtrl(0, L"BUTTON", tr(L"\u6C34\u5E73\u955C\u50CF\u7FFB\u8F6C", L"Flip Horizontal", L"Отразить по горизонтали"), BS_AUTOCHECKBOX | WS_TABSTOP, 264, mid(22), 220, 22, ID_CHK_FLIP);   // the right-column cell, as on the other tabs, so its switch lines up with theirs
         y += dy;
 
-        addTabCtrl(0, L"STATIC", tr(L"\u65CB\u8F6C\u89D2\u5EA6", L"Rotation", L"Поворот"), SS_LEFT, xL, y + 3, 80, 20, 0);
-        HWND rotSb = addTabCtrl(0, L"SCROLLBAR", L"", SBS_HORZ | WS_TABSTOP, xC, y + 3, 228, 18, ID_ROT_SCROLL);
-        SetScrollRange(rotSb, SB_CTL, -180, 180, FALSE);
-        addTabCtrl(0, L"STATIC", L"0\u00B0", SS_RIGHT, 354, y + 3, 44, 20, ID_ROT_VAL);
+        addTabCtrl(0, L"STATIC", tr(L"\u65CB\u8F6C\u89D2\u5EA6", L"Rotation", L"Поворот"), SS_LEFT, xL, mid(20), 80, 20, 0);
+        HWND rotSb = addTabCtrl(0, kuro_slider::kClass, L"", WS_TABSTOP, xC, mid(18), 228, 18, ID_ROT_SCROLL);
+        kuro_slider::setRange(rotSb, -180, 180);
+        addTabCtrl(0, L"STATIC", L"0\u00B0", SS_RIGHT, 354, mid(20), 44, 20, ID_ROT_VAL);
         addTabCtrl(0, L"BUTTON", tr(L"\u56DE\u6B63 0\u00B0", L"Reset 0\u00B0", L"На 0°"), BS_OWNERDRAW | WS_TABSTOP, 406, y, 78, 24, ID_BTN_ROT_ZERO);
         y += dy;
 
-        addTabCtrl(0, L"STATIC", tr(L"\u684C\u5BA0\u5927\u5C0F", L"Scale", L"Размер"), SS_LEFT, xL, y + 3, 80, 20, 0);
-        HWND scaleSb = addTabCtrl(0, L"SCROLLBAR", L"", SBS_HORZ | WS_TABSTOP, xC, y + 3, 228, 18, ID_SCALE_SCROLL);
-        SetScrollRange(scaleSb, SB_CTL, 45, 250, FALSE);
-        addTabCtrl(0, L"STATIC", L"100%", SS_RIGHT, 354, y + 3, 44, 20, ID_SCALE_VAL);
+        addTabCtrl(0, L"STATIC", tr(L"\u684C\u5BA0\u5927\u5C0F", L"Scale", L"Размер"), SS_LEFT, xL, mid(20), 80, 20, 0);
+        HWND scaleSb = addTabCtrl(0, kuro_slider::kClass, L"", WS_TABSTOP, xC, mid(18), 228, 18, ID_SCALE_SCROLL);
+        kuro_slider::setRange(scaleSb, 45, 250);
+        addTabCtrl(0, L"STATIC", L"100%", SS_RIGHT, 354, mid(20), 44, 20, ID_SCALE_VAL);
         addTabCtrl(0, L"BUTTON", tr(L"\u91CD\u7F6E\u4F4D\u7F6E", L"Reset", L"Сбросить"), BS_OWNERDRAW | WS_TABSTOP, 406, y, 78, 24, ID_BTN_RESET_POS);
     }
 
     // --- Tab 1: Interaction ---
     {
-        const int xL = 36, xR = 268;
-        int y = 124;
-        const int dy = 38;
+        const int xL = 36, xR = 264;
+        y = 122;
 
-        addTabCtrl(1, L"BUTTON", tr(L"\u62CE\u8D77\u62D6\u62FD\u52A8\u753B", L"Scruff-Drag Lift Animation", L"Анимация «за шкирку» при перетаскивании"), BS_AUTOCHECKBOX | WS_TABSTOP, xL, y, 220, 22, ID_CHK_DRAG_ANIM);
-        addTabCtrl(1, L"BUTTON", tr(L"\u6253\u5B57\u8FC7\u5FEB\u751F\u6C14\u8868\u60C5", L"Angry on Fast Typing", L"Злится при быстром наборе"), BS_AUTOCHECKBOX | WS_TABSTOP, xR, y, 216, 22, ID_CHK_ANGER);
+        addTabCtrl(1, L"BUTTON", tr(L"\u62CE\u8D77\u62D6\u62FD\u52A8\u753B", L"Scruff-Drag Lift Animation", L"Анимация «за шкирку» при перетаскивании"), BS_AUTOCHECKBOX | WS_TABSTOP, xL, mid(22), 220, 22, ID_CHK_DRAG_ANIM);
+        addTabCtrl(1, L"BUTTON", tr(L"\u6253\u5B57\u8FC7\u5FEB\u751F\u6C14\u8868\u60C5", L"Angry on Fast Typing", L"Злится при быстром наборе"), BS_AUTOCHECKBOX | WS_TABSTOP, xR, mid(22), 220, 22, ID_CHK_ANGER);
         y += dy;
 
-        addTabCtrl(1, L"BUTTON", tr(L"\u6478\u732B\u4E92\u52A8\u4E0E\u5495\u565C\u7279\u6548", L"Petting & Purr Sparkles", L"Поглаживание и искорки мурчания"), BS_AUTOCHECKBOX | WS_TABSTOP, xL, y, 220, 22, ID_CHK_PET);
-        addTabCtrl(1, L"BUTTON", tr(L"\u663E\u793A\u6309\u952E\u6C14\u6CE1", L"Show Key Badges", L"Пузырьки клавиш"), BS_AUTOCHECKBOX | WS_TABSTOP, xR, y, 216, 22, ID_CHK_BADGES);
+        addTabCtrl(1, L"BUTTON", tr(L"\u6478\u732B\u4E92\u52A8\u4E0E\u5495\u565C\u7279\u6548", L"Petting & Purr Sparkles", L"Поглаживание и искорки мурчания"), BS_AUTOCHECKBOX | WS_TABSTOP, xL, mid(22), 220, 22, ID_CHK_PET);
+        addTabCtrl(1, L"BUTTON", tr(L"\u663E\u793A\u6309\u952E\u6C14\u6CE1", L"Show Key Badges", L"Пузырьки клавиш"), BS_AUTOCHECKBOX | WS_TABSTOP, xR, mid(22), 220, 22, ID_CHK_BADGES);
         y += dy;
 
-        addTabCtrl(1, L"BUTTON", tr(L"\u663E\u793A\u9F20\u6807\u70B9\u51FB\u63D0\u793A", L"Show Mouse Badges", L"Подсказки кликов мыши"), BS_AUTOCHECKBOX | WS_TABSTOP, xL, y, 220, 22, ID_CHK_MOUSE_BADGES);
-        addTabCtrl(1, L"BUTTON", tr(L"\u663E\u793A\u952E\u76D8\u5B57\u7B26", L"Show Keycap Legends", L"Символы на клавишах"), BS_AUTOCHECKBOX | WS_TABSTOP, xR, y, 216, 22, ID_CHK_LEGENDS);
+        addTabCtrl(1, L"BUTTON", tr(L"\u663E\u793A\u9F20\u6807\u70B9\u51FB\u63D0\u793A", L"Show Mouse Badges", L"Подсказки кликов мыши"), BS_AUTOCHECKBOX | WS_TABSTOP, xL, mid(22), 220, 22, ID_CHK_MOUSE_BADGES);
+        addTabCtrl(1, L"BUTTON", tr(L"\u663E\u793A\u952E\u76D8\u5B57\u7B26", L"Show Keycap Legends", L"Символы на клавишах"), BS_AUTOCHECKBOX | WS_TABSTOP, xR, mid(22), 220, 22, ID_CHK_LEGENDS);
         y += dy;
 
-        addTabCtrl(1, L"BUTTON", tr(L"\u952E\u76D8\u8DD1\u9A6C\u706F\u6D41\u5149", L"Keyboard RGB Marquee", L"RGB-подсветка клавиатуры"), BS_AUTOCHECKBOX | WS_TABSTOP, xL, y, 220, 22, ID_CHK_MARQUEE);
-        addTabCtrl(1, L"BUTTON", tr(L"\u952E\u76D8\u6C34\u5E73\u6446\u653E", L"Level Keyboard", L"Ровная клавиатура"), BS_AUTOCHECKBOX | WS_TABSTOP, xR, y, 216, 22, ID_CHK_LEVEL_KEYBOARD);
-        y += dy + 8;
+        addTabCtrl(1, L"BUTTON", tr(L"\u952E\u76D8\u8DD1\u9A6C\u706F\u6D41\u5149", L"Keyboard RGB Marquee", L"RGB-подсветка клавиатуры"), BS_AUTOCHECKBOX | WS_TABSTOP, xL, mid(22), 220, 22, ID_CHK_MARQUEE);
+        addTabCtrl(1, L"BUTTON", tr(L"\u952E\u76D8\u6C34\u5E73\u6446\u653E", L"Level Keyboard", L"Ровная клавиатура"), BS_AUTOCHECKBOX | WS_TABSTOP, xR, mid(22), 220, 22, ID_CHK_LEVEL_KEYBOARD);
+        y += dy;
 
-        addTabCtrl(1, L"STATIC", tr(L"\u591A\u952E\u6253\u5B57\u65B9\u5F0F", L"Multi-Key", L"Несколько клавиш"), SS_LEFT, xL, y + 3, 96, 20, 0);
-        HWND limbCb = addTabCtrl(1, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 140, y, 344, 140, ID_TYPING_LIMB_COMBO);
+        addTabCtrl(1, L"STATIC", tr(L"\u591A\u952E\u6253\u5B57\u65B9\u5F0F", L"Multi-Key", L"Несколько клавиш"), SS_LEFT, xL, mid(20), 120, 20, 0);
+        HWND limbCb = addTabCtrl(1, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 156, y, 328, 140, ID_TYPING_LIMB_COMBO);
         SendMessageW(limbCb, CB_ADDSTRING, 0, (LPARAM)tr(L"\u540E\u811A + \u5C3E\u5DF4\uFF083\u952E\u540E\u811A / 4\u952E\u5C3E\u5DF4\uFF09", L"Hind Foot + Tail (3-Key / 4-Key)", L"Задняя лапа + хвост (3 клавиши / 4 клавиши)"));
         SendMessageW(limbCb, CB_ADDSTRING, 0, (LPARAM)tr(L"\u4EC5\u540E\u811A\u6253\u5B57", L"3rd Hind Foot Only", L"Только задняя лапа"));
         SendMessageW(limbCb, CB_ADDSTRING, 0, (LPARAM)tr(L"\u4EC5\u5C3E\u5DF4\u6253\u5B57", L"Tail Typing Only", L"Только хвост"));
         SendMessageW(limbCb, CB_ADDSTRING, 0, (LPARAM)tr(L"\u4EC5\u4E24\u53EA\u524D\u722A\u6253\u5B57", L"Two Front Paws Only", L"Только две передние лапы"));
-        y += dy + 6;
+        y += dy;
 
-        addTabCtrl(1, L"STATIC", tr(L"\u6570\u4F4D\u677F\u4E0E\u89E6\u63A7\u7B14", L"Tablet & Stylus", L"Планшет и стилус"), SS_LEFT, xL, y + 3, 96, 20, 0);
-        HWND tabCb = addTabCtrl(1, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 140, y, 344, 120, ID_TABLET_COMBO);
+        addTabCtrl(1, L"STATIC", tr(L"\u6570\u4F4D\u677F\u4E0E\u89E6\u63A7\u7B14", L"Tablet & Stylus", L"Планшет и стилус"), SS_LEFT, xL, mid(20), 120, 20, 0);
+        HWND tabCb = addTabCtrl(1, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 156, y, 328, 120, ID_TABLET_COMBO);
         SendMessageW(tabCb, CB_ADDSTRING, 0, (LPARAM)tr(L"\u81EA\u52A8\u68C0\u6D4B", L"Auto-Detect", L"Автоопределение"));
         SendMessageW(tabCb, CB_ADDSTRING, 0, (LPARAM)tr(L"\u59CB\u7EC8\u663E\u793A\u6570\u4F4D\u677F", L"Always Show Tablet", L"Всегда показывать планшет"));
         SendMessageW(tabCb, CB_ADDSTRING, 0, (LPARAM)tr(L"\u59CB\u7EC8\u663E\u793A\u9F20\u6807", L"Always Show Mouse", L"Всегда показывать мышь"));
         y += dy;
         addTabCtrl(1, L"BUTTON", tr(L"始终保持狩猎姿态", L"Always Stay in Hunting Pose", L"Всегда в охотничьей позе"),
-                   BS_AUTOCHECKBOX | WS_TABSTOP, xL, y, 220, 22, ID_CHK_ALWAYS_HUNT);
+                   BS_AUTOCHECKBOX | WS_TABSTOP, xL, mid(22), 220, 22, ID_CHK_ALWAYS_HUNT);
+        y += dy;
         addTabCtrl(1, L"BUTTON", tr(L"换肤动画（新猫滑入并顶头换位）", L"Skin Swap Animation", L"Анимация смены скина"),
-                   BS_AUTOCHECKBOX | WS_TABSTOP, xR, y, 216, 22, ID_CHK_SKIN_SWAP);
-        y += dy + 6;
-        addTabCtrl(1,L"STATIC",tr(L"手柄模式",L"Gamepad Layout",L"Геймпад"),SS_LEFT,xL,y+3,96,20,0);
-        const auto padCb = addTabCtrl(1,L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_TABSTOP,140,y,344,160,ID_GAMEPAD_COMBO);
+                   BS_AUTOCHECKBOX | WS_TABSTOP, xL, mid(22), 448, 22, ID_CHK_SKIN_SWAP);
+        y += dy;
+        addTabCtrl(1,L"STATIC",tr(L"手柄模式",L"Gamepad Layout",L"Геймпад"),SS_LEFT,xL,mid(20),120,20,0);
+        const auto padCb = addTabCtrl(1,L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_TABSTOP,156,y,328,160,ID_GAMEPAD_COMBO);
         fillGamepadSettings(padCb,lang);
+        y += dy;
+
+        // Optional mechanical keyboard sounds (off by default) + volume.
+        addTabCtrl(1, L"STATIC", tr(L"键盘音效", L"Keyboard Sound", L"Звук клавиатуры"), SS_LEFT, xL, mid(20), 96, 20, 0);
+        HWND soundCb = addTabCtrl(1, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 156, y, 204, 140, ID_KEY_SOUND_COMBO);
+        SendMessageW(soundCb, CB_SETDROPPEDWIDTH, 256, 0);   // the list opens wide enough for its longest row
+        SendMessageW(soundCb, CB_ADDSTRING, 0, (LPARAM)tr(L"关闭", L"Off", L"Выкл."));
+        SendMessageW(soundCb, CB_ADDSTRING, 0, (LPARAM)tr(L"红轴（线性 · 沉稳）", L"Linear (Red Switch)", L"Линейные (красные)"));
+        SendMessageW(soundCb, CB_ADDSTRING, 0, (LPARAM)tr(L"茶轴（段落 · 温润）", L"Tactile (Brown Switch)", L"Тактильные (коричневые)"));
+        SendMessageW(soundCb, CB_ADDSTRING, 0, (LPARAM)tr(L"青轴（清脆 · 咔哒）", L"Clicky (Blue Switch)", L"Кликающие (синие)"));
+        SendMessageW(soundCb, CB_ADDSTRING, 0, (LPARAM)tr(L"麻将音（厚润 · 咯哒）", L"Mahjong (Marbly Thock)", L"Маджонг (гулкий клик)"));
+        HWND volCb = addTabCtrl(1, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 370, y, 114, 160, ID_KEY_SOUND_VOLUME_COMBO);
+        for (int i = 0; i < kKeySoundVolumeSteps; ++i) {
+            const std::wstring item = std::wstring(tr(L"音量 ", L"Volume ", L"Громкость ")) +
+                                      std::to_wstring(kKeySoundVolumeLevels[i]) + L"%";
+            SendMessageW(volCb, CB_ADDSTRING, 0, (LPARAM)item.c_str());
+        }
+        y += dy;
+
+        // Cat purring sound (pet/sleep by default, or continuous white noise; stops on anger/dizzy).
+        addTabCtrl(1, L"STATIC", tr(L"呼噜声", L"Cat Purring", L"Мурлыканье"), SS_LEFT, xL, mid(20), 96, 20, 0);
+        HWND purrCb = addTabCtrl(1, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 156, y, 204, 140, ID_PURR_MODE_COMBO);
+        SendMessageW(purrCb, CB_SETDROPPEDWIDTH, 256, 0);
+        SendMessageW(purrCb, CB_ADDSTRING, 0, (LPARAM)tr(L"关闭", L"Off", L"Выкл."));
+        SendMessageW(purrCb, CB_ADDSTRING, 0, (LPARAM)tr(L"摸头与睡觉（默认）", L"Pet & Sleep (Default)", L"Поглаживание и сон"));
+        SendMessageW(purrCb, CB_ADDSTRING, 0, (LPARAM)tr(L"常驻白噪音（生气/眩晕停止）", L"Always White Noise", L"Постоянное (белый шум)"));
+        HWND purrVolCb = addTabCtrl(1, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 370, y, 114, 160, ID_PURR_VOLUME_COMBO);
+        for (int i = 0; i < kKeySoundVolumeSteps; ++i) {
+            const std::wstring item = std::wstring(tr(L"音量 ", L"Volume ", L"Громкость ")) +
+                                      std::to_wstring(kKeySoundVolumeLevels[i]) + L"%";
+            SendMessageW(purrVolCb, CB_ADDSTRING, 0, (LPARAM)item.c_str());
+        }
     }
 
     // --- Tab 2: System ---
     {
-        const int xL = 36, xR = 268;
-        int y = 124;
-        const int dy = 38;
+        const int xL = 36, xR = 264;
+        y = 122;
 
-        addTabCtrl(2, L"BUTTON", tr(L"\u7A97\u53E3\u7F6E\u9876\u663E\u793A", L"Always On Top", L"Поверх всех окон"), BS_AUTOCHECKBOX | WS_TABSTOP, xL, y, 220, 22, ID_CHK_TOPMOST);
-        addTabCtrl(2, L"BUTTON", tr(L"\u5168\u5C4F\u5E94\u7528\u65F6\u81EA\u52A8\u9690\u85CF", L"Auto-Hide in Fullscreen", L"Скрывать в полноэкранном режиме"), BS_AUTOCHECKBOX | WS_TABSTOP, xR, y, 216, 22, ID_CHK_AUTOHIDE_FS);
+        addTabCtrl(2, L"BUTTON", tr(L"\u7A97\u53E3\u7F6E\u9876\u663E\u793A", L"Always On Top", L"Поверх всех окон"), BS_AUTOCHECKBOX | WS_TABSTOP, xL, mid(22), 220, 22, ID_CHK_TOPMOST);
+        addTabCtrl(2, L"BUTTON", tr(L"\u5168\u5C4F\u5E94\u7528\u65F6\u81EA\u52A8\u9690\u85CF", L"Auto-Hide in Fullscreen", L"Скрывать в полноэкранном режиме"), BS_AUTOCHECKBOX | WS_TABSTOP, xR, mid(22), 220, 22, ID_CHK_AUTOHIDE_FS);
         y += dy;
 
-        addTabCtrl(2, L"BUTTON", tr(L"\u5B8C\u5168\u9F20\u6807\u7A7F\u900F (Alt \u62D6\u52A8)", L"Full Click-Through (Alt)", L"Полностью пропускать клики (Alt)"), BS_AUTOCHECKBOX | WS_TABSTOP, xL, y, 220, 22, ID_CHK_CLICKTHROUGH);
-        addTabCtrl(2, L"BUTTON", tr(L"\u5F00\u673A\u81EA\u52A8\u542F\u52A8", L"Launch at Startup", L"Запускать вместе с Windows"), BS_AUTOCHECKBOX | WS_TABSTOP, xR, y, 216, 22, ID_CHK_AUTOSTART);
+        addTabCtrl(2, L"BUTTON", tr(L"\u5B8C\u5168\u9F20\u6807\u7A7F\u900F\uFF08Alt \u62D6\u52A8\uFF09", L"Full Click-Through (Alt)", L"Полностью пропускать клики (Alt)"), BS_AUTOCHECKBOX | WS_TABSTOP, xR, mid(22), 220, 22, ID_CHK_CLICKTHROUGH);
+        addTabCtrl(2, L"BUTTON", tr(L"\u5F00\u673A\u81EA\u52A8\u542F\u52A8", L"Launch at Startup", L"Запускать вместе с Windows"), BS_AUTOCHECKBOX | WS_TABSTOP, xL, mid(22), 220, 22, ID_CHK_AUTOSTART);
         y += dy;
 
-        addTabCtrl(2, L"BUTTON", tr(L"\u542C\u6B4C\u81EA\u52A8\u6234\u8033\u673A", L"Auto Headphones on Music", L"Наушники, когда играет музыка"), BS_AUTOCHECKBOX | WS_TABSTOP, xL, y, 220, 22, ID_CHK_AUTO_HEADPHONES);
-        addTabCtrl(2, L"BUTTON", tr(L"手动启动时以管理员运行", L"Run as Admin on Manual Launch", L"Ручной запуск от админа"), BS_AUTOCHECKBOX | WS_TABSTOP, xR, y, 216, 22, ID_CHK_RUN_ADMIN);
+        addTabCtrl(2, L"BUTTON", tr(L"\u542C\u6B4C\u81EA\u52A8\u6234\u8033\u673A", L"Auto Headphones on Music", L"Наушники, когда играет музыка"), BS_AUTOCHECKBOX | WS_TABSTOP, xL, mid(22), 220, 22, ID_CHK_AUTO_HEADPHONES);
+        addTabCtrl(2, L"BUTTON", tr(L"手动启动时以管理员运行", L"Run as Admin on Manual Launch", L"Ручной запуск от админа"), BS_AUTOCHECKBOX | WS_TABSTOP, xR, mid(22), 220, 22, ID_CHK_RUN_ADMIN);
         y += dy;
 
         addTabCtrl(2, L"BUTTON", app.isElevated ? tr(L"\u5DF2\u7BA1\u7406\u5458\u8FD0\u884C", L"Running as Admin", L"Запущено от имени администратора")
@@ -3516,18 +4859,21 @@ void showSettingsWindow(AppState& app) {
                    BS_OWNERDRAW | WS_TABSTOP, xL, y, 150, 24, ID_BTN_RELAUNCH_ADMIN);
         addTabCtrl(2, L"BUTTON", tr(L"\u76AE\u80A4\u76EE\u5F55", L"Skins Dir", L"Папка"), BS_OWNERDRAW | WS_TABSTOP, 312, y, 82, 24, ID_BTN_SKINS_DIR);
         addTabCtrl(2, L"BUTTON", tr(L"\u952E\u76D8\u76EE\u5F55", L"Keyboards", L"Клавиатуры"), BS_OWNERDRAW | WS_TABSTOP, 402, y, 82, 24, ID_BTN_KB_DIR);
-        y += dy + 8;
+        y += dy;
 
-        addTabCtrl(2, L"STATIC", tr(L"OBS \u76F4\u64AD\u6355\u83B7", L"OBS Capture", L"Захват в OBS"), SS_LEFT, xL, y + 3, 96, 20, 0);
+        addTabCtrl(2, L"STATIC", tr(L"OBS \u76F4\u64AD\u6355\u83B7", L"OBS Capture", L"Захват в OBS"), SS_LEFT, xL, mid(20), 96, 20, 0);
         HWND obsCb = addTabCtrl(2, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 140, y, 344, 120, ID_OBS_COMBO);
         SendMessageW(obsCb, CB_SETDROPPEDWIDTH, 610, 0);
         SendMessageW(obsCb, CB_ADDSTRING, 0, (LPARAM)tr(L"\u5173\u95ED\uFF08\u6B63\u5E38\u60AC\u6D6E\uFF09", L"Off (Normal Overlay)", L"Выкл. (обычное окно поверх)"));
         SendMessageW(obsCb, CB_ADDSTRING, 0, (LPARAM)tr(L"透明窗口（OBS / 抖音直播伴侣 WGC）", L"Transparent (OBS / Douyin WGC)", L"Прозрачное (OBS / Douyin WGC)"));
         SendMessageW(obsCb, CB_ADDSTRING, 0, (LPARAM)tr(L"直播窗口（绿幕 #00FF00，推荐 B站直播姬 / OBS）", L"Live window (#00FF00, recommended for Bilibili / OBS)", L"Окно трансляции (#00FF00, рекомендуется для Bilibili / OBS)"));
+        // The switch belongs to the drop-down above (it only applies while a capture mode is on), so it
+        // keeps its place close under that row instead of the uniform row pitch. The next row follows a
+        // full row below the switch.
         addTabCtrl(2, L"BUTTON", tr(L"\u540E\u53F0\u9690\u85CF\u684C\u9762", L"Hide Desktop", L"Скрыть на рабочем столе"), BS_AUTOCHECKBOX | WS_TABSTOP, 140, y + 28, 344, 22, ID_CHK_OBS_HIDE);
-        y += dy + 28;
+        y += 28 + dy;
 
-        addTabCtrl(2, L"STATIC", tr(L"\u8BED\u8A00 / Language", L"Language", L"Язык / Language"), SS_LEFT, xL, y + 3, 110, 20, 0);
+        addTabCtrl(2, L"STATIC", tr(L"\u8BED\u8A00 / Language", L"Language", L"Язык / Language"), SS_LEFT, xL, mid(20), 110, 20, 0);
         HWND langCb = addTabCtrl(2, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 154, y, 160, 90, ID_LANG_COMBO);
         SendMessageW(langCb, CB_ADDSTRING, 0, (LPARAM)L"\u7B80\u4F53\u4E2D\u6587");
         SendMessageW(langCb, CB_ADDSTRING, 0, (LPARAM)L"English");
@@ -3538,6 +4884,7 @@ void showSettingsWindow(AppState& app) {
     addCtrl(L"BUTTON", tr(L"\u6279\u91CF\u5220\u9664\u76AE\u80A4", L"Batch Delete", L"Удалить скины"), BS_OWNERDRAW | WS_TABSTOP, 20, H - 40, 148, 28, ID_BTN_BATCH_DEL_SKIN);
     addCtrl(L"BUTTON", tr(L"\u5BFC\u5165\u76AE\u80A4\u2026", L"Import Skin...", L"Импорт скина..."), BS_OWNERDRAW | WS_TABSTOP, W - 20 - 128, H - 40, 128, 28, ID_BTN_DRESSING);
 
+    restyleSettingsControls(win);
     settings_ui::rebuildCombosAndSync(app);
     switchSettingsTab(app, app.settingsTab);
     ShowWindow(win, SW_SHOWNORMAL);
@@ -3877,28 +5224,25 @@ void showChangelogWindow(AppState& app) {
     app.settings.saveToRegistry();
 
     std::wstring title = (lang == UI_LANG_EN)
-        ? (L"KuroCat v" + std::wstring(APP_VERSION) + L" What's New")
+        ? (L"KuroCat-Toolbox v" + std::wstring(APP_VERSION) + L" What's New")
         : (lang == UI_LANG_RU)
-        ? (L"KuroCat v" + std::wstring(APP_VERSION) + L": что нового")
-        : (L"KuroCat v" + std::wstring(APP_VERSION) + L" \u66F4\u65B0\u65E5\u5FD7");
+        ? (L"KuroCat-Toolbox v" + std::wstring(APP_VERSION) + L": что нового")
+        : (L"KuroCat-Toolbox v" + std::wstring(APP_VERSION) + L" \u66F4\u65B0\u65E5\u5FD7");
     std::wstring heading = (lang == UI_LANG_EN)
-        ? (L"Welcome to KuroCat v" + std::wstring(APP_VERSION))
+        ? (L"Welcome to KuroCat-Toolbox v" + std::wstring(APP_VERSION))
         : (lang == UI_LANG_RU)
-        ? (L"Добро пожаловать в KuroCat v" + std::wstring(APP_VERSION))
-        : (L"\u6B22\u8FCE\u4F7F\u7528 KuroCat v" + std::wstring(APP_VERSION) + L"\uFF01\u672C\u6B21\u6838\u5FC3\u5347\u7EA7\uFF1A");
+        ? (L"Добро пожаловать в KuroCat-Toolbox v" + std::wstring(APP_VERSION))
+        : (L"\u6B22\u8FCE\u4F7F\u7528 KuroCat-Toolbox v" + std::wstring(APP_VERSION) + L"\uFF01\u672C\u6B21\u6838\u5FC3\u5347\u7EA7\uFF1A");
     std::wstring body = pickLang(lang,
-        L"• 全皮肤手柄模式：除小豆泥、大比格两款特殊造型外，所有内置猫及导入皮肤现均支持手柄模式。缠绕手柄的尾巴复用皮肤自身的底色、渐变、条纹环纹与 v2 贴图，并修正右侧绕至正面的衔接。\n\n"
-        L"• Windows 手柄体验修复：首次连接键位选择窗置顶显示不再被后台窗口遮挡；多手柄/虚拟手柄在线时自动锁定当前实际操作的设备，并补充旧版 XInput 与 HID 报告兼容。\n\n"
-        L"• 抬手渐变爪套平滑过渡：修复渐变手臂皮肤在抬手或抓鼠标时出现水平分割线的问题，与坐姿及拎起态保持一致。\n\n"
-        L"• 比格瞳多姿态细节修正：还原源画左右耳与眼眶方向、拉宽眼距并放大常态头部、补齐睡姿后脚与拎起双后脚，拎起时头部保持稳定且四肢与尾巴围绕根部定点摆动。",
-        L"• Gamepad mode for all standard skins: All built-in cats and imported skins (excluding Douni and Beagle) now support gamepad mode. The coiled tail reuses each skin's coat color, gradient, stripes/rings, and v2 tail texture, with a continuous front bridge across the right cheek and bumper.\n\n"
-        L"• Windows gamepad fixes: The first-time layout prompt stays topmost so it won't hide behind games or browsers; active input automatically switches between XInput slots and Raw Input HID devices, with legacy XInput and padded HID report compatibility.\n\n"
-        L"• Smooth paw-cuff gradients: Fixed the hard horizontal seam when reaching or holding the mouse on gradient-arm skins.\n\n"
-        L"• Beagle pose polish: Fixed swapped ears/eyes, widened eye spacing and enlarged sitting head, restored the sleeping hind paw and both lifted hind paws, kept the lifted head steady with root-pivoted limb/tail swings, and added alternating sweat drops when angry.",
-        L"• Геймпад для всех обычных скинов: режим геймпада теперь работает на всех встроенных котах и импортированных скинах (кроме особых стилей Douni и Beagle). Обёрнутый вокруг контроллера хвост повторяет окрас, градиент, полосы и v2-текстуру скина, а дуга спереди плавно соединяется с первым витком.\n\n"
-        L"• Исправления геймпада на Windows: окно выбора раскладки при первом подключении теперь отображается поверх окон; ввод автоматически переключается на активный XInput-слот или HID-контроллер.\n\n"
-        L"• Плавный переход градиента лап: устранена резкая горизонтальная граница при поднятии лапки к мыши на скинах с градиентом.\n\n"
-        L"• Доработка поз Бигля: исправлены перепутанные уши и глаза, расширена посадка глаз и увеличена голова, возвращена задняя лапка во сне и обе задние лапки при поднятии с плавным покачиванием от корня."
+        L"• 立体机械键盘、机械轴音效与呼噜白噪音：升级 3D 立体下沉键帽，新增实时合成机械音效（红轴 / 茶轴 / 青轴 / 麻将音）与摸头、睡眠呼噜白噪音。\n\n"
+        L"• 密码框自动闭眼与系统 SMTC 耳机识别：密码框获焦时自动闭眼并暂停动画、气泡、音效与击键统计；基于系统 SMTC 与会话峰值识别听歌（含浏览器与汽水音乐）。\n\n"
+        L"• Windows 体验与稳定性加固：自绘浅/深色统一设置控件、修复跨不同 DPI 显示器拖拽弹回、GDI+ 复用池防闪退加固，并新增崩溃诊断日志（%LOCALAPPDATA%\\KuroCat\\crash.log）。",
+        L"• 3D Mechanical Keycaps, Key Sounds & Purring: Upgraded to 3D depressed mechanical keycaps with synthesized Red, Brown, Blue, and Mahjong switch sounds plus cozy cat purring white noise.\n\n"
+        L"• Password-Field Eye Closure & SMTC Headphones: Automatically closes the cat's eyes and pauses animations, bubbles, sounds, and stats in password fields; uses system SMTC + session peaks for music detection.\n\n"
+        L"• Windows Polish & Stability Hardening: Restyled light/dark owner-drawn settings controls, fixed multi-DPI monitor dragging, hardened the GDI+ scratch bitmap pool, and added a local crash log (%LOCALAPPDATA%\\KuroCat\\crash.log).",
+        L"• 3D-кейкапы, звук клавиш и мурлыканье: объёмные клавиши, синтез звука переключателей (красные, коричневые, синие, маджонг) и уютное мурлыканье.\n\n"
+        L"• Закрытие глаз на паролях и SMTC: котик закрывает глаза и приостанавливает анимацию, пузырьки, звук и статистику в полях пароля; определение музыки через системный SMTC.\n\n"
+        L"• Интерфейс и стабильность Windows: обновлённые элементы настроек, плавное перетаскивание между мониторами с разным DPI, защита пула временных битмапов GDI+ и локальный журнал сбоев (%LOCALAPPDATA%\\KuroCat\\crash.log)."
     );
     showUpdateResultWindow(
         app, UpdateDialogKind::UpToDate, title, heading, body, false, false,
@@ -4577,7 +5921,7 @@ bool physicsLooksSane(const CatPhysics& p) {
 }
 
 void tickAndRender(AppState& app) {
-    if (!app.isVisible || app.hiddenByFullscreen || !app.hwnd || IsIconic(app.hwnd)) return;
+    if (!app.isVisible || app.hiddenByFullscreen || !app.hwnd || IsIconic(app.hwnd)) { app.keySound.silencePurr(); return; }
 
     double now = nowSeconds();
     app.lastRenderTime = now;
@@ -4608,11 +5952,27 @@ void tickAndRender(AppState& app) {
     const SkinSpec& curSkin = activeSkin(app);
     bool isClassicBuiltIn = (curSkin.id == "builtin:0" || curSkin.id == "builtin:1" || curSkin.id == "builtin:2" || curSkin.id == "builtin:3");
     updateGamepad(app,now,dt,curSkin.supportsGamepad());
-    app.physics.step(dt, wr, app.input, app.settings,
+    app.physics.setPasswordFieldFocused(app.passwordFocus.isPassword());
+    RECT gazeRect = wr;
+    if (app.settings.obsCaptureMode == 1 && app.settings.obsHideDesktop) {
+        int x = app.settings.posX, y = app.settings.posY;
+        int vx = GetSystemMetrics(SM_XVIRTUALSCREEN), vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN), vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        if (x == -99999 || y == -99999 || x + w < vx + 40 || x > vx + vw - 40 || y + h < vy + 40 || y > vy + vh - 40)
+            computeDefaultOrigin(w, h, x, y);
+        gazeRect = {x, y, x + w, y + h};
+    }
+    app.physics.step(dt, gazeRect, app.input, app.settings,
                      curSkin.typingStyle == SkinTypingStyle::Douni,
                      curSkin.renderStyle == SkinRenderStyle::Douni,
                      isClassicBuiltIn,
                      curSkin.renderStyle == SkinRenderStyle::Beagle);
+    app.keySound.updatePurrMood(std::max(app.physics.petHeadIntensity, app.physics.petBodyIntensity),
+                                app.physics.sleepiness,
+                                app.physics.lieIntensity.value,
+                                app.physics.angerIntensity.value,
+                                app.physics.dizzyIntensity.value,
+                                app.physics.scruffDizzyIntensity.value);
     if (!physicsLooksSane(app.physics)) {
         // A single non-finite value would otherwise make every later frame draw nothing (the cat
         // "vanishes" until restart). Rebuild the pose but keep the session statistics.
@@ -4622,8 +5982,13 @@ void tickAndRender(AppState& app) {
     }
     app.physics.skinSwap.update(curSkin, dt, app.settings.skinSwapAnimation);
 
+    if (app.settings.obsCaptureMode == 1 && app.settings.obsHideDesktop) {
+        app.hasLastHover = false;
+        app.physics.updateTailHover(nullptr);
+    }
     // Smart Click-Through + Petting Detection
-    if (!app.isDragging && app.activeResizeCorner < 0 && !app.isRotating) {
+    if (!(app.settings.obsCaptureMode == 1 && app.settings.obsHideDesktop) &&
+        !app.isDragging && app.activeResizeCorner < 0 && !app.isRotating) {
         POINT cur = {};
         GetCursorPos(&cur);
         if (PtInRect(&wr, cur)) {
@@ -4708,6 +6073,7 @@ void tickAndRender(AppState& app) {
     curPose.isMusicPlaying = app.physics.isMusicPlaying;
     curPose.gamepadFrame = app.physics.holdsGamepad() ? (int)(app.physics.time * 20.0f) : -1;
     curPose.foregroundBlocksKeys = app.foregroundBlocksKeys;
+    curPose.passwordFieldFocused = app.physics.passwordFieldFocused;
     curPose.leftMouseDown = app.input.leftMouseDown;
     curPose.rightMouseDown = app.input.rightMouseDown;
     curPose.activeKeyCount = app.input.activeKeys.size();
@@ -4746,13 +6112,14 @@ void tickAndRender(AppState& app) {
     app.ensureBuffer(w, h);
     if (!app.memDC || !app.dibBits) { app.forceRedraw = true; return; }
 
-    Gdiplus::Bitmap bmp(w, h, w * 4, PixelFormat32bppPARGB, static_cast<BYTE*>(app.dibBits));
-    Gdiplus::Graphics g(&bmp);
-    g.Clear(app.settings.obsCaptureMode == 2 ? Gdiplus::Color(255, 0, 255, 0) : Gdiplus::Color(0, 0, 0, 0));
-    g.ScaleTransform((float)w / CatPhysics::CanvasWidth, (float)h / CatPhysics::CanvasHeight);
-    CatRenderer::draw(g, app.physics, app.settings, activeSkin(app), activeKeyboardSkin(app));
-
-    g.Flush(Gdiplus::FlushIntentionSync);
+    {
+        Gdiplus::Bitmap bmp(w, h, w * 4, PixelFormat32bppPARGB, static_cast<BYTE*>(app.dibBits));
+        Gdiplus::Graphics g(&bmp);
+        g.Clear(app.settings.obsCaptureMode == 2 ? Gdiplus::Color(255, 0, 255, 0) : Gdiplus::Color(0, 0, 0, 0));
+        g.ScaleTransform((float)w / CatPhysics::CanvasWidth, (float)h / CatPhysics::CanvasHeight);
+        CatRenderer::draw(g, app.physics, app.settings, activeSkin(app), activeKeyboardSkin(app));
+        g.Flush(Gdiplus::FlushIntentionSync);
+    }
     if (app.settings.obsCaptureMode == 2) {
         InvalidateRect(app.hwnd, nullptr, FALSE);
         UpdateWindow(app.hwnd);
@@ -4828,6 +6195,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         case WM_INPUT_DEVICE_CHANGE:
             if (app) {
                 app->gamepadInput.changed(wParam,reinterpret_cast<HANDLE>(lParam));
+                if (wParam == GIDC_REMOVAL) app->input.removeKeyboardDevice(reinterpret_cast<HANDLE>(lParam));
                 app->input.invalidateDeviceCache();
                 app->forceRedraw = true;
             }
@@ -4888,8 +6256,16 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 
         case WM_DPICHANGED:
             if (app && hwnd == app->hwnd) {
-                // Keep the configured physical canvas size; recompute only the native frame.
-                applyWindowScaleAndPosition(*app, false, false);
+                // Keep the current canvas origin and configured physical canvas size;
+                // only native-framed mode (obsCaptureMode == 2) needs its outer frame recomputed.
+                // Calling applyWindowScaleAndPosition() here would read the stale settings.posX/posY
+                // and snap the window back to the old monitor mid-drag.
+                if (app->settings.obsCaptureMode == 2) {
+                    RECT cur = catCanvasRect(hwnd);
+                    int newW = (int)std::round(CatPhysics::CanvasWidth * app->settings.scale);
+                    int newH = (int)std::round(CatPhysics::CanvasHeight * app->settings.scale);
+                    setCatClientBounds(*app, cur.left, cur.top, newW, newH, nullptr, SWP_NOZORDER | SWP_NOACTIVATE);
+                }
                 app->forceRedraw = true;
             }
             return 0;
@@ -5513,6 +6889,17 @@ bool handleNativeSelfUpdateIfRequested() {
     return false;
 }
 
+// Wide keys (space, enter, shift, backspace, caps lock) get the deeper stabilised sound.
+static bool isWideKeySound(PhysicalKey k) {
+    switch (k) {
+    case PhysicalKey::Space: case PhysicalKey::Enter: case PhysicalKey::Backspace:
+    case PhysicalKey::LeftShift: case PhysicalKey::RightShift: case PhysicalKey::CapsLock:
+        return true;
+    default:
+        return false;
+    }
+}
+
 std::wstring layoutKeyBadge(PhysicalKey key, UINT scanCode) {
     const auto fallback = keyBadgeLabel(key);
     if (fallback.size() != 1 || fallback.front() > 0x7f) return {};
@@ -5554,7 +6941,60 @@ std::wstring layoutKeyBadge(PhysicalKey key, UINT scanCode) {
 
 } // namespace
 
+static LONG WINAPI kuroCrashFilter(EXCEPTION_POINTERS* ep) {
+    wchar_t localAppData[MAX_PATH] = {};
+    DWORD envLen = GetEnvironmentVariableW(L"LOCALAPPDATA", localAppData, MAX_PATH);
+    if (envLen > 0 && envLen < MAX_PATH - 32) {
+        wchar_t dir[MAX_PATH] = {};
+        std::swprintf(dir, MAX_PATH, L"%ls\\KuroCat", localAppData);
+        CreateDirectoryW(dir, nullptr);
+        wchar_t path[MAX_PATH] = {};
+        std::swprintf(path, MAX_PATH, L"%ls\\KuroCat\\crash.log", localAppData);
+        HANDLE h = CreateFileW(path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                               nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h != INVALID_HANDLE_VALUE) {
+            DWORD code = (ep && ep->ExceptionRecord) ? ep->ExceptionRecord->ExceptionCode : 0;
+            void* addr = (ep && ep->ExceptionRecord) ? ep->ExceptionRecord->ExceptionAddress : nullptr;
+            uintptr_t addrVal = reinterpret_cast<uintptr_t>(addr);
+            uintptr_t rva = 0;
+            char modUtf8[128] = "<unknown>";
+            HMODULE mod = nullptr;
+            if (addr && GetModuleHandleExW(
+                    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                    reinterpret_cast<LPCWSTR>(addr), &mod) && mod) {
+                rva = addrVal - reinterpret_cast<uintptr_t>(mod);
+                wchar_t modPath[MAX_PATH] = {};
+                DWORD modLen = GetModuleFileNameW(mod, modPath, MAX_PATH);
+                if (modLen > 0 && modLen < MAX_PATH) {
+                    const wchar_t* base = modPath;
+                    for (const wchar_t* p = modPath; *p; ++p) {
+                        if (*p == L'\\' || *p == L'/') base = p + 1;
+                    }
+                    int n = WideCharToMultiByte(CP_UTF8, 0, base, -1, modUtf8, (int)sizeof(modUtf8), nullptr, nullptr);
+                    if (n <= 0) lstrcpynA(modUtf8, "<unknown>", (int)sizeof(modUtf8));
+                }
+            }
+            SYSTEMTIME st = {};
+            GetLocalTime(&st);
+            char line[384] = {};
+            int len = std::snprintf(
+                line, sizeof(line),
+                "%04u-%02u-%02u %02u:%02u:%02u.%03u v1.7.3 code=0x%08lX addr=0x%016llX mod=%s rva=0x%llX\r\n",
+                st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, st.wMilliseconds,
+                static_cast<unsigned long>(code), static_cast<unsigned long long>(addrVal),
+                modUtf8, static_cast<unsigned long long>(rva));
+            if (len > 0) {
+                DWORD written = 0;
+                WriteFile(h, line, static_cast<DWORD>(std::min<size_t>((size_t)len, sizeof(line) - 1)), &written, nullptr);
+            }
+            CloseHandle(h);
+        }
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
 int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
+    SetUnhandledExceptionFilter(kuroCrashFilter);
     { // skins carrying a newer minAppVersion are refused with an upgrade hint
         std::wstring v = APP_VERSION;
         SkinSpec::appVersion.assign(v.begin(), v.end());
@@ -5603,6 +7043,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     AppState app;
     g_app = &app;
     app.settings.loadFromRegistry();
+    app.keySound.configure(app.settings.keySoundProfile, app.settings.keySoundVolume);
+    app.keySound.configurePurr(app.settings.purrMode, app.settings.purrVolume);
     SkinLibrary::customDir() = utf8ToWide(app.settings.customSkinsDir);
     KeyboardLayout::levelKeyboard() = app.settings.levelKeyboard;
     CatSettings::loadStatsFromRegistry(app.statsDay, app.input.totalKeystrokesToday, app.physics.totalPetSessions);
@@ -5626,6 +7068,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     g_msgTaskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
 
     HRESULT comHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    app.passwordFocus.start();
 
     Gdiplus::GdiplusStartupInput gdipInput;
     ULONG_PTR gdipToken = 0;
@@ -5636,7 +7079,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
         setAutoStartEnabled(true);
     }
 
+    app.input.suppressStats = [&] { return app.passwordFocus.isPassword(); };
     app.input.onKeyDown = [&](PhysicalKey k, UINT scanCode) {
+        if (app.passwordFocus.isPassword()) return;
         std::string today = CatSettings::todayDateString();
         if (today != app.statsDay) {
             app.statsDay = today;
@@ -5645,9 +7090,14 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
         } else if (app.input.totalKeystrokesToday % 10 == 0) {
             CatSettings::saveStatsToRegistry(app.statsDay, app.input.totalKeystrokesToday, app.physics.totalPetSessions);
         }
+        if (app.passwordFocus.isPassword()) return;
         auto label = app.settings.showKeyBadges ? layoutKeyBadge(k, scanCode) : std::wstring{};
         app.physics.triggerKeyDown(k, app.settings, activeSkin(app).typingStyle == SkinTypingStyle::Douni,
                                    &app.input.activeKeys, label);
+        app.keySound.keyDown(isWideKeySound(k));
+    };
+    app.input.onKeyUp = [&](PhysicalKey k) {
+        if (!app.passwordFocus.isPassword()) app.keySound.keyUp(isWideKeySound(k));
     };
     app.input.onMouseClick = [&](int btn, bool down) {
         if (down && app.settings.isEditMode && !app.isDragging && !app.isRotating && app.activeResizeCorner < 0) {
@@ -5770,10 +7220,10 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
         while (!app.audioThreadStop.load(std::memory_order_relaxed)) {
             if (app.audioPollingEnabled.load(std::memory_order_relaxed)) {
                 double t = nowSeconds();
-                if (isSystemAudioPlaying()) {
+                if (isMediaAudiblyPlaying()) {
                     if (sustainedSince == 0.0) sustainedSince = t;
                     lastPlayingSeen = t;
-                    if ((t - sustainedSince) >= 1.2) {
+                    if ((t - sustainedSince) >= 0.8) {
                         app.audioSustainedPlaying.store(true, std::memory_order_relaxed);
                     }
                 } else {
@@ -5795,6 +7245,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
                 return app.audioThreadStop.load(std::memory_order_relaxed);
             });
         }
+        smtcShutdown();  // COM objects must go before CoUninitialize, not at static destruction
         if (SUCCEEDED(hrCom)) CoUninitialize();
     });
 
