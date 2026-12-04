@@ -3,7 +3,7 @@
 > **所有 AI Agent 与开发者在修改代码、回退提交或发版前，必须先完整阅读本文档！**  
 > 每次完成功能改动、Bug 修复或版本发布后，必须同步更新本文档对应条目。
 
-最后更新：2026-12-04（当前基线版本：`v1.7.3`）
+最后更新：2026-12-04（当前基线版本：`v1.0.0`）
 
 ---
 
@@ -87,7 +87,14 @@
 
 ## 三、历史版本更新与 Bug 修复全量记录
 
-### 未发布（独立品牌 `KuroCat-Toolbox` & Tools 模块，macOS）
+### `v1.0.0`（2026-12-04，独立品牌首发）
+
+#### 版本号重置为 `v1.0.0`（本仓库独立版本起点）
+- `wu-starlight/KuroCat-Toolbox` 自此使用自己的版本序列，首个 GitHub Release 为 `v1.0.0`；本地沿用上游血缘的 `v1.0.0`–`v1.7.3` 旧标签不再作为本项目发布依据（远端从未推送过标签）。
+- 六处版本号（`Resources/Info.plist`、`Sources/AppDelegate.swift`、`windows/resource.rc`、`windows/app.manifest`、`windows/src/main.cpp`、`linux/src/main.cpp`）统一为 `1.0.0`，`CFBundleVersion` 重置为 `100`。
+- Windows 崩溃日志此前硬编码 `v1.7.3`，现改为复用 `APP_VERSION`（`%ls`），避免版本号出现第七处副本。
+- 首个 Release 由 [.github/workflows/build.yml](../.github/workflows/build.yml) 在推送 `v*` 标签时自动构建 macOS / Windows / Linux 三端产物并发布；`Info.plist` 版本与标签名不一致会让构建直接失败。
+- **已知影响**：已安装上游 `1.7.3` 构建的机器不会被更新器提示（`isVersion` 判定 `1.0.0` 不更新），需手动下载覆盖安装。
 
 #### 默认全局快捷键统一为 `⌃⇧` 组合（macOS）
 - 将五个内置工具的默认快捷键统一改为用户当前配置：快捷文件菜单 `⌃⇧Z`、便签 `⌃⇧X`、剪贴板 `⌃⇧V`、截图 `⌃⇧A`、图片处理 `⌃⇧C`；极速速记保持 `⇧⌘Space`。
