@@ -39,7 +39,7 @@ struct ImageProcessSettings: Equatable {
     var format: ImageOutputFormat = .jpeg
     var quality: Int = 80
     var pngLevel: ImagePngLevel = .standard
-    var pngReducePalette: Bool = false
+    var pngReducePalette: Bool = true
     var pngMaxColors: Int = 256
     /// Matches Squoosh: palette reduction dithers by default so enabling it
     /// does not immediately introduce visible banding.
@@ -109,6 +109,33 @@ enum ImageDroppedBatchLoader {
             }
         }
         return Result(items: items, failures: failures)
+    }
+}
+
+// MARK: - Export folder
+
+/// Creates a unique wrapper folder inside the user's chosen destination so a
+/// batch export never scatters files into (or overwrites) an existing folder.
+enum ImageExportDirectory {
+    static func makeWrapper(in parent: URL, date: Date = Date()) throws -> URL {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd HH-mm-ss"
+        let base = "KuroCat Export \(formatter.string(from: date))"
+        var candidate = parent.appendingPathComponent(base, isDirectory: true)
+        var index = 2
+        while FileManager.default.fileExists(atPath: candidate.path) {
+            candidate = parent.appendingPathComponent(
+                "\(base)-\(index)",
+                isDirectory: true
+            )
+            index += 1
+        }
+        try FileManager.default.createDirectory(
+            at: candidate,
+            withIntermediateDirectories: true
+        )
+        return candidate
     }
 }
 

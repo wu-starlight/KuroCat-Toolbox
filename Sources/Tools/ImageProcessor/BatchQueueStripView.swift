@@ -3,21 +3,35 @@ import Foundation
 
 /// Horizontal strip of 60×60 thumbnails with an active accent ring, hover
 /// remove buttons, a trailing `+` tile and a right-aligned clear action.
+///
+/// A slim custom scroll indicator sits below the tiles whenever the queue
+/// overflows (and disappears when everything fits), while the content edges
+/// fade with small arrow buttons. This keeps a long queue obviously scrollable
+/// without a thick system scrollbar or macOS's hidden overlay scrollers.
 final class BatchQueueStripView: NSView {
     static let tileSide: CGFloat = 60
     static let tileSpacing: CGFloat = 8
-    static let preferredHeight: CGFloat = 84
+    /// Tiles plus the slim scroll indicator and breathing room.
+    static let preferredHeight: CGFloat = 96
+
+    private static let edgeControlSide: CGFloat = 22
+    private static let edgeFadeWidth: CGFloat = 30
 
     var onSelectItem: ((UUID) -> Void)?
     var onRemoveItem: ((UUID) -> Void)?
     var onAddMore: (() -> Void)?
     var onClearAll: (() -> Void)?
 
-    private let scrollView = NSScrollView()
+    private let scrollView = HorizontalQueueScrollView()
     private let documentView = NSView()
     private let emptyLabel = NSTextField(labelWithString: "")
     private let addButton = NSButton()
     private let clearButton = NSButton()
+    private let leftFade = QueueEdgeFadeView(edge: .left)
+    private let rightFade = QueueEdgeFadeView(edge: .right)
+    private let leftScrollButton = NSButton()
+    private let rightScrollButton = NSButton()
+    private let scrollIndicator = QueueScrollIndicatorView()
 
     private var tiles: [BatchQueueTileView] = []
     private var currentItems: [ImageQueueItem] = []
@@ -35,18 +49,59 @@ final class BatchQueueStripView: NSView {
         setup()
     }
 
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
     private func setup() {
         wantsLayer = true
 
         scrollView.drawsBackground = false
         scrollView.borderType = .noBorder
-        scrollView.hasHorizontalScroller = true
+        // The custom indicator below is thinner than any system scroller and
+        // can hide itself when the whole queue already fits.
+        scrollView.hasHorizontalScroller = false
         scrollView.hasVerticalScroller = false
-        scrollView.autohidesScrollers = true
-        scrollView.scrollerStyle = .overlay
         scrollView.horizontalScrollElasticity = .automatic
         scrollView.documentView = documentView
+        scrollView.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(clipViewBoundsChanged),
+            name: NSView.boundsDidChangeNotification,
+            object: scrollView.contentView
+        )
         addSubview(scrollView)
+
+        scrollIndicator.isHidden = true
+        scrollIndicator.onScrollToFraction = { [weak self] fraction in
+            self?.scroll(toFraction: fraction)
+        }
+        addSubview(scrollIndicator)
+
+        leftFade.isHidden = true
+        rightFade.isHidden = true
+        addSubview(leftFade)
+        addSubview(rightFade)
+
+        configureEdgeButton(
+            leftScrollButton,
+            symbol: "chevron.left",
+            action: #selector(scrollLeftTapped)
+        )
+        configureEdgeButton(
+            rightScrollButton,
+            symbol: "chevron.right",
+            action: #selector(scrollRightTapped)
+        )
+        leftScrollButton.setAccessibilityLabel(
+            L("向前浏览", "Scroll left", "Прокрутить влево")
+        )
+        rightScrollButton.setAccessibilityLabel(
+            L("向后浏览", "Scroll right", "Прокрутить вправо")
+        )
+        addSubview(leftScrollButton)
+        addSubview(rightScrollButton)
 
         emptyLabel.font = NSFont.systemFont(ofSize: 12)
         emptyLabel.textColor = .secondaryLabelColor
@@ -149,38 +204,140 @@ final class BatchQueueStripView: NSView {
         let scrollLeft = inset
         let scrollRight = addButton.frame.minX - gap
         let scrollWidth = max(0, scrollRight - scrollLeft)
+        let indicatorHeight: CGFloat = 10
+        let indicatorGap: CGFloat = 4
         let tileAreaHeight = min(Self.tileSide, max(0, bounds.height - 8))
+        let totalHeight = tileAreaHeight + indicatorGap + indicatorHeight
+        let baseY = max(2, (bounds.height - totalHeight) / 2)
+        let indicatorY = baseY
+        let tileY = baseY + indicatorHeight + indicatorGap
         scrollView.frame = NSRect(
             x: scrollLeft,
-            y: (bounds.height - tileAreaHeight) / 2,
+            y: tileY,
             width: scrollWidth,
             height: tileAreaHeight
         )
-        emptyLabel.frame = scrollView.frame
+        scrollIndicator.frame = NSRect(
+            x: scrollLeft + 2,
+            y: indicatorY,
+            width: max(0, scrollWidth - 4),
+            height: indicatorHeight
+        )
+        emptyLabel.frame = NSRect(
+            x: scrollLeft,
+            y: tileY,
+            width: scrollWidth,
+            height: tileAreaHeight
+        )
 
         let contentWidth = tiles.isEmpty
             ? 0
             : CGFloat(tiles.count) * Self.tileSide
                 + CGFloat(tiles.count - 1) * Self.tileSpacing
-        let documentHeight = scrollView.contentSize.height > 0
-            ? scrollView.contentSize.height
-            : tileAreaHeight
         let documentWidth = max(scrollWidth, contentWidth)
         documentView.frame = NSRect(
             x: 0,
             y: 0,
             width: documentWidth,
-            height: documentHeight
+            height: tileAreaHeight
         )
 
         for (index, tile) in tiles.enumerated() {
             let x = CGFloat(index) * (Self.tileSide + Self.tileSpacing)
             tile.frame = NSRect(
                 x: x,
-                y: (documentHeight - Self.tileSide) / 2,
+                y: (tileAreaHeight - Self.tileSide) / 2,
                 width: Self.tileSide,
                 height: Self.tileSide
             )
+        }
+
+        layoutEdgeControls(
+            tileY: tileY,
+            tileHeight: tileAreaHeight
+        )
+        updateEdgeControls()
+        refreshTileHover()
+    }
+
+    private func layoutEdgeControls(tileY: CGFloat, tileHeight: CGFloat) {
+        let side = Self.edgeControlSide
+        leftFade.frame = NSRect(
+            x: scrollView.frame.minX,
+            y: tileY,
+            width: Self.edgeFadeWidth,
+            height: tileHeight
+        )
+        rightFade.frame = NSRect(
+            x: scrollView.frame.maxX - Self.edgeFadeWidth,
+            y: tileY,
+            width: Self.edgeFadeWidth,
+            height: tileHeight
+        )
+        let buttonY = tileY + (tileHeight - side) / 2
+        leftScrollButton.frame = NSRect(
+            x: scrollView.frame.minX + 2,
+            y: buttonY,
+            width: side,
+            height: side
+        )
+        rightScrollButton.frame = NSRect(
+            x: scrollView.frame.maxX - side - 2,
+            y: buttonY,
+            width: side,
+            height: side
+        )
+    }
+
+    private func updateEdgeControls() {
+        guard !currentItems.isEmpty else {
+            hideScrollAffordances()
+            return
+        }
+
+        let visibleWidth = scrollView.contentSize.width
+        let contentWidth = documentView.frame.width
+        let offset = scrollView.contentView.bounds.origin.x
+        let maxOffset = max(0, contentWidth - visibleWidth)
+        let overflows = maxOffset > 0.5
+        let canScrollLeft = overflows && offset > 0.5
+        let canScrollRight = overflows && offset < maxOffset - 0.5
+
+        leftFade.isHidden = !canScrollLeft
+        rightFade.isHidden = !canScrollRight
+        leftScrollButton.isHidden = !canScrollLeft
+        rightScrollButton.isHidden = !canScrollRight
+        // No bar at all when every thumbnail already fits.
+        scrollIndicator.isHidden = !overflows
+        if overflows {
+            scrollIndicator.visibleFraction = visibleWidth / contentWidth
+            scrollIndicator.offsetFraction = offset / maxOffset
+        }
+    }
+
+    private func hideScrollAffordances() {
+        leftFade.isHidden = true
+        rightFade.isHidden = true
+        leftScrollButton.isHidden = true
+        rightScrollButton.isHidden = true
+        scrollIndicator.isHidden = true
+    }
+
+    /// Removing a tile rebuilds every tile view under a motionless pointer,
+    /// and AppKit does not synthesize a new `mouseEntered` for the replacement.
+    /// Ask the window where the cursor is and mark the tile under it hovered,
+    /// so the next image's close button appears immediately.
+    private func refreshTileHover() {
+        guard let window, window.isKeyWindow else { return }
+        let screenPoint = NSEvent.mouseLocation
+        guard window.frame.contains(screenPoint) else {
+            for tile in tiles { tile.setHovered(false) }
+            return
+        }
+        let windowPoint = window.convertPoint(fromScreen: screenPoint)
+        for tile in tiles {
+            let localPoint = tile.convert(windowPoint, from: nil)
+            tile.setHovered(tile.bounds.contains(localPoint))
         }
     }
 
@@ -212,6 +369,81 @@ final class BatchQueueStripView: NSView {
         emptyLabel.isHidden = !isEmpty
         clearButton.isHidden = isEmpty
         clearButton.isEnabled = !isEmpty
+        updateEdgeControls()
+    }
+
+    // MARK: Scrolling
+
+    private var pageStep: CGFloat {
+        max(
+            Self.tileSide + Self.tileSpacing,
+            scrollView.contentSize.width * 0.8
+        )
+    }
+
+    private func scrollHorizontally(by delta: CGFloat) {
+        let clipView = scrollView.contentView
+        let maxOffset = max(
+            0,
+            documentView.frame.width - clipView.bounds.width
+        )
+        let target = min(max(0, clipView.bounds.origin.x + delta), maxOffset)
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.18
+            context.allowsImplicitAnimation = true
+            clipView.animator().setBoundsOrigin(
+                NSPoint(x: target, y: clipView.bounds.origin.y)
+            )
+        } completionHandler: { [weak self] in
+            guard let self else { return }
+            self.scrollView.reflectScrolledClipView(clipView)
+            self.updateEdgeControls()
+        }
+        updateEdgeControls()
+    }
+
+    private func scroll(toFraction fraction: CGFloat) {
+        let clipView = scrollView.contentView
+        let maxOffset = max(
+            0,
+            documentView.frame.width - clipView.bounds.width
+        )
+        guard maxOffset > 0 else { return }
+        let target = min(max(0, fraction), 1) * maxOffset
+        clipView.scroll(to: NSPoint(x: target, y: clipView.bounds.origin.y))
+        scrollView.reflectScrolledClipView(clipView)
+        updateEdgeControls()
+    }
+
+    @objc private func clipViewBoundsChanged(_ note: Notification) {
+        updateEdgeControls()
+        refreshTileHover()
+    }
+
+    private func configureEdgeButton(
+        _ button: NSButton,
+        symbol: String,
+        action: Selector
+    ) {
+        button.title = ""
+        button.isBordered = false
+        button.bezelStyle = .regularSquare
+        button.imagePosition = .imageOnly
+        button.imageScaling = .scaleProportionallyDown
+        button.image = NSImage(
+            systemSymbolName: symbol,
+            accessibilityDescription: nil
+        )?.withSymbolConfiguration(
+            NSImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
+        )
+        button.contentTintColor = .secondaryLabelColor
+        button.target = self
+        button.action = action
+        button.wantsLayer = true
+        button.layer?.backgroundColor = NSColor.windowBackgroundColor
+            .withAlphaComponent(0.92).cgColor
+        button.layer?.cornerRadius = Self.edgeControlSide / 2
+        button.isHidden = true
     }
 
     // MARK: Actions
@@ -222,6 +454,170 @@ final class BatchQueueStripView: NSView {
 
     @objc private func clearTapped() {
         onClearAll?()
+    }
+
+    @objc private func scrollLeftTapped() {
+        scrollHorizontally(by: -pageStep)
+    }
+
+    @objc private func scrollRightTapped() {
+        scrollHorizontally(by: pageStep)
+    }
+}
+
+// MARK: - Horizontal wheel support
+
+/// Maps vertical wheel / two-finger scrolling onto the horizontal queue, so a
+/// user who never spots the scroller can still browse with an ordinary wheel.
+private final class HorizontalQueueScrollView: NSScrollView {
+    override func scrollWheel(with event: NSEvent) {
+        let deltaY = event.scrollingDeltaY
+        if abs(event.scrollingDeltaX) < abs(deltaY), deltaY != 0,
+           let documentView {
+            let clipView = contentView
+            let maxOffset = max(
+                0,
+                documentView.frame.width - clipView.bounds.width
+            )
+            if maxOffset > 0 {
+                let multiplier: CGFloat = event.hasPreciseScrollingDeltas ? 1 : 10
+                let target = min(
+                    max(0, clipView.bounds.origin.x - deltaY * multiplier),
+                    maxOffset
+                )
+                clipView.scroll(
+                    to: NSPoint(x: target, y: clipView.bounds.origin.y)
+                )
+                reflectScrolledClipView(clipView)
+                return
+            }
+        }
+        super.scrollWheel(with: event)
+    }
+}
+
+// MARK: - Scroll indicator
+
+/// Slim custom indicator: a 3 pt track with a 4 pt knob, hidden entirely when
+/// the queue fits. Click or drag anywhere on it to jump/scrub the strip.
+private final class QueueScrollIndicatorView: NSView {
+    var onScrollToFraction: ((CGFloat) -> Void)?
+    var visibleFraction: CGFloat = 1 {
+        didSet { needsDisplay = true }
+    }
+    var offsetFraction: CGFloat = 0 {
+        didSet { needsDisplay = true }
+    }
+
+    private var grabOffset: CGFloat?
+    private let trackHeight: CGFloat = 3
+    private let knobHeight: CGFloat = 4
+
+    private var knobWidth: CGFloat {
+        max(24, bounds.width * min(max(visibleFraction, 0), 1))
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard bounds.width > 0 else { return }
+
+        let track = NSRect(
+            x: 0,
+            y: (bounds.height - trackHeight) / 2,
+            width: bounds.width,
+            height: trackHeight
+        )
+        NSColor.quaternaryLabelColor.withAlphaComponent(0.30).setFill()
+        NSBezierPath(
+            roundedRect: track,
+            xRadius: trackHeight / 2,
+            yRadius: trackHeight / 2
+        ).fill()
+
+        guard visibleFraction < 0.999 else { return }
+        let width = knobWidth
+        let travel = max(0, bounds.width - width)
+        let knobX = min(max(0, offsetFraction), 1) * travel
+        let knob = NSRect(
+            x: knobX,
+            y: (bounds.height - knobHeight) / 2,
+            width: width,
+            height: knobHeight
+        )
+        NSColor.secondaryLabelColor.withAlphaComponent(0.55).setFill()
+        NSBezierPath(
+            roundedRect: knob,
+            xRadius: knobHeight / 2,
+            yRadius: knobHeight / 2
+        ).fill()
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        addCursorRect(bounds, cursor: .pointingHand)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        let width = knobWidth
+        let travel = max(0, bounds.width - width)
+        let knobX = min(max(0, offsetFraction), 1) * travel
+        if point.x >= knobX, point.x <= knobX + width {
+            grabOffset = point.x - knobX
+        } else {
+            grabOffset = width / 2
+            updateFraction(at: point.x)
+        }
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        updateFraction(at: convert(event.locationInWindow, from: nil).x)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        grabOffset = nil
+    }
+
+    private func updateFraction(at x: CGFloat) {
+        let width = knobWidth
+        let travel = max(1, bounds.width - width)
+        let originX = x - (grabOffset ?? width / 2)
+        onScrollToFraction?(min(max(0, originX / travel), 1))
+    }
+}
+
+// MARK: - Edge fade
+
+/// Non-interactive gradient that fades tiles into the window background.
+private final class QueueEdgeFadeView: NSView {
+    enum Edge {
+        case left
+        case right
+    }
+
+    private let edge: Edge
+
+    init(edge: Edge) {
+        self.edge = edge
+        super.init(frame: .zero)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        nil
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let background = NSColor.windowBackgroundColor
+        let clear = background.withAlphaComponent(0)
+        let gradient = NSGradient(
+            starting: edge == .left ? background : clear,
+            ending: edge == .left ? clear : background
+        )
+        gradient?.draw(in: bounds, angle: 0)
     }
 }
 
@@ -285,12 +681,16 @@ private final class BatchQueueTileView: NSView {
     }
 
     override func mouseEntered(with event: NSEvent) {
-        isHovered = true
-        needsDisplay = true
+        setHovered(true)
     }
 
     override func mouseExited(with event: NSEvent) {
-        isHovered = false
+        setHovered(false)
+    }
+
+    func setHovered(_ hovered: Bool) {
+        guard isHovered != hovered else { return }
+        isHovered = hovered
         needsDisplay = true
     }
 

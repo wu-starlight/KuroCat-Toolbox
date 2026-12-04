@@ -142,6 +142,8 @@ final class ImageProcessorWindowController: NSWindowController, NSWindowDelegate
     /// Quality used by compress mode, preserved while convert mode borrows the
     /// shared quality value for its high-quality default.
     private var compressQuality: Int = 80
+    /// Compress-mode palette choice, restored when leaving convert mode.
+    private var compressReducePalette = ImageProcessSettings().pngReducePalette
 
     /// Last successful preview, reused by copy / save / drag-out so OxiPNG
     /// extreme mode is not run twice for the same selection and settings.
@@ -394,11 +396,14 @@ final class ImageProcessorWindowController: NSWindowController, NSWindowDelegate
     private func resetBatchUI() {
         batchSessionID = nil
         isBatchExporting = false
+        progressBar.stopAnimation(nil)
+        progressBar.isIndeterminate = false
         progressRow.isHidden = true
         cancelButton.isHidden = true
         cancelButton.isEnabled = true
         progressBar.doubleValue = 0
         progressLabel.stringValue = ""
+        batchButton.isEnabled = true
     }
 
     // MARK: Active image
@@ -905,20 +910,38 @@ final class ImageProcessorWindowController: NSWindowController, NSWindowDelegate
     }
 
     private func startBatchExport(to directory: URL) {
+        let exportDirectory: URL
+        do {
+            exportDirectory = try ImageExportDirectory.makeWrapper(in: directory)
+        } catch {
+            toast(L(
+                "无法创建导出文件夹",
+                "Could not create the export folder",
+                "Не удалось создать папку экспорта"
+            ))
+            return
+        }
+
         isBatchExporting = true
         let session = UUID()
         batchSessionID = session
         let total = coordinator.items.count
-        batchButton.isHidden = true
+        // Keep the button in place as a disabled "Exporting…" affordance, so
+        // the click location always gives immediate feedback even before the
+        // first image finishes; the row below carries the determinate bar.
+        batchButton.isHidden = false
+        batchButton.isEnabled = false
+        batchButton.title = L("正在导出…", "Exporting…", "Экспорт…")
         progressRow.isHidden = false
         cancelButton.isHidden = false
         cancelButton.isEnabled = true
-        progressBar.doubleValue = 0
-        progressLabel.stringValue = "0 / \(total)"
+        progressBar.isIndeterminate = true
+        progressBar.startAnimation(nil)
+        progressLabel.stringValue = L("准备中…", "Preparing…", "Подготовка…")
         window?.contentView?.layoutSubtreeIfNeeded()
 
         coordinator.exportBatch(
-            toDirectory: directory,
+            toDirectory: exportDirectory,
             progress: { [weak self] done, total in
                 DispatchQueue.main.async {
                     guard let self, self.batchSessionID == session else { return }
@@ -928,13 +951,17 @@ final class ImageProcessorWindowController: NSWindowController, NSWindowDelegate
             completion: { [weak self] summary in
                 DispatchQueue.main.async {
                     guard let self, self.batchSessionID == session else { return }
-                    self.finishBatchExport(summary, directory: directory)
+                    self.finishBatchExport(summary, directory: exportDirectory)
                 }
             }
         )
     }
 
     private func updateBatchProgress(done: Int, total: Int) {
+        if progressBar.isIndeterminate {
+            progressBar.stopAnimation(nil)
+            progressBar.isIndeterminate = false
+        }
         progressBar.doubleValue = total > 0
             ? Double(done) / Double(total) * 100
             : 0
@@ -944,14 +971,20 @@ final class ImageProcessorWindowController: NSWindowController, NSWindowDelegate
     @objc private func cancelBatchTapped() {
         coordinator.cancelBatch()
         cancelButton.isEnabled = false
+        progressBar.stopAnimation(nil)
+        progressBar.isIndeterminate = false
         progressLabel.stringValue = L("正在取消…", "Cancelling…", "Отмена…")
     }
 
     private func finishBatchExport(_ summary: BatchExportSummary, directory: URL) {
         isBatchExporting = false
         batchSessionID = nil
+        progressBar.stopAnimation(nil)
+        progressBar.isIndeterminate = false
+        progressBar.doubleValue = 0
         progressRow.isHidden = true
         cancelButton.isHidden = true
+        batchButton.isEnabled = true
         refreshQueueUI()
 
         let savedText = Self.byteText(abs(summary.totalSavedBytes))
@@ -1027,12 +1060,15 @@ final class ImageProcessorWindowController: NSWindowController, NSWindowDelegate
             ? BatchQueueStripView.preferredHeight
             : 0
 
-        batchButton.isHidden = coordinator.items.count < 2 || isBatchExporting
-        batchButton.title = L(
-            "全部应用并导出 (\(coordinator.items.count))",
-            "Apply to All & Export (\(coordinator.items.count))",
-            "Применить ко всем и экспортировать (\(coordinator.items.count))"
-        )
+        batchButton.isHidden = coordinator.items.count < 2 && !isBatchExporting
+        batchButton.isEnabled = !isBatchExporting
+        if !isBatchExporting {
+            batchButton.title = L(
+                "全部应用并导出 (\(coordinator.items.count))",
+                "Apply to All & Export (\(coordinator.items.count))",
+                "Применить ко всем и экспортировать (\(coordinator.items.count))"
+            )
+        }
 
         // An empty queue must not carry the previous image's sizing state
         // into the next one, whether it was cleared or its last tile removed.
@@ -2031,6 +2067,7 @@ final class ImageProcessorWindowController: NSWindowController, NSWindowDelegate
             // Entering convert mode starts from high-quality defaults, but
             // remember the compress-mode quality so it can be restored.
             compressQuality = coordinator.settings.quality
+            compressReducePalette = coordinator.settings.pngReducePalette
             coordinator.settings.quality = 90
             coordinator.settings.pngLevel = .standard
             coordinator.settings.pngReducePalette = false
@@ -2045,8 +2082,10 @@ final class ImageProcessorWindowController: NSWindowController, NSWindowDelegate
             selectFormatInPopup(coordinator.settings.format)
         } else if previousMode == .convert {
             coordinator.settings.quality = min(100, max(1, compressQuality))
+            coordinator.settings.pngReducePalette = compressReducePalette
             qualitySlider.doubleValue = Double(coordinator.settings.quality)
             qualityValueLabel.stringValue = "\(coordinator.settings.quality)"
+            reducePaletteCheckbox.state = compressReducePalette ? .on : .off
         }
 
         cachedProcessed = nil
