@@ -2258,9 +2258,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 ))
             } else {
                 self.overlayWindow.catView.showToast(text: L(
-                    "收到！正在打开图片处理工具",
-                    "Got it! Opening Image Processor",
-                    "Принято! Открываю обработку изображений"
+                    "打开图片处理工具",
+                    "Opening Image Processor",
+                    "Открываю обработку изображений"
                 ))
             }
         }

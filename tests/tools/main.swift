@@ -5171,6 +5171,7 @@ do {
     check(convertPNG.format == .webp, "convert mode uses the target format")
 
     check(ImageProcessSettings().pngDither, "PNG-8 dither defaults to on")
+    check(ImageProcessSettings().pngReducePalette, "PNG-8 palette reduction defaults to on")
 }
 
 // WebP encoding, rotation and promised filenames.
@@ -5401,6 +5402,28 @@ do {
     check(after == originals, "batch export leaves original files untouched")
 } catch {
     check(false, "batch export test failed: \(error)")
+}
+
+// Batch exports get a unique wrapper folder so they never scatter files into
+// the user's chosen directory or collide with its existing structure.
+do {
+    let parent = makeTempDir("export-wrapper")
+    let date = Date(timeIntervalSince1970: 0)
+    let first = try ImageExportDirectory.makeWrapper(in: parent, date: date)
+    let second = try ImageExportDirectory.makeWrapper(in: parent, date: date)
+    check(first != second, "export wrapper avoids name collisions")
+    var isDirectory: ObjCBool = false
+    check(
+        FileManager.default.fileExists(atPath: first.path, isDirectory: &isDirectory)
+            && isDirectory.boolValue,
+        "export wrapper is created as a directory"
+    )
+    check(
+        first.lastPathComponent.hasPrefix("KuroCat Export "),
+        "export wrapper has a clear name"
+    )
+} catch {
+    check(false, "export wrapper setup failed: \(error)")
 }
 
 // Rotation actions used to crash with a Swift exclusivity violation because
@@ -6111,6 +6134,12 @@ do {
 } catch {
     check(false, "dropped batch loader setup failed: \(error)")
 }
+
+check(
+    BatchQueueStripView.preferredHeight
+        >= BatchQueueStripView.tileSide + 15,
+    "queue strip reserves height for the slim scroll indicator"
+)
 
 // MARK: - Image Processor Task 6: ImageProcessorTool
 
