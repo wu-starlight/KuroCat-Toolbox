@@ -44,14 +44,14 @@
   - Instant cascading menus for your favorite folders, apps, and Finder aliases/symlinks.
   - `⌘ + Click` copies the full path; `⌥ + Click` opens the folder (or parent folder) in Terminal / iTerm.
   - Supports multiple independent folder menus configured via JSON.
-- **Sticky Notes v2** *(macOS 15+ · `⌃⌥N` / Quick Capture `⇧⌘Space`)*
+- **Sticky Notes** (`⌃⌥N` / Quick Capture `⇧⌘Space`)
   - Compact accordion strip list with side hover preview and smooth in-place card expansion.
   - Live Markdown syntax hiding, clickable `☐` / `☑` checklists, 8 paper tints, inline images, and tear-off floating pinned cards (resizable from any edge or corner).
   - Includes a 10-second undo-delete bar, archive & full-text search window, and non-activating Quick Capture (`⇧⌘Space` with `⌘1` new / `⌘2–9` append).
-- **Clipboard History** *(macOS 14+ · `⌃⌥V`)*
+- **Clipboard History** (`⌃⌥V`)
   - Local-only history for plain text, RTF/HTML, images, and Finder files.
   - Privacy filtering (concealed/transient pasteboard types, ignored apps, custom regexps), instant mixed/fuzzy/exact/regex search, pinning, side preview, keyboard-first shortcuts, and optional auto-paste.
-- **Screenshot & Pin** *(macOS 14+ · `⌃⌥A`)*
+- **Screenshot & Pin** (`⌃⌥A`)
   - Native `ScreenCaptureKit` multi-display Retina capture with window snapping and 8-handle selection resizing.
   - 8× pixel magnifier with HEX/RGB color picker (`Shift` to toggle, `C` to copy), 9 re-editable vector annotations (shapes, arrows, freehand, highlighter, mosaic/blur, text, eraser), and up to 32 floating pinned image windows (scroll to zoom 20%–500%, `⌥ + scroll` for opacity 20%–100%).
 - **Offline Image Processor** *(Apple Silicon `arm64`)*
@@ -74,7 +74,7 @@
 ### Permissions (Requested Only When Needed)
 
 - **Input Monitoring**: Required by the desktop pet for global keyboard and mouse reactions.
-- **Screen Recording**: Requested on demand only when you trigger the Screenshot tool (`macOS 14+`).
+- **Screen Recording**: Requested on demand only when you trigger the Screenshot tool.
 - **Files & Folders**: Prompted by macOS if you add protected directories (Desktop, Documents, Downloads, etc.) to Quick File Menu.
 - **Accessibility**: Not requested by default; only prompted if you explicitly enable **Auto-Paste** in **Settings → Tools → Clipboard**.
 
