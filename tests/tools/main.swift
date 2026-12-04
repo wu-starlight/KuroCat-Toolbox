@@ -5991,6 +5991,127 @@ do {
     check(false, "image input scanner setup failed: \(error)")
 }
 
+// MARK: - Cat image drop classification
+
+do {
+    let dir = makeTempDir("cat-image-drop")
+    let emptyDir = dir.appendingPathComponent("empty", isDirectory: true)
+    try FileManager.default.createDirectory(at: emptyDir, withIntermediateDirectories: true)
+
+    let pngURL = dir.appendingPathComponent("photo.PNG")
+    _ = FileManager.default.createFile(atPath: pngURL.path, contents: Data([0]))
+    let noteURL = dir.appendingPathComponent("note.txt")
+    _ = FileManager.default.createFile(atPath: noteURL.path, contents: Data([0]))
+
+    check(ImageInputScanner.isSupportedImage(pngURL), "uppercase PNG extension is supported")
+    check(
+        ImageInputScanner.isSupportedImage(dir.appendingPathComponent("x.webp")),
+        "webp extension is supported"
+    )
+    check(!ImageInputScanner.isSupportedImage(noteURL), "txt is not a supported image")
+
+    check(
+        CatFileDropClassifier.isQuickImageCandidate(pngURL),
+        "supported image is a quick drop candidate"
+    )
+    check(
+        CatFileDropClassifier.isQuickImageCandidate(emptyDir),
+        "local folder is a quick drop candidate"
+    )
+    check(
+        !CatFileDropClassifier.isQuickImageCandidate(noteURL),
+        "non-image file is not a quick drop candidate"
+    )
+
+    check(
+        CatFileDropClassifier.classify(
+            hasSkinURL: true,
+            hasImageCandidate: true,
+            canAcceptImages: true
+        ) == .skin,
+        "skin files take priority over images"
+    )
+    check(
+        CatFileDropClassifier.classify(
+            hasSkinURL: false,
+            hasImageCandidate: true,
+            canAcceptImages: true
+        ) == .image,
+        "image candidate is accepted when the image processor is available"
+    )
+    check(
+        CatFileDropClassifier.classify(
+            hasSkinURL: false,
+            hasImageCandidate: true,
+            canAcceptImages: false
+        ) == .none,
+        "images are ignored when the image processor is unavailable"
+    )
+
+    // The quick check accepts a folder, but the real on-drop expansion must
+    // reject one without any processable image instead of opening an empty window.
+    check(
+        ImageInputScanner.expandURLs([emptyDir]).isEmpty,
+        "empty folder expands to no images"
+    )
+    check(
+        ImageInputScanner.expandURLs([dir]).count == 1,
+        "on-drop expansion keeps only the image in a mixed folder"
+    )
+} catch {
+    check(false, "cat image drop classification setup failed: \(error)")
+}
+
+// MARK: - Dropped batch loader (off-main inspection)
+
+do {
+    _ = NSApplication.shared
+    let dir = makeTempDir("image-drop-loader")
+    let image = makeCGImage(width: 8, height: 8) { _, _ in (10, 20, 30, 255) }
+    try encodeSingleImage(image, type: "public.png")
+        .write(to: dir.appendingPathComponent("a.png"))
+    try encodeSingleImage(image, type: "public.jpeg")
+        .write(to: dir.appendingPathComponent("b.jpg"))
+    try "not an image".write(
+        to: dir.appendingPathComponent("note.txt"),
+        atomically: true,
+        encoding: .utf8
+    )
+
+    let loaded = ImageDroppedBatchLoader.inspect([dir])
+    check(loaded.items.count == 2, "dropped batch loader inspects every supported image")
+    check(loaded.failures == 0, "dropped batch loader reports no failures for valid images")
+    check(
+        loaded.items.allSatisfy { $0.metadata.thumbnail != nil },
+        "dropped batch loader builds thumbnails"
+    )
+    check(
+        Set(loaded.items.map(\.displayName)) == ["a.png", "b.jpg"],
+        "dropped batch loader keeps file names"
+    )
+
+    let empty = makeTempDir("image-drop-loader-empty")
+    let emptyResult = ImageDroppedBatchLoader.inspect([empty])
+    check(emptyResult.items.isEmpty, "empty folder yields no prepared items")
+
+    // A supported extension with corrupt bytes is a counted failure, not a crash.
+    let corrupt = dir.appendingPathComponent("broken.png")
+    try Data([0, 1, 2]).write(to: corrupt)
+    let mixed = ImageDroppedBatchLoader.inspect([corrupt])
+    check(
+        mixed.items.isEmpty && mixed.failures == 1,
+        "corrupt image is counted as a failure"
+    )
+
+    // Applying a prepared batch must not re-inspect on the main thread.
+    let coordinator = ImageJobCoordinator()
+    let added = coordinator.addPreparedItems(loaded.items)
+    check(added.count == loaded.items.count, "prepared items append to the queue")
+    check(coordinator.items.count == loaded.items.count, "coordinator keeps prepared items")
+} catch {
+    check(false, "dropped batch loader setup failed: \(error)")
+}
+
 // MARK: - Image Processor Task 6: ImageProcessorTool
 
 #if arch(arm64) && KURO_HAS_IMAGE_CORE

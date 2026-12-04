@@ -75,6 +75,46 @@ enum ImageInputScanner {
     }
 }
 
+// MARK: - Cat drop classification
+
+/// What a Finder drag hovering over the cat should do.
+enum CatFileDropKind: Equatable {
+    case skin
+    case image
+    case none
+}
+
+/// Pure drag-over classification shared by `CatCanvasView` and the tool tests.
+/// Lives outside the architecture gate so it is testable everywhere.
+enum CatFileDropClassifier {
+    /// Fast top-level test used on every `draggingUpdated`: supported image
+    /// extension or a local directory only. Never enumerates directory
+    /// contents — that work stays in `ImageInputScanner` and runs on drop.
+    static func isQuickImageCandidate(_ url: URL) -> Bool {
+        if ImageInputScanner.isSupportedImage(url) { return true }
+        var isDirectory: ObjCBool = false
+        return FileManager.default.fileExists(
+            atPath: url.standardizedFileURL.path,
+            isDirectory: &isDirectory
+        ) && isDirectory.boolValue
+    }
+
+    static func hasQuickImageCandidate(_ urls: [URL]) -> Bool {
+        urls.contains(where: isQuickImageCandidate)
+    }
+
+    /// Skin imports win when a drag mixes skin files and images.
+    static func classify(
+        hasSkinURL: Bool,
+        hasImageCandidate: Bool,
+        canAcceptImages: Bool
+    ) -> CatFileDropKind {
+        if hasSkinURL { return .skin }
+        guard canAcceptImages, hasImageCandidate else { return .none }
+        return .image
+    }
+}
+
 // MARK: - Tool
 
 #if arch(arm64) && KURO_HAS_IMAGE_CORE
@@ -156,6 +196,18 @@ final class ImageProcessorTool: NSObject, KuroTool, KuroToolType {
         let controller = ensureWindowController()
         controller.presentWindow()
         controller.ingestDroppedURLs(urls)
+    }
+
+    /// Cat entry: inspect the dropped batch off the main thread and only show
+    /// the window once it is ready, so a large folder never freezes the pet.
+    /// `completion` runs on the main thread with the number of loaded images.
+    func handleDroppedFilesWhenReady(
+        _ urls: [URL],
+        from anchor: ToolAnchor,
+        completion: @escaping (Int) -> Void
+    ) {
+        let controller = ensureWindowController()
+        controller.ingestDroppedURLs(urls, presentWhenReady: true, completion: completion)
     }
 
     func closeOwnedWindows() {

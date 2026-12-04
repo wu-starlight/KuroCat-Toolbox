@@ -653,6 +653,9 @@ final class CatPhysics {
     }
     private(set) var dizzyPhase: CGFloat = 0
     private(set) var isScruffDragging = false
+    /// True while a supported image/file drag hovers the cat; holds the
+    /// expectant hunting pose until the drag leaves or is dropped.
+    var isImageDropHovering: Bool = false
     private var scruffDragDx: CGFloat = 0
     private var scruffDragDy: CGFloat = 0
     private var scruffDragAccumX: CGFloat = 0
@@ -1168,7 +1171,8 @@ final class CatPhysics {
             hasYawnedThisIdle = true
             yawnTimer = 0
         }
-        if !activeKeys.isEmpty || idleSeconds < 5 {
+        // A hovering image drop wakes the cat immediately, even mid-yawn.
+        if !activeKeys.isEmpty || idleSeconds < 5 || isImageDropHovering {
             isYawning = false
             hasYawnedThisIdle = false
             yawnAmount = max(0, yawnAmount - dt * 6.0)
@@ -1189,7 +1193,7 @@ final class CatPhysics {
         } else {
             yawnAmount = max(0, yawnAmount - dt * 4.0)
         }
-        if activeKeys.isEmpty && idleSeconds > 45 {
+        if activeKeys.isEmpty && idleSeconds > 45 && !isImageDropHovering {
             let targetSleep = min(1.0, CGFloat((idleSeconds - 45) / 35.0))
             sleepiness += (targetSleep - sleepiness) * dt * 1.5
             if sleepiness > 0.8 {
@@ -1214,6 +1218,13 @@ final class CatPhysics {
             huntIntensity.target = 1
             fastMouseDuration = 0
             dizzyTimer = 0
+        } else if isImageDropHovering && !isScruffDragging && dizzyTimer <= 0 {
+            // Expectant pose while an image is held over the cat: wide round
+            // eyes and a slight crouch. Releases back to the normal spring
+            // once the drag leaves, so `alwaysHunt` still behaves as before.
+            huntIntensity.target = max(huntIntensity.target, 0.85)
+            fastMouseDuration = 0
+            sleepiness = 0
         } else if !isScruffDragging && dizzyTimer <= 0 && mouseSpeed > 1500 && petHeadIntensity < 0.25 && petBodyIntensity < 0.25 {
             // Only rapid mouse shaking/flicking triggers hunting dilation (ignore casual movement)
             let boost = min(1.0, (mouseSpeed - 1500) / 1800.0)
@@ -1226,7 +1237,9 @@ final class CatPhysics {
         huntIntensity.step(dt: dt, stiffness: 85, damping: 16)
         let hunt = max(0, min(1, huntIntensity.value))
 
-        if !alwaysHunt && !isScruffDragging && dizzyTimer <= 0 && hunt > 0.42 {
+        // An image hovering over the cat is an expectant pose, not mouse
+        // shaking: never let it accumulate into the dizzy collapse.
+        if !alwaysHunt && !isScruffDragging && !isImageDropHovering && dizzyTimer <= 0 && hunt > 0.42 {
             fastMouseDuration += dt
             if fastMouseDuration >= 10.0 {
                 dizzyTimer = 6.0

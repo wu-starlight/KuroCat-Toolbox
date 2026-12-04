@@ -254,6 +254,10 @@ final class CatCanvasView: NSView {
     var onUserInteraction: (() -> Void)?
     /// A `.kurocat` dropped onto the cat is imported and worn right away.
     var onDropSkinFiles: (([URL]) -> Void)?
+    /// Supported image files (or folders) may also be dropped onto the cat
+    /// when the image processor is available and enabled.
+    var canAcceptImageDrop: (() -> Bool)?
+    var onDropImageFiles: (([URL]) -> Void)?
 
     /// Extra transparent space reserved above the cat canvas, so the hourly
     /// toast pill (60pt above the head) never gets clipped by the view bounds.
@@ -261,6 +265,10 @@ final class CatCanvasView: NSView {
 
     private var lastHoverCanvasPt: CGPoint?
     private var isDragging = false
+    private var cachedDropKind: CatFileDropKind?
+    private var cachedDropPasteboardChangeCount: Int = -1
+    private var cachedFileDragBoardChangeCount: Int = -1
+    private var cachedFileDragHasImageCandidate = false
     private var pendingDoubleClickToggle = false
     private var doubleClickDownScreenPt: CGPoint = .zero
     private var isRotating = false
@@ -416,6 +424,34 @@ final class CatCanvasView: NSView {
         updateHoverAndClickThrough()
     }
 
+    /// Drags are routed by the window server, which skips windows flagged as
+    /// ignoring mouse events. Returns true while a file drag is in flight over
+    /// this window, after making sure the window accepts it.
+    ///
+    /// This also drives the expectant pose from the drag pasteboard, so the
+    /// cat reacts even before AppKit delivers `draggingEntered`.
+    private func keepVisibleToFileDrag(in win: NSWindow) -> Bool {
+        guard NSEvent.pressedMouseButtons & 0x1 != 0,
+              win.frame.contains(NSEvent.mouseLocation) else { return false }
+        let dragBoard = NSPasteboard(name: .drag)
+        guard dragBoard.types?.contains(.fileURL) == true else { return false }
+        if win.ignoresMouseEvents {
+            win.ignoresMouseEvents = false
+        }
+        guard canAcceptImageDrop?() == true else { return true }
+        if dragBoard.changeCount != cachedFileDragBoardChangeCount {
+            cachedFileDragBoardChangeCount = dragBoard.changeCount
+            let urls = dragBoard.pasteboardItems?.compactMap { item -> URL? in
+                guard let string = item.string(forType: .fileURL),
+                      let url = URL(string: string), url.isFileURL else { return nil }
+                return url
+            } ?? []
+            cachedFileDragHasImageCandidate = CatFileDropClassifier.hasQuickImageCandidate(urls)
+        }
+        setImageDropHovering(cachedFileDragHasImageCandidate)
+        return true
+    }
+
     /// Updates smart click-through, cursor shape, and head petting strokes.
     func updateHoverAndClickThrough() {
         guard let win = window else { return }
@@ -430,6 +466,25 @@ final class CatCanvasView: NSView {
             if win.ignoresMouseEvents {
                 win.ignoresMouseEvents = false
             }
+            return
+        }
+        // The window server skips windows that ignore mouse events when
+        // routing a drag, so a Finder drag that reaches the cat while the
+        // window is click-through would never call `draggingEntered`.
+        // Keep the window in hit testing only while a file drag is in flight
+        // and the pointer is over us; normal click-through resumes on drop.
+        if keepVisibleToFileDrag(in: win) { return }
+        // Safety net: never leave the expectant pose stuck if a drag ends
+        // without an AppKit exit callback (e.g. drop outside or Esc).
+        if NSEvent.pressedMouseButtons & 0x1 == 0 {
+            if physics.isImageDropHovering { setImageDropHovering(false) }
+            cachedFileDragBoardChangeCount = -1
+            cachedFileDragHasImageCandidate = false
+        }
+        // While a file hovers the cat, keep the pose and skip head petting;
+        // otherwise the drag movement would close the eyes as a pet stroke.
+        if physics.isImageDropHovering {
+            if win.ignoresMouseEvents { win.ignoresMouseEvents = false }
             return
         }
 
@@ -725,7 +780,7 @@ final class CatCanvasView: NSView {
         (window as? OverlayWindow)?.applyScale(newScale)
     }
 
-    // MARK: Drag & drop of .kurocat skins onto the cat
+    // MARK: Drag & drop of .kurocat skins or images onto the cat
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -741,20 +796,95 @@ final class CatCanvasView: NSView {
         needsDisplay = true
     }
 
+    /// Classified once per pasteboard change so `draggingUpdated` never walks
+    /// directory contents while the pointer moves across the cat.
+    private func resolveDropKind(for sender: NSDraggingInfo) -> CatFileDropKind {
+        let changeCount = sender.draggingPasteboard.changeCount
+        if changeCount == cachedDropPasteboardChangeCount, let cachedDropKind {
+            return cachedDropKind
+        }
+
+        let skinURLs = SkinDropView.fileURLs(from: sender, kurocatOnly: true)
+        let canAcceptImages = canAcceptImageDrop?() == true
+        let allURLs = skinURLs.isEmpty && canAcceptImages
+            ? SkinDropView.fileURLs(from: sender, kurocatOnly: false)
+            : []
+        let kind = CatFileDropClassifier.classify(
+            hasSkinURL: !skinURLs.isEmpty,
+            hasImageCandidate: CatFileDropClassifier.hasQuickImageCandidate(allURLs),
+            canAcceptImages: canAcceptImages
+        )
+
+        cachedDropPasteboardChangeCount = changeCount
+        cachedDropKind = kind
+        return kind
+    }
+
+    private func setImageDropHovering(_ hovering: Bool) {
+        guard physics.isImageDropHovering != hovering else { return }
+        physics.isImageDropHovering = hovering
+        onUserInteraction?()
+        needsDisplay = true
+    }
+
+    /// Drags can end without a drop (Esc, drop outside, another window), so
+    /// every exit path must clear the expectant pose.
+    private func clearDropSession() {
+        setImageDropHovering(false)
+        cachedDropKind = nil
+        cachedDropPasteboardChangeCount = -1
+    }
+
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        SkinDropView.fileURLs(from: sender, kurocatOnly: true).isEmpty ? [] : .copy
+        switch resolveDropKind(for: sender) {
+        case .skin:
+            setImageDropHovering(false)
+            return .copy
+        case .image:
+            setImageDropHovering(true)
+            return .copy
+        case .none:
+            setImageDropHovering(false)
+            return []
+        }
     }
 
     override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
         draggingEntered(sender)
     }
 
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        clearDropSession()
+    }
+
+    override func draggingEnded(_ sender: NSDraggingInfo) {
+        clearDropSession()
+    }
+
+    override func concludeDragOperation(_ sender: NSDraggingInfo?) {
+        clearDropSession()
+    }
+
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
-        let urls = SkinDropView.fileURLs(from: sender, kurocatOnly: true)
-        guard !urls.isEmpty else { return false }
-        // Import after the drag session ends so an error alert never blocks the drag source.
-        DispatchQueue.main.async { [weak self] in self?.onDropSkinFiles?(urls) }
-        return true
+        let kind = resolveDropKind(for: sender)
+        clearDropSession()
+
+        switch kind {
+        case .skin:
+            let urls = SkinDropView.fileURLs(from: sender, kurocatOnly: true)
+            guard !urls.isEmpty else { return false }
+            // Import after the drag session ends so an error alert never blocks the drag source.
+            DispatchQueue.main.async { [weak self] in self?.onDropSkinFiles?(urls) }
+            return true
+        case .image:
+            let urls = SkinDropView.fileURLs(from: sender, kurocatOnly: false)
+            guard !urls.isEmpty else { return false }
+            // Expand folders after the drag session ends, off the drag loop.
+            DispatchQueue.main.async { [weak self] in self?.onDropImageFiles?(urls) }
+            return true
+        case .none:
+            return false
+        }
     }
 
     // MARK: - Toast API (hourly announcement pill)
@@ -1045,7 +1175,16 @@ final class SkinDropView: NSView {
 
     static func fileURLs(from info: NSDraggingInfo, kurocatOnly: Bool) -> [URL] {
         let objects = info.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
-        let urls = (objects as? [URL]) ?? []
+        var urls = (objects as? [URL]) ?? []
+        // Some drag sources only expose the raw `fileURL` string.
+        if urls.isEmpty, let items = info.draggingPasteboard.pasteboardItems {
+            for item in items {
+                if let string = item.string(forType: .fileURL),
+                   let url = URL(string: string), url.isFileURL {
+                    urls.append(url)
+                }
+            }
+        }
         if !kurocatOnly { return urls }
         return urls.filter { url in
             let ext = url.pathExtension.lowercased()
