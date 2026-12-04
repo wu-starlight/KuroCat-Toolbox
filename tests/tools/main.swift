@@ -464,8 +464,8 @@ check(
 )
 check(
     KeyComboValidator.defaultCombo
-        == KeyCombo(keyCode: 46, carbonModifiers: UInt32(controlKey | optionKey)),
-    "default combo is control-option-M"
+        == KeyCombo(keyCode: 6, carbonModifiers: UInt32(controlKey | shiftKey)),
+    "default combo is control-shift-Z"
 )
 
 func freshDefaults(_ name: String) -> (UserDefaults, String) {
@@ -494,7 +494,7 @@ defer { seedDefaults.removePersistentDomain(forName: seedSuite) }
 let seedStore = HotKeyStore(defaults: seedDefaults)
 
 seedStore.seedDefaultIfNeeded(firstFileMenuID: "first")
-check(seedStore.binding(for: "first")?.keyCode == 46, "default binding seeded for first file menu")
+check(seedStore.binding(for: "first")?.keyCode == 6, "default binding seeded for first file menu")
 check(seedStore.hasSeededDefault, "seeding marks default as seeded")
 
 seedStore.seedDefaultIfNeeded(firstFileMenuID: "second")
@@ -898,19 +898,19 @@ check(
 // Sticky notes default shortcut seeding.
 check(
     KeyComboValidator.defaultStickyNotesCombo
-        == KeyCombo(keyCode: 45, carbonModifiers: UInt32(controlKey | optionKey)),
-    "default sticky combo is control-option-N"
+        == KeyCombo(keyCode: 7, carbonModifiers: UInt32(controlKey | shiftKey)),
+    "default sticky combo is control-shift-X"
 )
-check(KeyComboValidator.defaultStickyNotesCombo.display == "⌃⌥N", "default sticky combo display")
+check(KeyComboValidator.defaultStickyNotesCombo.display == "⌃⇧X", "default sticky combo display")
 
 do {
     let (hkDefaults, hkSuite) = freshDefaults("sticky-hotkey")
     defer { hkDefaults.removePersistentDomain(forName: hkSuite) }
     let hk = HotKeyStore(defaults: hkDefaults)
     hk.seedDefaultStickyNotesIfNeeded(firstStickyNotesID: "sticky-notes")
-    check(hk.binding(for: "sticky-notes")?.keyCode == 45, "sticky hotkey seeded keyCode")
+    check(hk.binding(for: "sticky-notes")?.keyCode == 7, "sticky hotkey seeded keyCode")
     check(
-        hk.binding(for: "sticky-notes")?.modifiers == UInt32(controlKey | optionKey),
+        hk.binding(for: "sticky-notes")?.modifiers == UInt32(controlKey | shiftKey),
         "sticky hotkey seeded modifiers"
     )
     hk.setBinding(nil, for: "sticky-notes")
@@ -923,7 +923,7 @@ do {
     defer { hkDefaults.removePersistentDomain(forName: hkSuite) }
     let hk = HotKeyStore(defaults: hkDefaults)
     hk.setBinding(
-        HotKeyBinding(keyCode: 45, modifiers: UInt32(controlKey | optionKey), savedAt: 1),
+        HotKeyBinding(keyCode: 7, modifiers: UInt32(controlKey | shiftKey), savedAt: 1),
         for: "other-tool"
     )
     hk.seedDefaultStickyNotesIfNeeded(firstStickyNotesID: "sticky-notes")
@@ -2645,10 +2645,10 @@ do {
 // Default clipboard shortcut and seeding.
 check(
     KeyComboValidator.defaultClipboardCombo
-        == KeyCombo(keyCode: 9, carbonModifiers: UInt32(controlKey | optionKey)),
-    "default clipboard combo is control-option-V"
+        == KeyCombo(keyCode: 9, carbonModifiers: UInt32(controlKey | shiftKey)),
+    "default clipboard combo is control-shift-V"
 )
-check(KeyComboValidator.defaultClipboardCombo.display == "⌃⌥V", "default clipboard combo display")
+check(KeyComboValidator.defaultClipboardCombo.display == "⌃⇧V", "default clipboard combo display")
 
 do {
     let (hkDefaults, hkSuite) = freshDefaults("clipboard-hotkey")
@@ -2658,9 +2658,9 @@ do {
     hk.seedDefaultStickyNotesIfNeeded(firstStickyNotesID: "sticky-notes")
     hk.seedDefaultClipboardIfNeeded(firstClipboardID: "clipboard")
     check(hk.binding(for: "clipboard")?.keyCode == 9, "clipboard hotkey seeded keyCode")
-    check(hk.binding(for: "clipboard")?.modifiers == UInt32(controlKey | optionKey), "clipboard hotkey seeded modifiers")
-    check(hk.binding(for: "file-menu")?.keyCode == 46, "file menu hotkey is untouched")
-    check(hk.binding(for: "sticky-notes")?.keyCode == 45, "sticky hotkey is untouched")
+    check(hk.binding(for: "clipboard")?.modifiers == UInt32(controlKey | shiftKey), "clipboard hotkey seeded modifiers")
+    check(hk.binding(for: "file-menu")?.keyCode == 6, "file menu hotkey is untouched")
+    check(hk.binding(for: "sticky-notes")?.keyCode == 7, "sticky hotkey is untouched")
     hk.setBinding(nil, for: "clipboard")
     hk.seedDefaultClipboardIfNeeded(firstClipboardID: "clipboard")
     check(hk.binding(for: "clipboard") == nil, "clipboard hotkey is not re-seeded after clear")
@@ -2671,7 +2671,7 @@ do {
     defer { hkDefaults.removePersistentDomain(forName: hkSuite) }
     let hk = HotKeyStore(defaults: hkDefaults)
     hk.setBinding(
-        HotKeyBinding(keyCode: 9, modifiers: UInt32(controlKey | optionKey), savedAt: 1),
+        HotKeyBinding(keyCode: 9, modifiers: UInt32(controlKey | shiftKey), savedAt: 1),
         for: "other-tool"
     )
     hk.seedDefaultClipboardIfNeeded(firstClipboardID: "clipboard")
@@ -4045,7 +4045,7 @@ check(ToolIconKey.known.contains("screenshot"), "screenshot icon key is known")
 check(ToolIconKey.sfSymbol(for: "screenshot") == "scissors", "screenshot maps to scissors")
 
 // Hotkey default + one-time seed.
-check(KeyComboValidator.defaultScreenshotCombo.display == "⌃⌥A", "screenshot default is ctrl-opt-A")
+check(KeyComboValidator.defaultScreenshotCombo.display == "⌃⇧A", "screenshot default is ctrl-shift-A")
 do {
     let defaults = UserDefaults(suiteName: "kurocat-screenshot-hotkey-\(UUID().uuidString)")!
     let store = HotKeyStore(defaults: defaults)
@@ -4054,6 +4054,35 @@ do {
     store.setBinding(nil, for: "screenshot")
     store.seedDefaultScreenshotIfNeeded(firstScreenshotID: "screenshot")
     check(store.binding(for: "screenshot") == nil, "cleared screenshot hotkey is not re-seeded")
+}
+
+// Image processor hotkey default + one-time seed.
+check(KeyComboValidator.defaultImageProcessorCombo.display == "⌃⇧C", "image processor default is ctrl-shift-C")
+do {
+    let defaults = UserDefaults(suiteName: "kurocat-image-hotkey-\(UUID().uuidString)")!
+    let store = HotKeyStore(defaults: defaults)
+    store.seedDefaultImageProcessorIfNeeded(firstImageProcessorID: "image-processor")
+    check(
+        store.binding(for: "image-processor")?.combo == KeyComboValidator.defaultImageProcessorCombo,
+        "image processor hotkey seeded"
+    )
+    store.setBinding(nil, for: "image-processor")
+    store.seedDefaultImageProcessorIfNeeded(firstImageProcessorID: "image-processor")
+    check(store.binding(for: "image-processor") == nil, "cleared image processor hotkey is not re-seeded")
+}
+do {
+    let defaults = UserDefaults(suiteName: "kurocat-image-hotkey-occupied-\(UUID().uuidString)")!
+    let store = HotKeyStore(defaults: defaults)
+    store.setBinding(
+        HotKeyBinding(
+            keyCode: KeyComboValidator.defaultImageProcessorCombo.keyCode,
+            modifiers: KeyComboValidator.defaultImageProcessorCombo.carbonModifiers,
+            savedAt: 1
+        ),
+        for: "other-tool"
+    )
+    store.seedDefaultImageProcessorIfNeeded(firstImageProcessorID: "image-processor")
+    check(store.binding(for: "image-processor") == nil, "image processor hotkey does not steal an occupied combo")
 }
 
 // Screenshot preference overrides (isolated suite so UserDefaults.standard is never mutated).

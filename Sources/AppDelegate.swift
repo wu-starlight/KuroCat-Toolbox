@@ -1589,6 +1589,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 .first { $0 is ClipboardTool }?.id
             HotKeyStore.shared.seedDefaultClipboardIfNeeded(firstClipboardID: firstClipboard)
         }
+        #if arch(arm64) && KURO_HAS_IMAGE_CORE
+        let firstImageProcessor = ToolRegistry.shared.activeTools
+            .first { $0 is ImageProcessorTool }?.id
+        HotKeyStore.shared.seedDefaultImageProcessorIfNeeded(
+            firstImageProcessorID: firstImageProcessor
+        )
+        #endif
 
         var bindings: [String: KeyCombo] = [:]
         for tool in ToolRegistry.shared.activeTools where !ToolPreferences.shared.isHidden(tool.id) {

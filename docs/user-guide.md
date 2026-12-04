@@ -21,7 +21,7 @@ All KuroCat-Toolbox utilities stay out of your way until you need them:
 
 ## 2. Built-in Tools
 
-### 1. Quick File Menu (Default Shortcut: `⌃⌥M`)
+### 1. Quick File Menu (Default Shortcut: `⌃⇧Z`)
 
 Keep your favorite project directories, apps, and Finder aliases one click away from your desktop pet.
 
@@ -40,7 +40,7 @@ Keep your favorite project directories, apps, and Finder aliases one click away 
 
 ---
 
-### 2. Sticky Notes (Default Shortcut: `⌃⌥N` · Quick Capture: `⇧⌘Space`)
+### 2. Sticky Notes (Default Shortcut: `⌃⇧X` · Quick Capture: `⇧⌘Space`)
 
 Zero-clutter floating notes that open as a slim strip list, expand smoothly in place, and tear off into resizable desktop pins whenever you need to keep something visible.
 
@@ -49,7 +49,7 @@ Zero-clutter floating notes that open as a slim strip list, expand smoothly in p
 </p>
 
 #### Everyday Actions
-- **Accordion List & Hover Preview**: Click the rail button or press `⌃⌥N` to open the narrow title list. Hovering an item previews its contents beside the list; clicking expands the card smoothly in place.
+- **Accordion List & Hover Preview**: Click the rail button or press `⌃⇧X` to open the narrow title list. Hovering an item previews its contents beside the list; clicking expands the card smoothly in place.
 - **Tear-Off Desktop Pins**: Click the pin icon (or press `⌘P`) to tear a note out into an always-on-top floating window resizable from any edge or corner. Pinned states reset on app restart to keep your desktop clean.
 - **Quick Capture (`⇧⌘Space`)**: Summons a compact non-activating input bar from anywhere—press `⌘1` to create a new note or `⌘2–9` to append to an existing note without stealing focus.
 - **Live Markdown & Checklists**: Headings, bold/italic, inline code, blockquotes, lists, and links render cleanly while hiding syntax markers on inactive lines. Typing `- [ ] ` creates clickable `☐` / `☑` checkboxes.
@@ -59,7 +59,7 @@ Zero-clutter floating notes that open as a slim strip list, expand smoothly in p
 #### Shortcuts
 | Shortcut | Action |
 | :--- | :--- |
-| `⌃⌥N` | Toggle Sticky Notes list |
+| `⌃⇧X` | Toggle Sticky Notes list |
 | `⇧⌘Space` | Open Quick Capture bar |
 | `⌘N` / `⌘F` / `⌘.` | New note / Find in note / Cycle 8 paper tints |
 | `⌘P` / `⇧⌘A` / `⌥⌘A` | Pin or unpin / Archive / Open All Notes & Archive window |
@@ -69,7 +69,7 @@ Zero-clutter floating notes that open as a slim strip list, expand smoothly in p
 
 ---
 
-### 3. Clipboard History (Default Shortcut: `⌃⌥V`)
+### 3. Clipboard History (Default Shortcut: `⌃⇧V`)
 
 100% local history for plain text, RTF/HTML, images, and Finder files, featuring instant search, item pinning, and privacy filtering.
 
@@ -78,14 +78,14 @@ Zero-clutter floating notes that open as a slim strip list, expand smoothly in p
 </p>
 
 #### Everyday Actions
-- **Search & Preview**: Press `⌃⌥V` or click the rail button and start typing to filter history (mixed, fuzzy, exact, or regex search). Selecting an item opens a side preview after ~1 second (or toggle anytime with `⌃Space` / `⌥Space`) showing full content and source app info.
+- **Search & Preview**: Press `⌃⇧V` or click the rail button and start typing to filter history (mixed, fuzzy, exact, or regex search). Selecting an item opens a side preview after ~1 second (or toggle anytime with `⌃Space` / `⌥Space`) showing full content and source app info.
 - **Copy vs. Auto-Paste**: By default, pressing `Return` or clicking copies the item back to your clipboard. If you prefer immediate pasting into the active app, enable **Auto-Paste** in **Settings → Tools → Clipboard** (Accessibility permission is requested only if you turn this on).
 - **Privacy Controls**: Automatically skips concealed/transient items from password managers, and supports `ignoredApps` and `ignoreRegexps` rules. You can also pause recording temporarily for the current session.
 
 #### Shortcuts
 | Shortcut | Action |
 | :--- | :--- |
-| `⌃⌥V` | Toggle Clipboard History panel |
+| `⌃⇧V` | Toggle Clipboard History panel |
 | `↑` / `↓` or `⌃N` / `⌃P` | Move selection |
 | `↩` or `⌘1–9` | Select item 1–9 (hold `⌥` to copy & paste; `⌥⇧` to paste plain text) |
 | `⌃Space` / `⌥Space` | Toggle side preview |
@@ -95,7 +95,7 @@ Zero-clutter floating notes that open as a slim strip list, expand smoothly in p
 
 ---
 
-### 4. Screenshot & Pin (Default Shortcut: `⌃⌥A`)
+### 4. Screenshot & Pin (Default Shortcut: `⌃⇧A`)
 
 Native Retina screen capture built with `ScreenCaptureKit`, combining window snapping, pixel color picking, re-editable vector annotations, and floating desktop pins.
 
@@ -104,7 +104,7 @@ Native Retina screen capture built with `ScreenCaptureKit`, combining window sna
 </p>
 
 #### Everyday Actions
-- **Capture & Fine-Tune**: Press `⌃⌥A` or click the rail button to freeze all displays (Screen Recording permission is requested on demand). Hover to snap to windows, click to lock or drag a custom region, and adjust edges via 8 handles or arrow keys (`1 pt`, or `10 pt` with `Shift`).
+- **Capture & Fine-Tune**: Press `⌃⇧A` or click the rail button to freeze all displays (Screen Recording permission is requested on demand). Hover to snap to windows, click to lock or drag a custom region, and adjust edges via 8 handles or arrow keys (`1 pt`, or `10 pt` with `Shift`).
 - **8× Magnifier & Color Picker**: Shows real-time coordinates and color values while selecting. Press `Shift` to toggle **HEX / RGB**, and press `C` to copy the color value and exit.
 - **Re-Editable Vector Annotations**: Choose from 9 tools—rectangle, ellipse, polyline, arrow, brush, highlighter, mosaic/blur, text, and eraser. Click existing annotations to move, resize, recolor, or delete (`Delete`), with `⌘Z` / `⌘⇧Z` undo/redo.
 - **Pin to Desktop**: Click Pin or press `⌘T` to float the captured region as an always-on-top window (up to 32 pins):
@@ -115,7 +115,7 @@ Native Retina screen capture built with `ScreenCaptureKit`, combining window sna
 #### Shortcuts
 | Shortcut | Action |
 | :--- | :--- |
-| `⌃⌥A` | Start Screenshot capture |
+| `⌃⇧A` | Start Screenshot capture |
 | `Shift` / `C` | Toggle HEX / RGB / Copy color & exit |
 | `⌘Z` / `⌘⇧Z` | Undo / Redo annotation |
 | `⌘C` or `Enter` | Copy capture to clipboard |
@@ -123,7 +123,7 @@ Native Retina screen capture built with `ScreenCaptureKit`, combining window sna
 
 ---
 
-### 5. Offline Image Processor (Apple Silicon)
+### 5. Offline Image Processor (Apple Silicon · Default Shortcut: `⌃⇧C`)
 
 A local image compressor and format converter embedded right beside your desktop pet—no cloud uploads, real-time split comparison, and one-click batch export.
 

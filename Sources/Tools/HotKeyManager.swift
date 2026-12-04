@@ -26,13 +26,13 @@ enum HotKeyRegistrationIssue: Equatable {
 
 enum KeyComboValidator {
     static let defaultCombo = KeyCombo(
-        keyCode: 46,
-        carbonModifiers: UInt32(controlKey | optionKey)
+        keyCode: 6,
+        carbonModifiers: UInt32(controlKey | shiftKey)
     )
 
     static let defaultStickyNotesCombo = KeyCombo(
-        keyCode: 45,
-        carbonModifiers: UInt32(controlKey | optionKey)
+        keyCode: 7,
+        carbonModifiers: UInt32(controlKey | shiftKey)
     )
 
     /// Quick Capture is a separate global binding so both the deck and the
@@ -44,12 +44,17 @@ enum KeyComboValidator {
 
     static let defaultClipboardCombo = KeyCombo(
         keyCode: 9,
-        carbonModifiers: UInt32(controlKey | optionKey)
+        carbonModifiers: UInt32(controlKey | shiftKey)
     )
 
     static let defaultScreenshotCombo = KeyCombo(
         keyCode: 0,
-        carbonModifiers: UInt32(controlKey | optionKey)
+        carbonModifiers: UInt32(controlKey | shiftKey)
+    )
+
+    static let defaultImageProcessorCombo = KeyCombo(
+        keyCode: 8,
+        carbonModifiers: UInt32(controlKey | shiftKey)
     )
 
     private static let reserved: [(keyCode: UInt32, modifiers: UInt32)] = [
@@ -143,6 +148,7 @@ final class HotKeyStore {
     private let quickCaptureSeededKey = "KuroCat.ToolHotkeysQuickCaptureSeeded"
     private let clipboardSeededKey = "KuroCat.ToolHotkeysClipboardSeeded"
     private let screenshotSeededKey = "KuroCat.ScreenshotHotkeySeeded"
+    private let imageProcessorSeededKey = "KuroCat.ImageProcessorHotkeySeeded"
     private let maximumBindings = 128
 
     init(defaults: UserDefaults = .standard) {
@@ -220,7 +226,7 @@ final class HotKeyStore {
         set { defaults.set(newValue, forKey: stickyNotesSeededKey) }
     }
 
-    /// Seeds `⌃⌥N` for the first Sticky Notes tool once. Existing bindings and
+    /// Seeds `⌃⇧X` for the first Sticky Notes tool once. Existing bindings and
     /// a combo already owned by another tool are left untouched; clearing the
     /// shortcut later never re-seeds it.
     func seedDefaultStickyNotesIfNeeded(firstStickyNotesID: String?) {
@@ -275,7 +281,7 @@ final class HotKeyStore {
         set { defaults.set(newValue, forKey: clipboardSeededKey) }
     }
 
-    /// Seeds `⌃⌥V` for the first Clipboard tool once. Existing bindings and a
+    /// Seeds `⌃⇧V` for the first Clipboard tool once. Existing bindings and a
     /// combo already owned by another tool are left untouched; clearing the
     /// shortcut later never re-seeds it.
     func seedDefaultClipboardIfNeeded(firstClipboardID: String?) {
@@ -308,6 +314,33 @@ final class HotKeyStore {
         guard binding(for: id) == nil else { return }
 
         let combo = KeyComboValidator.defaultScreenshotCombo
+        let allIDs = Set(allBindings().keys)
+        guard owningID(of: combo, among: allIDs) == nil else { return }
+
+        write(
+            HotKeyBinding(
+                keyCode: combo.keyCode,
+                modifiers: combo.carbonModifiers,
+                savedAt: Date().timeIntervalSince1970
+            ),
+            for: id
+        )
+    }
+
+    var hasSeededImageProcessorDefault: Bool {
+        get { defaults.bool(forKey: imageProcessorSeededKey) }
+        set { defaults.set(newValue, forKey: imageProcessorSeededKey) }
+    }
+
+    /// Seeds `⌃⇧C` for the first Image Processor tool once. Existing bindings
+    /// and a combo already owned by another tool are left untouched; clearing
+    /// the shortcut later never re-seeds it.
+    func seedDefaultImageProcessorIfNeeded(firstImageProcessorID: String?) {
+        guard !hasSeededImageProcessorDefault, let id = firstImageProcessorID else { return }
+        hasSeededImageProcessorDefault = true
+        guard binding(for: id) == nil else { return }
+
+        let combo = KeyComboValidator.defaultImageProcessorCombo
         let allIDs = Set(allBindings().keys)
         guard owningID(of: combo, among: allIDs) == nil else { return }
 
