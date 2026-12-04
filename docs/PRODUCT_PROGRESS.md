@@ -89,6 +89,10 @@
 
 ### 未发布（独立品牌 `KuroCat-Toolbox` & Tools 模块，macOS）
 
+#### 工具图文使用指南与 README 配图（macOS）
+- 新增中英文用户使用指南 [docs/user-guide.zh-CN.md](user-guide.zh-CN.md) 与 [docs/user-guide.md](user-guide.md)，覆盖工具栏呼出与五大内置工具的操作步骤、快捷键与实用技巧，并在 [README.md](../README.md) / [README.zh-CN.md](../README.zh-CN.md) 增加入口链接；已从公开 README 与使用指南中移除开发者向 JSON 配置说明及 `tools-module.md` 链接。
+- 在 `assets/tools/` 接入 7 张工具实机截图与录屏（`tool-rail.gif`、`file-menu.gif`、`sticky-notes.png`、`clipboard.png`、`screenshot.png`、`image-processor.png`、`cat-image-drop.gif`），并用 `ffmpeg` 将大体积 GIF 压缩至 GitHub 友好尺寸（`cat-image-drop.gif` 由 `58.31 MB` 压至 `1.8 MB`，`tool-rail.gif` 由 `3.24 MB` 压至 `2.6 MB`），同步嵌入中英文使用指南与 README 预览图集。
+
 #### README 首版发布重写（macOS 焦点）
 - 完全重写英文 [README.md](../README.md) 与中文 [README.zh-CN.md](../README.zh-CN.md)，移除上游桌宠特性展示、动图、6 态皮肤预览及 Windows / Linux 下载与编译章节，改以 `assets/brand/kurocat-icon.svg` 为头图并聚焦 macOS 效率工具箱能力介绍。
 - 明确说明本项目基于上游 `chanke17/KuroCat` `v1.7.3`（MIT）源码构建且桌宠本体能力 100% 复用上游、当前工具箱仅支持 macOS；README 致谢仅保留上游 `chanke17/KuroCat`（`v1.7.3`）与 `LICENSE`，`THIRD_PARTY_NOTICES.md` 保留在仓库根目录供合规存档。

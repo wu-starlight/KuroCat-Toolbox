@@ -1,7 +1,3 @@
-<div align="center">
-
-<img src="assets/brand/kurocat-icon.svg" width="96" alt="KuroCat-Toolbox"/>
-
 # KuroCat-Toolbox
 
 **A macOS Productivity Toolbox Living Beside Your KuroCat Desktop Pet**
@@ -15,6 +11,7 @@
 
 <p>
   <b>English</b> | <a href="README.zh-CN.md">简体中文</a> ·
+  <a href="docs/user-guide.md">User Guide</a> ·
   <a href="https://github.com/wu-starlight/KuroCat-Toolbox/releases/latest">Download Latest</a>
 </p>
 
@@ -38,12 +35,16 @@
 - **Global Shortcuts**: Bind system-wide shortcuts in **Settings → Tools** so every tool works even when the cat is hidden or in click-through mode.
 - **Drag & Drop to Cat** *(Apple Silicon)*: Drag supported image files or folders directly onto the cat—it perks up with wide expectant eyes and opens them in the Image Processor once ready.
 
+<p align="center">
+  <img src="assets/tools/tool-rail.gif" width="365" alt="Hover over the cat to open the utility rail"/>
+</p>
+
 ### Built-in Tools
 
 - **Quick File Menu** (`⌃⌥M`)
   - Instant cascading menus for your favorite folders, apps, and Finder aliases/symlinks.
   - `⌘ + Click` copies the full path; `⌥ + Click` opens the folder (or parent folder) in Terminal / iTerm.
-  - Supports multiple independent folder menus configured via JSON.
+  - Supports multiple independent folder menus.
 - **Sticky Notes** (`⌃⌥N` / Quick Capture `⇧⌘Space`)
   - Compact accordion strip list with side hover preview and smooth in-place card expansion.
   - Live Markdown syntax hiding, clickable `☐` / `☑` checklists, 8 paper tints, inline images, and tear-off floating pinned cards (resizable from any edge or corner).
@@ -59,9 +60,27 @@
   - Dual **Compress / Convert** modes supporting JPEG, PNG (lossless & PNG-8 palette quantization), WebP (lossy & lossless with alpha), HEIC, AVIF, TIFF, BMP, and GIF, plus pixel/percentage/max-edge resizing and 90° rotation.
   - Automatically normalizes EXIF orientation, strips EXIF/GPS metadata on export, and never silently overwrites original files.
 
-### Configuration & Privacy
+<details>
+<summary><b>Preview All Tools (Click to expand)</b></summary>
+<br/>
 
-- **JSON Extensible**: Tool instances, ordering, icons, and options live under `~/Library/Application Support/KuroCat/tools/*.json` and reload automatically. See [docs/tools-module.md](docs/tools-module.md) for the full configuration schema.
+| Quick File Menu | Sticky Notes |
+| :---: | :---: |
+| <img src="assets/tools/file-menu.gif" width="420" alt="Quick File Menu"/> | <img src="assets/tools/sticky-notes.png" width="420" alt="Sticky Notes"/> |
+
+| Clipboard History | Screenshot & Pin |
+| :---: | :---: |
+| <img src="assets/tools/clipboard.png" width="420" alt="Clipboard History"/> | <img src="assets/tools/screenshot.png" width="420" alt="Screenshot and Pin"/> |
+
+| Offline Image Processor | Drag Images onto Cat |
+| :---: | :---: |
+| <img src="assets/tools/image-processor.png" width="420" alt="Offline Image Processor"/> | <img src="assets/tools/cat-image-drop.gif" width="420" alt="Drag images onto the cat"/> |
+
+</details>
+
+### User Guide & Privacy
+
+- **Illustrated User Guide**: Step-by-step usage, shortcuts, and tips for every tool are available in [docs/user-guide.md](docs/user-guide.md).
 - **100% Local & Private**: All clipboard history, sticky notes, screenshots, file listings, and image processing remain strictly on your Mac. Aside from optional GitHub Release update checks, zero network requests are made.
 
 ---

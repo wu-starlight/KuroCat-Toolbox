@@ -1,7 +1,3 @@
-<div align="center">
-
-<img src="assets/brand/kurocat-icon.svg" width="96" alt="KuroCat-Toolbox"/>
-
 # KuroCat-Toolbox
 
 **陪伴在 KuroCat 桌宠身侧的 macOS 轻量效率工具箱**
@@ -15,6 +11,7 @@
 
 <p>
   <a href="README.md">English</a> | <b>简体中文</b> ·
+  <a href="docs/user-guide.zh-CN.md">使用指南</a> ·
   <a href="https://github.com/wu-starlight/KuroCat-Toolbox/releases/latest">GitHub 下载</a>
 </p>
 
@@ -38,12 +35,16 @@
 - **全局快捷键**：所有工具均可在「设置 → 工具」中自定义全局快捷键，即使隐藏小猫或处于鼠标穿透状态也能随时调用。
 - **拖图片给小猫** *（Apple Silicon）*：将支持的图片文件或包含图片的文件夹直接拖到小猫身上，小猫会立刻睁圆眼睛进入期待姿态，准备就绪后自动在图片处理窗口打开。
 
+<p align="center">
+  <img src="assets/tools/tool-rail.gif" width="365" alt="悬停小猫呼出侧边工具栏"/>
+</p>
+
 ### 内置工具
 
 - **快捷文件菜单**（`⌃⌥M`）
   - 为常用文件夹、应用程序以及 Finder 替身/软链接生成即点即开的级联菜单。
   - `⌘ + 点击` 复制完整路径；`⌥ + 点击` 在终端 / iTerm 中打开该目录（或文件所在目录）。
-  - 支持通过 JSON 配置多个独立目录菜单。
+  - 支持添加多个独立目录菜单。
 - **便签**（`⌃⌥N` / 极速速记 `⇧⌘Space`）
   - 紧凑窄条手风琴列表，支持侧边悬停预览与平滑原位展开。
   - 支持实时隐藏 Markdown 语法、可点击的 `☐` / `☑` 待办事项、8 种纸感色卡、内嵌图片，以及单卡撕出钉在桌面（支持四边与四角拖拽缩放）。
@@ -59,9 +60,27 @@
   - 支持 **压缩 / 转格式** 双模式，覆盖 JPEG、PNG（无损优化与 PNG-8 调色板量化）、WebP（有损与无损，保留透明通道）、HEIC、AVIF、TIFF、BMP 与 GIF，支持按像素/百分比/最大边缩放及 90° 旋转。
   - 自动按 EXIF 朝向归正图像并剥离 EXIF / GPS 等隐私元数据，导出时绝不静默覆盖原文件。
 
-### 自定义配置与本地隐私
+<details>
+<summary><b>查看全部工具效果预览（点击展开）</b></summary>
+<br/>
 
-- **JSON 可扩展配置**：所有工具实例、排序、图标与参数均保存在 `~/Library/Application Support/KuroCat/tools/*.json` 并支持自动热重载，详见 [docs/tools-module.md](docs/tools-module.md)。
+| 快捷文件菜单 | 便签 |
+| :---: | :---: |
+| <img src="assets/tools/file-menu.gif" width="420" alt="快捷文件菜单"/> | <img src="assets/tools/sticky-notes.png" width="420" alt="便签"/> |
+
+| 剪贴板历史 | 截图与桌面贴图 |
+| :---: | :---: |
+| <img src="assets/tools/clipboard.png" width="420" alt="剪贴板历史"/> | <img src="assets/tools/screenshot.png" width="420" alt="截图与桌面贴图"/> |
+
+| 本地离线图片处理 | 拖图片给小猫 |
+| :---: | :---: |
+| <img src="assets/tools/image-processor.png" width="420" alt="本地离线图片处理"/> | <img src="assets/tools/cat-image-drop.gif" width="420" alt="拖图片给小猫"/> |
+
+</details>
+
+### 使用指南与本地隐私
+
+- **图文使用指南**：各工具的详细操作步骤、快捷键与实用技巧见 [docs/user-guide.zh-CN.md](docs/user-guide.zh-CN.md)。
 - **100% 本地与隐私安全**：剪贴板历史、便签、截图、文件列表与图片处理全部在本地完成与存储，绝不上传任何个人文件或输入记录；除可选的 GitHub Releases 更新检查外无任何联网请求。
 
 ---
