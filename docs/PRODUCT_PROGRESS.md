@@ -96,6 +96,13 @@
 - 首个 Release 由 [.github/workflows/build.yml](../.github/workflows/build.yml) 在推送 `v*` 标签时自动构建并发布，产物只保留 macOS（`KuroCat-Toolbox-macOS-universal.zip`）；Windows / Linux 仍随 `main` / PR 编译做三端回归，但不再出包。`Info.plist` 版本与标签名不一致会让构建直接失败。
 - **已知影响**：已安装上游 `1.7.3` 构建的机器不会被更新器提示（`isVersion` 判定 `1.0.0` 不更新），需手动下载覆盖安装。
 
+#### 发布签名与公证现状（决策记录）
+- **现状**：CI 产物为 ad-hoc 签名、未公证。用户双击会被 Gatekeeper 拦截（「Apple 无法验证 …」），需在 `系统设置 → 隐私与安全性 → 仍要打开` 放行，或执行 `xattr -dr com.apple.quarantine` 去除隔离标记；每次更新后还要重新授予「输入监控」。放行步骤已写入 [README.zh-CN.md](../README.zh-CN.md) / [README.md](../README.md) 的安装章节。
+- **原因**：彻底消除拦截需要 Apple Developer Program 付费会员（Developer ID Application 证书 + `notarytool` 公证 + `stapler` 装订）。当前无付费账号，因此**明确不做公证**，改为文档化放行步骤。
+- **本次撤回的尝试**：曾改动 `build.sh`（Developer ID 身份加 `--options runtime --timestamp`）与 `.github/workflows/build.yml`（动态解析签名身份 + `notarytool submit` / `stapler staple`），因无会员账号全部回滚，工作区与 `ee249c0` 一致。
+- **将来具备会员条件时的落地路径**：Secrets 放入 Developer ID Application 的 `MACOS_SIGN_P12_BASE64` / `MACOS_SIGN_P12_PASSWORD` → 去掉 workflow 里硬编码的 `KUROCAT_SIGN_IDENTITY=KuroCat-Toolbox Code Signing`，改为 `security find-identity` 解析实际身份 → 打包前 `notarytool submit --wait`、装订后 `stapler staple/validate`，再重新压缩上传。
+- **免费可选改进（不消除拦截，只保授权）**：把自签或 Apple Development 证书配进 `MACOS_SIGN_P12_BASE64`，可让「输入监控」授权跨版本保留；Gatekeeper 首次打开拦截依旧存在。
+
 #### 默认全局快捷键统一为 `⌃⇧` 组合（macOS）
 - 将五个内置工具的默认快捷键统一改为用户当前配置：快捷文件菜单 `⌃⇧Z`、便签 `⌃⇧X`、剪贴板 `⌃⇧V`、截图 `⌃⇧A`、图片处理 `⌃⇧C`；极速速记保持 `⇧⌘Space`。
 - 图片处理工具此前没有默认快捷键（「恢复默认」还会误回退到文件菜单的 `⌃⌥M`），现补齐 `⌃⇧C` 一次性播种与「恢复默认」按钮；五个默认值均沿用一次性标记，仅在用户从未配置过时写入，清除后不复活，也不会抢占已被其他工具占用的组合。

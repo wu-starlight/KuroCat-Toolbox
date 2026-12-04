@@ -90,6 +90,13 @@
 1. Download `KuroCat-Toolbox-macOS-universal.zip` from **[GitHub Releases](https://github.com/wu-starlight/KuroCat-Toolbox/releases/latest)**, unzip, and drag `KuroCat-Toolbox.app` into **Applications** (menu bar app, no Dock icon).
 2. **Coexistence & Data Compatibility**: Uses an independent Bundle ID (`com.wu-starlight.kurocat-toolbox`) so it can run alongside upstream `KuroCat` while sharing `~/Library/Application Support/KuroCat`.
 
+> **First launch is blocked by Gatekeeper (the current release is ad-hoc signed and not notarized)**
+>
+> macOS will say it cannot verify `KuroCat-Toolbox.app`. This is **not** a malware detection — it is the default policy for apps that have not been notarized. Allow it once, either way:
+>
+> - **System Settings**: open `System Settings → Privacy & Security`, scroll to the bottom, click **Open Anyway**, authenticate, then double-click the app again and choose **Open**.
+> - **Terminal**: `xattr -dr com.apple.quarantine /Applications/KuroCat-Toolbox.app`
+
 ### Permissions (Requested Only When Needed)
 
 - **Input Monitoring**: Required by the desktop pet for global keyboard and mouse reactions.

@@ -90,6 +90,13 @@
 1. 前往 **[GitHub Releases](https://github.com/wu-starlight/KuroCat-Toolbox/releases/latest)** 下载 `KuroCat-Toolbox-macOS-universal.zip` 解压，将 `KuroCat-Toolbox.app` 拖入「应用程序」打开（常驻顶部菜单栏，无 Dock 图标）。
 2. **与原版共存及数据兼容**：使用独立 Bundle ID（`com.wu-starlight.kurocat-toolbox`），可与上游 `KuroCat` 共存，同时共享 `~/Library/Application Support/KuroCat` 本地数据目录。
 
+> **首次打开会被系统拦截（当前发布包为 ad-hoc 签名、未公证）**
+>
+> 双击会提示「Apple 无法验证 "KuroCat-Toolbox.app" 是否包含可能危害 Mac 安全或泄漏隐私的恶意软件」。这**不是**检测到恶意代码，而是 macOS 对未公证应用的默认拦截。任选一种方式放行：
+>
+> - **系统设置**：打开 `系统设置 → 隐私与安全性`，滚到底部点「仍要打开」，输入密码后再双击 App，弹窗里选「打开」。
+> - **终端**：`xattr -dr com.apple.quarantine /Applications/KuroCat-Toolbox.app`
+
 ### 系统权限说明（按需申请）
 
 - **输入监控**：桌宠本体响应全局键盘与鼠标动作所需。
