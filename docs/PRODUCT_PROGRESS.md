@@ -94,6 +94,7 @@
 - 六处版本号（`Resources/Info.plist`、`Sources/AppDelegate.swift`、`windows/resource.rc`、`windows/app.manifest`、`windows/src/main.cpp`、`linux/src/main.cpp`）统一为 `1.0.0`，`CFBundleVersion` 重置为 `100`。
 - Windows 崩溃日志此前硬编码 `v1.7.3`，现改为复用 `APP_VERSION`（`%ls`），避免版本号出现第七处副本。
 - 首个 Release 由 [.github/workflows/build.yml](../.github/workflows/build.yml) 在推送 `v*` 标签时自动构建并发布，产物只保留 macOS（`KuroCat-Toolbox-macOS-universal.zip`）；Windows / Linux 仍随 `main` / PR 编译做三端回归，但不再出包。`Info.plist` 版本与标签名不一致会让构建直接失败。
+- Release 正文由维护者在网页手写，CI **不**再自动生成：`generate_release_notes` 在「正文已存在」时的行为是追加，每次重发 v1.0.0 都会往末尾多插一行 `Full Changelog`。
 - **已知影响**：已安装上游 `1.7.3` 构建的机器不会被更新器提示（`isVersion` 判定 `1.0.0` 不更新），需手动下载覆盖安装。
 
 #### 发布签名与公证现状（决策记录）
