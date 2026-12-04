@@ -210,6 +210,8 @@ private final class ToolRailButton: NSButton {
         return bounds.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil))
     }
 
+    private(set) var isPointerInside = false
+
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let hoverArea { removeTrackingArea(hoverArea) }
@@ -224,11 +226,13 @@ private final class ToolRailButton: NSButton {
     }
 
     override func mouseEntered(with event: NSEvent) {
+        isPointerInside = true
         applyAppearance(hovered: true)
         onHoverChanged?(true)
     }
 
     override func mouseExited(with event: NSEvent) {
+        isPointerInside = false
         applyAppearance(hovered: false)
         onHoverChanged?(false)
     }
@@ -339,6 +343,12 @@ final class ToolRailController {
     private let panel = ToolRailPanel()
     private let tipPanel = ToolRailTipPanel()
     private var railIsLeftOfCat = false
+    private var pendingTipWork: DispatchWorkItem?
+
+    /// Tooltips only appear after the pointer rests on a button. Showing and
+    /// ordering a tip window on every enter/exit while the pointer sweeps the
+    /// rail stormed the main thread and visibly stalled the pet animation.
+    private static let tipHoverDelay: TimeInterval = 0.25
 
     private var buttons: [ToolRailButton] = []
     private var contextMenuTargets: [ToolContextActionTarget] = []
@@ -529,8 +539,9 @@ final class ToolRailController {
             button.onHoverChanged = { [weak self, weak button] hovering in
                 guard let self, let button else { return }
                 if hovering {
-                    self.showTip(for: button)
+                    self.scheduleTip(for: button)
                 } else {
+                    self.cancelPendingTip()
                     self.hideTip()
                 }
             }
@@ -810,6 +821,25 @@ final class ToolRailController {
         }
     }
 
+    private func scheduleTip(for button: ToolRailButton) {
+        cancelPendingTip()
+        let work = DispatchWorkItem { [weak self, weak button] in
+            guard let self, let button, button.isPointerInside, self.railIsShown else { return }
+            self.pendingTipWork = nil
+            self.showTip(for: button)
+        }
+        pendingTipWork = work
+        DispatchQueue.main.asyncAfter(
+            deadline: .now() + Self.tipHoverDelay,
+            execute: work
+        )
+    }
+
+    private func cancelPendingTip() {
+        pendingTipWork?.cancel()
+        pendingTipWork = nil
+    }
+
     private func showTip(for button: ToolRailButton) {
         guard railIsShown, panel.isVisible,
               let tool = registry.tools.first(where: { $0.id == button.toolID }) else { return }
@@ -837,6 +867,7 @@ final class ToolRailController {
     }
 
     private func hideTip() {
+        cancelPendingTip()
         tipPanel.orderOut(nil)
     }
 
