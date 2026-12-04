@@ -2892,7 +2892,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                         recorder.combo = HotKeyStore.shared.binding(for: toolID)?.combo
                         card.addSubview(recorder); globalHotkeyRecorder = recorder
                         let reset = makeBtn(
-                            tr("恢复 ⌃⌥V", "Reset ⌃⌥V", "Сброс ⌃⌥V"),
+                            tr("恢复 ⌃⇧V", "Reset ⌃⇧V", "Сброс ⌃⇧V"),
                             variant: .secondary,
                             action: #selector(onRestoreDefaultHotkey),
                             frame: NSRect(x: 380, y: r0 + 8, width: 84, height: 26),
@@ -3164,6 +3164,13 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                         let recorder = ShortcutRecorderView(frame: NSRect(x: 270, y: r0 + 8, width: 100, height: 26))
                         recorder.combo = HotKeyStore.shared.binding(for: toolID)?.combo
                         card.addSubview(recorder); globalHotkeyRecorder = recorder
+                        card.addSubview(makeBtn(
+                            tr("恢复默认", "Reset", "Сброс"),
+                            variant: .secondary,
+                            action: #selector(onRestoreDefaultHotkey),
+                            frame: NSRect(x: 380, y: r0 + 8, width: 84, height: 26),
+                            fontSize: 11
+                        ))
 
                         let status = NSTextField(labelWithString: "")
                         status.font = .systemFont(ofSize: 10.5)
@@ -3757,22 +3764,31 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
     @objc private func onRestoreDefaultHotkey() {
         guard let tool = selectedTool else { return }
-        let combo: KeyCombo
-        if #available(macOS 14.0, *), tool is ClipboardTool {
-            combo = KeyComboValidator.defaultClipboardCombo
-        } else if #available(macOS 15.0, *), tool is StickyNotesTool {
-            combo = KeyComboValidator.defaultStickyNotesCombo
-        } else if #available(macOS 14.0, *), tool is ScreenshotTool {
-            combo = KeyComboValidator.defaultScreenshotCombo
-        } else {
-            combo = KeyComboValidator.defaultCombo
-        }
+        let combo = defaultHotKeyCombo(for: tool)
         restoreShortcut(
             combo,
             bindingID: tool.id,
             recorder: globalHotkeyRecorder,
             status: hotkeyStatusLabel
         )
+    }
+
+    private func defaultHotKeyCombo(for tool: any KuroTool) -> KeyCombo {
+        #if arch(arm64) && KURO_HAS_IMAGE_CORE
+        if tool is ImageProcessorTool {
+            return KeyComboValidator.defaultImageProcessorCombo
+        }
+        #endif
+        if #available(macOS 14.0, *), tool is ClipboardTool {
+            return KeyComboValidator.defaultClipboardCombo
+        }
+        if #available(macOS 15.0, *), tool is StickyNotesTool {
+            return KeyComboValidator.defaultStickyNotesCombo
+        }
+        if #available(macOS 14.0, *), tool is ScreenshotTool {
+            return KeyComboValidator.defaultScreenshotCombo
+        }
+        return KeyComboValidator.defaultCombo
     }
 
     /// Restore a binding, refusing when another tool (including another sticky

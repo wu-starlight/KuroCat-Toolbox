@@ -41,21 +41,21 @@
 
 ### Built-in Tools
 
-- **Quick File Menu** (`⌃⌥M`)
+- **Quick File Menu** (`⌃⇧Z`)
   - Instant cascading menus for your favorite folders, apps, and Finder aliases/symlinks.
   - `⌘ + Click` copies the full path; `⌥ + Click` opens the folder (or parent folder) in Terminal / iTerm.
   - Supports multiple independent folder menus.
-- **Sticky Notes** (`⌃⌥N` / Quick Capture `⇧⌘Space`)
+- **Sticky Notes** (`⌃⇧X` / Quick Capture `⇧⌘Space`)
   - Compact accordion strip list with side hover preview and smooth in-place card expansion.
   - Live Markdown syntax hiding, clickable `☐` / `☑` checklists, 8 paper tints, inline images, and tear-off floating pinned cards (resizable from any edge or corner).
   - Includes a 10-second undo-delete bar, archive & full-text search window, and non-activating Quick Capture (`⇧⌘Space` with `⌘1` new / `⌘2–9` append).
-- **Clipboard History** (`⌃⌥V`)
+- **Clipboard History** (`⌃⇧V`)
   - Local-only history for plain text, RTF/HTML, images, and Finder files.
   - Privacy filtering (concealed/transient pasteboard types, ignored apps, custom regexps), instant mixed/fuzzy/exact/regex search, pinning, side preview, keyboard-first shortcuts, and optional auto-paste.
-- **Screenshot & Pin** (`⌃⌥A`)
+- **Screenshot & Pin** (`⌃⇧A`)
   - Native `ScreenCaptureKit` multi-display Retina capture with window snapping and 8-handle selection resizing.
   - 8× pixel magnifier with HEX/RGB color picker (`Shift` to toggle, `C` to copy), 9 re-editable vector annotations (shapes, arrows, freehand, highlighter, mosaic/blur, text, eraser), and up to 32 floating pinned image windows (scroll to zoom 20%–500%, `⌥ + scroll` for opacity 20%–100%).
-- **Offline Image Processor** *(Apple Silicon `arm64`)*
+- **Offline Image Processor** *(Apple Silicon `arm64`, `⌃⇧C`)*
   - Native split-view before/after compression comparison and one-click batch export powered by an embedded Rust engine.
   - Dual **Compress / Convert** modes supporting JPEG, PNG (lossless & PNG-8 palette quantization), WebP (lossy & lossless with alpha), HEIC, AVIF, TIFF, BMP, and GIF, plus pixel/percentage/max-edge resizing and 90° rotation.
   - Automatically normalizes EXIF orientation, strips EXIF/GPS metadata on export, and never silently overwrites original files.
