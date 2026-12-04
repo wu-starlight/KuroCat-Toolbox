@@ -74,7 +74,7 @@ Windows / Linux 将按同一配置协议后续移植；图片处理的 `shared/i
 | `storageDir` | `~/Library/Application Support/KuroCat/notes` | 便签存储目录。支持 `~`，必须是绝对路径；不存在时自动创建。 |
 | `maxVisibleTabs` | `5` | 窄条列表同时展示的便签条数，钳制到 `3...8`；超出的条数折叠为 `+N`。 |
 
-首次启动（包括从旧版本升级）且尚未存在 `stickyNotes` 配置时，KuroCat 会写入一次 `sticky-notes.json`（`order: 10`，紧跟 SuperMenu 下方），并用 `UserDefaults` 键 `KuroCat.DefaultStickyNotesSeeded` 保证只写一次；之后删除或隐藏该工具都不会自动复活。
+启动时若 `tools/` 下不存在任何 `stickyNotes` 类型配置，KuroCat 会写入默认 `sticky-notes.json`（`order: 10`，紧跟 SuperMenu 下方）。判断依据只有配置是否存在，没有一次性标记——手动删除或文件丢失会在下次启动自动重建；「隐藏/停用」只写 `KuroCat.ToolHidden` 标记而不删文件，因此隐藏状态不受影响。
 
 ```json
 {
@@ -132,7 +132,7 @@ Windows / Linux 将按同一配置协议后续移植；图片处理的 `shared/i
 | `ignoredApps` | `[]` | 忽略捕获的来源 App Bundle ID（区分大小写），例如 `["com.1password.1password"]`。 |
 | `ignoreRegexps` | `[]` | 忽略捕获的文本正则；无效正则安全跳过。 |
 
-首次在 macOS 14+ 启动（包括从旧版本升级）且尚未存在 `clipboard` 配置时，KuroCat 会写入一次 `clipboard.json`（`order: 20`，排在文件菜单与便签之后），并用 `UserDefaults` 键 `KuroCat.DefaultClipboardSeeded` 保证只写一次；之后删除或隐藏都不会自动复活。
+首次在 macOS 14+ 启动（包括从旧版本升级）且 `tools/` 下不存在任何 `clipboard` 类型配置时，KuroCat 会写入默认 `clipboard.json`（`order: 20`，排在文件菜单与便签之后）。判断只看配置是否存在、没有一次性标记：手动删除或文件丢失会在下次启动重建；「隐藏/停用」只写 `KuroCat.ToolHidden` 标记、不删文件，隐藏状态不受影响。
 
 ```json
 {
@@ -314,7 +314,7 @@ Windows / Linux 将按同一配置协议后续移植；图片处理的 `shared/i
 ## 图片处理工具（`type: "imageProcessor"`，仅 Apple Silicon）
 
 - **门控**：编解码核心为 `shared/image-core` Rust 静态库（`libkuro_image.a`），只链接进 `arm64` 切片。Universal `KuroCat.app` 的 `x86_64` 切片不含任何 `kuro_img_` 符号，Intel Mac 上不注册工具、不显示按钮、不播种配置；若同步来 `type: "imageProcessor"` 的 JSON，会被静默跳过，不产生配置错误。Windows / Linux 原生窗口壳待移植，Rust 引擎与 C ABI 已按跨平台设计。
-- **种子配置**：Apple Silicon 首次启动或老用户升级且尚无该类型配置时，写入一次 `~/Library/Application Support/KuroCat/tools/image-processor.json`（`order: 20`），并用 `UserDefaults` 键 `KuroCat.Tools.SeededImageProcessorV1` 保证只写一次；删除或隐藏后不复活。
+- **种子配置**：Apple Silicon 上启动时若 `tools/` 下不存在任何 `imageProcessor` 类型配置，写入默认 `~/Library/Application Support/KuroCat/tools/image-processor.json`（`order: 20`）。判断只看配置是否存在、没有一次性标记：Intel 切片因工具未注册不会播种；手动删除或文件丢失会在下次启动重建，「隐藏/停用」只写 `KuroCat.ToolHidden`、不删文件。
 - **配置**（全部可选，非法值回退安全默认）：
 
 | 字段 | 默认 | 说明 |

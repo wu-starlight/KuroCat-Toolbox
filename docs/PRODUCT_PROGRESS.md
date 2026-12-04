@@ -97,6 +97,13 @@
 - Release 正文由维护者在网页手写，CI **不**再自动生成：`generate_release_notes` 在「正文已存在」时的行为是追加，每次重发 v1.0.0 都会往末尾多插一行 `Full Changelog`。
 - **已知影响**：已安装上游 `1.7.3` 构建的机器不会被更新器提示（`isVersion` 判定 `1.0.0` 不更新），需手动下载覆盖安装。
 
+#### 工具播种改为「配置不存在才写入」（修复只剩一个按钮）
+- **问题**：便签 / 剪贴板 / 截图 / 图片处理四个工具此前用 `UserDefaults` 一次性标记控制播种（`KuroCat.DefaultStickyNotesSeeded`、`KuroCat.DefaultClipboardSeeded`、`KuroCat.DefaultScreenshotSeeded`、`KuroCat.Tools.SeededImageProcessorV1`）。标记与文件不配对：配置文件一旦被删除或丢失，标记仍为 `true` → 永不重建，rail 上只剩无条件重建的 `quick-access.json` 一个按钮。已实测复现（四个标记均为 `1`、`tools/` 只剩 `quick-access.json`、`KuroCat.ToolHidden` 为空）。
+- **修复**：`ToolConfigLoader` 去掉四个一次性标记与 `defaults` 参数，改为只看配置是否存在；并把四处重复的「扫描同类型配置」和「写盘」抽成 `hasToolConfig(toolsDirectory:filename:type:)` 与 `writeDefaultConfig(_:to:filename:)`。
+- **「隐藏/停用」不受影响**：它只由 `ToolPreferences.setHidden` 写 `KuroCat.ToolHidden`，不删除配置文件，因此隐藏态维持、恢复显示仍走设置开关。
+- **单测同步**：`tests/tools/main.swift` 中四处「删除后不重建」断言改为「删除后重建」，移除对已废弃标记的断言与不再使用的 `UserDefaults` 夹具。
+- **验证**：`bash scripts/check-tools.sh` → `all tool tests passed`（exit 0）。
+
 #### 发布签名与公证现状（决策记录）
 - **现状**：CI 产物为 ad-hoc 签名、未公证。用户双击会被 Gatekeeper 拦截（「Apple 无法验证 …」），需在 `系统设置 → 隐私与安全性 → 仍要打开` 放行，或执行 `xattr -dr com.apple.quarantine` 去除隔离标记；每次更新后还要重新授予「输入监控」。放行步骤已写入 [README.zh-CN.md](../README.zh-CN.md) / [README.md](../README.md) 的安装章节。
 - **原因**：彻底消除拦截需要 Apple Developer Program 付费会员（Developer ID Application 证书 + `notarytool` 公证 + `stapler` 装订）。当前无付费账号，因此**明确不做公证**，改为文档化放行步骤。
@@ -211,7 +218,7 @@
 - **平时零存在感**：点击工具栏便签按钮在按钮旁、按 `⌃⇧X` 在光标旁弹出叠卡；再次触发 / 点击外部 / `Esc` 收起并归还焦点。
 - 实时隐藏 Markdown 语法符、`☐`/`☑` 可点击待办、`- [ ] ` 自动转换、中文输入法安全、`⌘F` 页内查找。
 - **单卡临时钉住**：点 `📌` 时叠卡收起、便签原地撕成独立可拖动/缩放浮窗；仅本次运行有效，重启全部收回。OBS / 全屏 / 休眠 / 停用工具时隐藏，恢复后还原。
-- 存储改为原子写入的 `<storageDir>/notes.json`（250ms 防抖、损坏自动备份）；启动期零磁盘 IO，首次唤出才加载。老用户通过一次性标记生成默认 `sticky-notes.json`（`order: 10`），删除/隐藏后不复活。
+- 存储改为原子写入的 `<storageDir>/notes.json`（250ms 防抖、损坏自动备份）；启动期零磁盘 IO，首次唤出才加载。启动时若不存在任何 `stickyNotes` 类型配置则写入默认 `sticky-notes.json`（`order: 10`）；没有一次性标记，文件丢失或手动删除会在下次启动重建，「隐藏/停用」只写 `KuroCat.ToolHidden`、不删文件，隐藏状态不受影响。
 - 新增单色模板图标 `Resources/NotyIconTemplate.pdf`（图标键 `noty`）与 `note` → SF Symbol `note.text`；主程序构建目标仍为 macOS 11.0（arm64 + x86_64 Universal），便签全部 `@available(macOS 15.0, *)` 门控，旧系统静默跳过配置。
 
 #### 便签 v2（Noty 能力对齐，macOS 15+）
@@ -253,7 +260,7 @@
 - **配置与设置**：`type: "screenshot"`（`saveDirectory` / `imageFormat` / `includeKuroCat`）；设置「工具」页可切换并即时生效，含屏幕录制权限状态。
 - **交互**：选区 8 控制点带对应拉伸光标，拉伸时隐藏工具栏；放大镜 `Shift` 切换 HEX/RGB、`C` 复制色值；`Esc` 取消，工具栏含关闭/另存为/贴图/确认；遮罩内自绘 tooltip。
 - **默认值**：单色 PDF 模板图标 `Resources/crop_image_icon.pdf`（图标键 `screenshot`）；快捷键 `⌃⇧A`（一次性标记，清除后不复活）；贴图上限 32 张，缩放 20%–500%，透明度 20%–100%。
-- **单测覆盖**：配置解析/回退、macOS 14 门控与静默跳过、播种/不复活、图标与默认快捷键、偏好覆盖、窗口层过滤、选区状态机与跨屏激活、8 控制点/反拖、Quartz↔AppKit 坐标、标注命中/变换/局部擦除随动/Undo 上限 200、Retina 导出坐标、工具栏三段避让、贴图缩放/透明度钳制。
+- **单测覆盖**：配置解析/回退、macOS 14 门控与静默跳过、播种与删除后重建、图标与默认快捷键、偏好覆盖、窗口层过滤、选区状态机与跨屏激活、8 控制点/反拖、Quartz↔AppKit 坐标、标注命中/变换/局部擦除随动/Undo 上限 200、Retina 导出坐标、工具栏三段避让、贴图缩放/透明度钳制。
 
 #### 图片处理（Image Processor，Apple Silicon `arm64`）
 

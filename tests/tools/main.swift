@@ -769,10 +769,8 @@ check(ToolIconKey.known.contains("note"), "known icon list contains note")
 check(ToolIconKey.sfSymbol(for: "note") == "note.text", "note icon maps to note.text")
 check(ToolIconKey.sfSymbol(for: "noty") == "note.text", "noty icon falls back to note.text")
 
-// One-time default sticky-notes config, including existing quick-access configs.
+// Default sticky-notes config seeding, including existing quick-access configs.
 do {
-    let (seedDefaults, seedSuite) = freshDefaults("sticky-config-seed")
-    defer { seedDefaults.removePersistentDomain(forName: seedSuite) }
     let toolsDir = makeTempDir("sticky-tools")
     let notesDir = makeTempDir("sticky-notes-dir")
     let quick = """
@@ -787,7 +785,6 @@ do {
     ToolConfigLoader.ensureDefaultStickyNotesIfNeeded(
         toolsDirectory: toolsDir,
         notesDirectory: notesDir,
-        defaults: seedDefaults
     )
     let stickyURL = toolsDir.appendingPathComponent("sticky-notes.json")
     check(FileManager.default.fileExists(atPath: stickyURL.path), "default sticky-notes.json is created")
@@ -802,21 +799,19 @@ do {
         check(config.iconKey == "noty", "default sticky config icon")
         check(config.order == 10, "default sticky config order")
         check(config.options["storageDir"] as? String == notesDir.path, "default sticky storageDir")
-        check(seedDefaults.bool(forKey: "KuroCat.DefaultStickyNotesSeeded"), "seed flag set")
     } catch {
         check(false, "default sticky config should parse: \(error)")
     }
 
-    // Deleting it must not resurrect it once the one-time flag is set.
+    // Deleting it recreates the default config on the next launch.
     try FileManager.default.removeItem(at: stickyURL)
     ToolConfigLoader.ensureDefaultStickyNotesIfNeeded(
         toolsDirectory: toolsDir,
         notesDirectory: notesDir,
-        defaults: seedDefaults
     )
     check(
-        !FileManager.default.fileExists(atPath: stickyURL.path),
-        "deleted sticky config is not recreated"
+        FileManager.default.fileExists(atPath: stickyURL.path),
+        "deleted sticky config is recreated"
     )
 } catch {
     check(false, "sticky config seed setup failed: \(error)")
@@ -2498,8 +2493,6 @@ check(ToolIconKey.sfSymbol(for: "clipboard") == "doc.on.clipboard", "clipboard i
 
 // One-time default clipboard config, including for existing quick-access/sticky users.
 do {
-    let (seedDefaults, seedSuite) = freshDefaults("clipboard-config-seed")
-    defer { seedDefaults.removePersistentDomain(forName: seedSuite) }
     let toolsDir = makeTempDir("clipboard-tools")
     let clipboardDir = makeTempDir("clipboard-store-dir")
     let quick = #"{"schemaVersion":1,"id":"quick-access","type":"fileMenu","title":"Quick","config":{"root":"~"}}"#
@@ -2510,7 +2503,6 @@ do {
     ToolConfigLoader.ensureDefaultClipboardIfNeeded(
         toolsDirectory: toolsDir,
         clipboardDirectory: clipboardDir,
-        defaults: seedDefaults
     )
     let clipboardURL = toolsDir.appendingPathComponent("clipboard.json")
     check(FileManager.default.fileExists(atPath: clipboardURL.path), "default clipboard.json is created")
@@ -2528,7 +2520,6 @@ do {
         check(config.options["maxItems"] as? Int == 200, "default clipboard maxItems")
         check(config.options["pasteByDefault"] as? Bool == false, "default clipboard pasteByDefault")
         check(config.options["searchMode"] as? String == "mixed", "default clipboard searchMode")
-        check(seedDefaults.bool(forKey: "KuroCat.DefaultClipboardSeeded"), "clipboard seed flag set")
     } catch {
         check(false, "default clipboard config should parse: \(error)")
     }
@@ -2537,9 +2528,8 @@ do {
     ToolConfigLoader.ensureDefaultClipboardIfNeeded(
         toolsDirectory: toolsDir,
         clipboardDirectory: clipboardDir,
-        defaults: seedDefaults
     )
-    check(!FileManager.default.fileExists(atPath: clipboardURL.path), "deleted clipboard config is not recreated")
+    check(FileManager.default.fileExists(atPath: clipboardURL.path), "deleted clipboard config is recreated")
 } catch {
     check(false, "clipboard config seed setup failed: \(error)")
 }
@@ -4019,24 +4009,22 @@ do {
     check(!options.includeKuroCat, "includeKuroCat defaults to false")
 }
 
-// One-time seeding, including next to an existing quick-access.json.
+// Seeding next to an existing quick-access.json, and re-seeding after deletion.
 do {
     let tools = makeTempDir("screenshot-seed")
-    let defaults = UserDefaults(suiteName: "kurocat-screenshot-seed-\(UUID().uuidString)")!
     try Data("{}".utf8).write(to: tools.appendingPathComponent("quick-access.json"))
-    ToolConfigLoader.ensureDefaultScreenshotConfigIfNeeded(toolsDirectory: tools, defaults: defaults, isSupported: true)
+    ToolConfigLoader.ensureDefaultScreenshotConfigIfNeeded(toolsDirectory: tools, isSupported: true)
     let seeded = tools.appendingPathComponent("screenshot.json")
     check(FileManager.default.fileExists(atPath: seeded.path), "screenshot config is seeded next to quick-access")
     let root = (try JSONSerialization.jsonObject(with: Data(contentsOf: seeded))) as? [String: Any]
     check(root?["type"] as? String == "screenshot", "seeded type is screenshot")
     check(root?["order"] as? Int == 1, "seeded order is 1")
     try? FileManager.default.removeItem(at: seeded)
-    ToolConfigLoader.ensureDefaultScreenshotConfigIfNeeded(toolsDirectory: tools, defaults: defaults, isSupported: true)
-    check(!FileManager.default.fileExists(atPath: seeded.path), "deleted screenshot config is not re-seeded")
+    ToolConfigLoader.ensureDefaultScreenshotConfigIfNeeded(toolsDirectory: tools, isSupported: true)
+    check(FileManager.default.fileExists(atPath: seeded.path), "deleted screenshot config is re-seeded")
 
     let legacy = makeTempDir("screenshot-seed-legacy")
-    let legacyDefaults = UserDefaults(suiteName: "kurocat-screenshot-legacy-\(UUID().uuidString)")!
-    ToolConfigLoader.ensureDefaultScreenshotConfigIfNeeded(toolsDirectory: legacy, defaults: legacyDefaults, isSupported: false)
+    ToolConfigLoader.ensureDefaultScreenshotConfigIfNeeded(toolsDirectory: legacy, isSupported: false)
     check(!FileManager.default.fileExists(atPath: legacy.appendingPathComponent("screenshot.json").path),
           "macOS 13 does not seed screenshot config")
 }
@@ -4439,10 +4427,8 @@ do {
     check(false, "image suffix parsing failed: \(error)")
 }
 
-// One-time seeding, including next to an existing quick-access.json.
+// Seeding next to an existing quick-access.json, and re-seeding after deletion.
 do {
-    let (seedDefaults, seedSuite) = freshDefaults("image-processor-seed")
-    defer { seedDefaults.removePersistentDomain(forName: seedSuite) }
     let toolsDir = makeTempDir("image-processor-tools")
     let quick = """
     {"schemaVersion":1,"id":"quick-access","type":"fileMenu","title":"Quick","config":{"root":"~"}}
@@ -4455,7 +4441,6 @@ do {
 
     ToolConfigLoader.ensureDefaultImageProcessorIfNeeded(
         toolsDirectory: toolsDir,
-        defaults: seedDefaults
     )
 
     let imageURL = toolsDir.appendingPathComponent("image-processor.json")
@@ -4478,23 +4463,18 @@ do {
         check(config.options["defaultFormat"] as? String == "jpeg", "default image config format")
         check(config.options["defaultQuality"] as? Int == 80, "default image config quality")
         check(config.options["outputSuffix"] as? String == "_compressed", "default image config suffix")
-        check(
-            seedDefaults.bool(forKey: "KuroCat.Tools.SeededImageProcessorV1"),
-            "image seed flag is set"
-        )
     } catch {
         check(false, "default image config should parse: \(error)")
     }
 
-    // Deleting the file must not resurrect it once the one-time flag is set.
+    // Deleting the file recreates the default config on the next launch.
     try FileManager.default.removeItem(at: imageURL)
     ToolConfigLoader.ensureDefaultImageProcessorIfNeeded(
         toolsDirectory: toolsDir,
-        defaults: seedDefaults
     )
     check(
-        !FileManager.default.fileExists(atPath: imageURL.path),
-        "deleted image config is not recreated"
+        FileManager.default.fileExists(atPath: imageURL.path),
+        "deleted image config is recreated"
     )
 } catch {
     check(false, "image config seed setup failed: \(error)")
@@ -4502,8 +4482,6 @@ do {
 
 // An existing imageProcessor config of any filename suppresses the seed.
 do {
-    let (seedDefaults, seedSuite) = freshDefaults("image-processor-seed-existing")
-    defer { seedDefaults.removePersistentDomain(forName: seedSuite) }
     let toolsDir = makeTempDir("image-processor-tools-existing")
     let custom = """
     {"schemaVersion":1,"id":"custom-image","type":"imageProcessor","title":"Custom","config":{}}
@@ -4516,17 +4494,12 @@ do {
 
     ToolConfigLoader.ensureDefaultImageProcessorIfNeeded(
         toolsDirectory: toolsDir,
-        defaults: seedDefaults
     )
     check(
         !FileManager.default.fileExists(
             atPath: toolsDir.appendingPathComponent("image-processor.json").path
         ),
         "existing imageProcessor config suppresses the default seed"
-    )
-    check(
-        seedDefaults.bool(forKey: "KuroCat.Tools.SeededImageProcessorV1"),
-        "existing imageProcessor config consumes the seed flag"
     )
 } catch {
     check(false, "image config seed-existing setup failed: \(error)")

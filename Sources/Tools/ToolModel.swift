@@ -39,9 +39,6 @@ enum ToolConfigError: Error, LocalizedError, Equatable {
 enum ToolConfigLoader {
     static let maximumFiles = 32
     static let maximumFileBytes = 64 * 1024
-    static let stickyNotesSeededKey = "KuroCat.DefaultStickyNotesSeeded"
-    static let clipboardSeededKey = "KuroCat.DefaultClipboardSeeded"
-    static let imageProcessorSeededKey = "KuroCat.Tools.SeededImageProcessorV1"
 
     private static func supportDirectory() -> URL {
         FileManager.default
@@ -103,36 +100,44 @@ enum ToolConfigLoader {
         try? data.write(to: tools.appendingPathComponent("quick-access.json"))
     }
 
-    /// Creates the default Sticky Notes tool config once, including for users
-    /// upgrading from a build that predates the tool. The `UserDefaults` flag
-    /// makes the seed one-time: deleting or hiding the tool never brings it
-    /// back on the next launch.
-    static func ensureDefaultStickyNotesIfNeeded(
-        toolsDirectory: URL = ToolConfigLoader.toolsDirectory(),
-        notesDirectory: URL = ToolConfigLoader.notesDirectory(),
-        defaults: UserDefaults = .standard
-    ) {
-        guard !defaults.bool(forKey: stickyNotesSeededKey) else { return }
-
-        let fileManager = FileManager.default
-        try? fileManager.createDirectory(at: toolsDirectory, withIntermediateDirectories: true)
-        try? fileManager.createDirectory(at: notesDirectory, withIntermediateDirectories: true)
-
-        let existing = (try? fileManager.contentsOfDirectory(
+    /// True when `toolsDirectory` already holds a config for `type`, either under
+    /// the canonical `filename` or under any other filename (users may rename).
+    private static func hasToolConfig(toolsDirectory: URL, filename: String, type: String) -> Bool {
+        let urls = (try? FileManager.default.contentsOfDirectory(
             at: toolsDirectory,
             includingPropertiesForKeys: nil
-        ))?.filter { $0.pathExtension.lowercased() == "json" } ?? []
-        let alreadyConfigured = existing.contains { url in
-            if url.lastPathComponent == "sticky-notes.json" { return true }
+        )) ?? []
+        return urls.contains { url in
+            guard url.pathExtension.lowercased() == "json" else { return false }
+            if url.lastPathComponent == filename { return true }
             guard let data = try? Data(contentsOf: url),
                   let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
             else { return false }
-            return root["type"] as? String == "stickyNotes"
+            return root["type"] as? String == type
         }
-        guard !alreadyConfigured else {
-            defaults.set(true, forKey: stickyNotesSeededKey)
-            return
-        }
+    }
+
+    private static func writeDefaultConfig(_ config: [String: Any], to toolsDirectory: URL, filename: String) {
+        guard let data = try? JSONSerialization.data(
+            withJSONObject: config,
+            options: [.prettyPrinted, .sortedKeys]
+        ) else { return }
+        try? data.write(to: toolsDirectory.appendingPathComponent(filename))
+    }
+
+    /// Creates the default Sticky Notes tool config when no `stickyNotes` config
+    /// exists yet. Existence is the only condition: a hidden tool keeps its file
+    /// and stays hidden through `ToolHidden`, while a deleted or lost file is
+    /// recreated on the next launch.
+    static func ensureDefaultStickyNotesIfNeeded(
+        toolsDirectory: URL = ToolConfigLoader.toolsDirectory(),
+        notesDirectory: URL = ToolConfigLoader.notesDirectory()
+    ) {
+        let fileManager = FileManager.default
+        try? fileManager.createDirectory(at: toolsDirectory, withIntermediateDirectories: true)
+        try? fileManager.createDirectory(at: notesDirectory, withIntermediateDirectories: true)
+        guard !hasToolConfig(toolsDirectory: toolsDirectory, filename: "sticky-notes.json", type: "stickyNotes")
+        else { return }
 
         let config: [String: Any] = [
             "schemaVersion": 1,
@@ -147,48 +152,21 @@ enum ToolConfigLoader {
                 "maxVisibleTabs": 5
             ]
         ]
-        guard let data = try? JSONSerialization.data(
-            withJSONObject: config,
-            options: [.prettyPrinted, .sortedKeys]
-        ) else { return }
-        // Only consume the one-time flag once the file really landed, so a
-        // permissions/disk failure is retried on the next launch.
-        do {
-            try data.write(to: toolsDirectory.appendingPathComponent("sticky-notes.json"))
-            defaults.set(true, forKey: stickyNotesSeededKey)
-        } catch {
-            return
-        }
+        writeDefaultConfig(config, to: toolsDirectory, filename: "sticky-notes.json")
     }
 
-    /// Creates the default Clipboard tool config once (macOS 14+). The one-time
-    /// flag means deleting or hiding the tool never brings it back.
+    /// Creates the default Clipboard tool config (macOS 14+) when no `clipboard`
+    /// config exists yet. A hidden tool keeps its file; a deleted file is
+    /// recreated on the next launch.
     static func ensureDefaultClipboardIfNeeded(
         toolsDirectory: URL = ToolConfigLoader.toolsDirectory(),
-        clipboardDirectory: URL = ToolConfigLoader.clipboardDirectory(),
-        defaults: UserDefaults = .standard
+        clipboardDirectory: URL = ToolConfigLoader.clipboardDirectory()
     ) {
-        guard !defaults.bool(forKey: clipboardSeededKey) else { return }
-
         let fileManager = FileManager.default
         try? fileManager.createDirectory(at: toolsDirectory, withIntermediateDirectories: true)
         try? fileManager.createDirectory(at: clipboardDirectory, withIntermediateDirectories: true)
-
-        let existing = (try? fileManager.contentsOfDirectory(
-            at: toolsDirectory,
-            includingPropertiesForKeys: nil
-        ))?.filter { $0.pathExtension.lowercased() == "json" } ?? []
-        let alreadyConfigured = existing.contains { url in
-            if url.lastPathComponent == "clipboard.json" { return true }
-            guard let data = try? Data(contentsOf: url),
-                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-            else { return false }
-            return root["type"] as? String == "clipboard"
-        }
-        guard !alreadyConfigured else {
-            defaults.set(true, forKey: clipboardSeededKey)
-            return
-        }
+        guard !hasToolConfig(toolsDirectory: toolsDirectory, filename: "clipboard.json", type: "clipboard")
+        else { return }
 
         let config: [String: Any] = [
             "schemaVersion": 1,
@@ -209,51 +187,20 @@ enum ToolConfigLoader {
                 "ignoreRegexps": []
             ]
         ]
-        guard let data = try? JSONSerialization.data(
-            withJSONObject: config,
-            options: [.prettyPrinted, .sortedKeys]
-        ) else { return }
-        do {
-            try data.write(to: toolsDirectory.appendingPathComponent("clipboard.json"))
-            defaults.set(true, forKey: clipboardSeededKey)
-        } catch {
-            return
-        }
+        writeDefaultConfig(config, to: toolsDirectory, filename: "clipboard.json")
     }
 
-    static let screenshotSeededKey = "KuroCat.DefaultScreenshotSeeded"
-
-    /// Seeds `screenshot.json` once on macOS 14+, right next to an existing
-    /// `quick-access.json`. macOS 11–13 never seeds this file. Deleting the
-    /// file afterwards must not resurrect it.
+    /// Seeds `screenshot.json` on macOS 14+ when no screenshot config exists yet.
+    /// macOS 11–13 never seed this file. A hidden tool keeps its file; a deleted
+    /// file is recreated on the next launch.
     static func ensureDefaultScreenshotConfigIfNeeded(
         toolsDirectory: URL = toolsDirectory(),
-        defaults: UserDefaults = .standard,
         isSupported: Bool = ScreenshotAvailability.isSupportedHere
     ) {
         guard isSupported else { return }
-        guard !defaults.bool(forKey: screenshotSeededKey) else { return }
-
-        let fileManager = FileManager.default
-        try? fileManager.createDirectory(at: toolsDirectory, withIntermediateDirectories: true)
-        let existing = (try? fileManager.contentsOfDirectory(
-            at: toolsDirectory,
-            includingPropertiesForKeys: nil
-        )) ?? []
-
-        let alreadyConfigured = existing.contains { url in
-            guard url.pathExtension.lowercased() == "json" else { return false }
-            if url.lastPathComponent == "screenshot.json" { return true }
-            guard let data = try? Data(contentsOf: url),
-                  let root = try? JSONSerialization.jsonObject(with: data),
-                  let object = root as? [String: Any],
-                  let type = object["type"] as? String else { return false }
-            return type == "screenshot"
-        }
-        guard !alreadyConfigured else {
-            defaults.set(true, forKey: screenshotSeededKey)
-            return
-        }
+        try? FileManager.default.createDirectory(at: toolsDirectory, withIntermediateDirectories: true)
+        guard !hasToolConfig(toolsDirectory: toolsDirectory, filename: "screenshot.json", type: "screenshot")
+        else { return }
 
         let config: [String: Any] = [
             "schemaVersion": 1,
@@ -268,46 +215,18 @@ enum ToolConfigLoader {
                 "includeKuroCat": false
             ]
         ]
-        guard let data = try? JSONSerialization.data(
-            withJSONObject: config,
-            options: [.prettyPrinted, .sortedKeys]
-        ) else { return }
-        do {
-            try data.write(to: toolsDirectory.appendingPathComponent("screenshot.json"))
-            defaults.set(true, forKey: screenshotSeededKey)
-        } catch {
-            return
-        }
+        writeDefaultConfig(config, to: toolsDirectory, filename: "screenshot.json")
     }
 
-    /// Creates the default Image Processor tool config once. Existing installs
-    /// upgrade in place: the seed runs even when a `quick-access.json` already
-    /// exists, and the one-time flag stops a deleted or hidden tool from coming
-    /// back on the next launch. Callers gate this to Apple Silicon.
+    /// Creates the default Image Processor tool config when no `imageProcessor`
+    /// config exists yet (callers gate this to Apple Silicon). A hidden tool keeps
+    /// its file; a deleted file is recreated on the next launch.
     static func ensureDefaultImageProcessorIfNeeded(
-        toolsDirectory: URL = ToolConfigLoader.toolsDirectory(),
-        defaults: UserDefaults = .standard
+        toolsDirectory: URL = ToolConfigLoader.toolsDirectory()
     ) {
-        guard !defaults.bool(forKey: imageProcessorSeededKey) else { return }
-
-        let fileManager = FileManager.default
-        try? fileManager.createDirectory(at: toolsDirectory, withIntermediateDirectories: true)
-
-        let existing = (try? fileManager.contentsOfDirectory(
-            at: toolsDirectory,
-            includingPropertiesForKeys: nil
-        ))?.filter { $0.pathExtension.lowercased() == "json" } ?? []
-        let alreadyConfigured = existing.contains { url in
-            if url.lastPathComponent == "image-processor.json" { return true }
-            guard let data = try? Data(contentsOf: url),
-                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-            else { return false }
-            return root["type"] as? String == "imageProcessor"
-        }
-        guard !alreadyConfigured else {
-            defaults.set(true, forKey: imageProcessorSeededKey)
-            return
-        }
+        try? FileManager.default.createDirectory(at: toolsDirectory, withIntermediateDirectories: true)
+        guard !hasToolConfig(toolsDirectory: toolsDirectory, filename: "image-processor.json", type: "imageProcessor")
+        else { return }
 
         let config: [String: Any] = [
             "schemaVersion": 1,
@@ -324,18 +243,7 @@ enum ToolConfigLoader {
                 "outputSuffix": "_compressed"
             ]
         ]
-        guard let data = try? JSONSerialization.data(
-            withJSONObject: config,
-            options: [.prettyPrinted, .sortedKeys]
-        ) else { return }
-        // Only consume the one-time flag once the file really landed, so a
-        // permissions/disk failure is retried on the next launch.
-        do {
-            try data.write(to: toolsDirectory.appendingPathComponent("image-processor.json"))
-            defaults.set(true, forKey: imageProcessorSeededKey)
-        } catch {
-            return
-        }
+        writeDefaultConfig(config, to: toolsDirectory, filename: "image-processor.json")
     }
 
     static func load(directory: URL) -> (configs: [ToolConfig], issues: [ToolLoadIssue]) {
