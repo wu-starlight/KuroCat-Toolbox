@@ -13,6 +13,8 @@ permissions:
 
 jobs:
   build-windows:
+    # 工具箱目前只发布 macOS 产物，打 tag 发版时跳过 Windows；main / PR 仍编译以保证三端同步不腐坏。
+    if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
     runs-on: windows-latest
     permissions:
       actions: read
@@ -195,6 +197,8 @@ jobs:
           path: KuroCat-Toolbox-macOS-universal.zip
 
   build-linux:
+    # 同上：发版只出 macOS，Linux 仅参与 main / PR 的编译回归。
+    if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
     strategy:
       matrix:
         include:
@@ -248,21 +252,15 @@ jobs:
             linux/KuroCat-Toolbox-Linux-${{ matrix.tar_arch }}.tar.gz
 
   release:
-    needs: [ build-windows, build-macos, build-linux ]
+    needs: [ build-macos ]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
       - name: Download release artifacts
         uses: actions/download-artifact@v4
         with:
-          pattern: KuroCat-Toolbox-*
+          name: KuroCat-Toolbox-macOS-universal
           path: dist
-          merge-multiple: true
-
-      - name: Rename and zip Windows binary
-        run: |
-          mv dist/KuroCat.exe dist/KuroCat-Toolbox-Windows-x64.exe
-          (cd dist && zip -q KuroCat-Toolbox-Windows-x64.zip KuroCat-Toolbox-Windows-x64.exe)
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
@@ -270,9 +268,3 @@ jobs:
           generate_release_notes: true
           files: |
             dist/KuroCat-Toolbox-macOS-universal.zip
-            dist/KuroCat-Toolbox-Windows-x64.exe
-            dist/KuroCat-Toolbox-Windows-x64.zip
-            dist/KuroCat-Toolbox-Linux-amd64.deb
-            dist/KuroCat-Toolbox-Linux-x86_64.tar.gz
-            dist/KuroCat-Toolbox-Linux-arm64.deb
-            dist/KuroCat-Toolbox-Linux-arm64.tar.gz
