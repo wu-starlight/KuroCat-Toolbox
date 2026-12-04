@@ -128,6 +128,10 @@ final class ImageProcessorWindowController: NSWindowController, NSWindowDelegate
         label: "com.kurocat.image.window",
         qos: .userInitiated
     )
+    private let ingestQueue = DispatchQueue(
+        label: "com.kurocat.image.ingest",
+        qos: .userInitiated
+    )
 
     private var currentOriginalImage: CGImage?
     private var currentProcessedImage: CGImage?
@@ -228,17 +232,64 @@ final class ImageProcessorWindowController: NSWindowController, NSWindowDelegate
 
     // MARK: Ingest
 
-    func ingestDroppedURLs(_ urls: [URL]) {
-        let files = ImageInputScanner.expandURLs(urls)
-        guard !files.isEmpty else {
+    /// Expands folders and inspects every image off the main thread, then
+    /// applies the batch on the main thread. With `presentWhenReady` the
+    /// window is only shown after the batch is ready, which keeps dropping a
+    /// large folder onto the cat from freezing the animation.
+    func ingestDroppedURLs(
+        _ urls: [URL],
+        presentWhenReady: Bool = false,
+        completion: ((Int) -> Void)? = nil
+    ) {
+        ingestQueue.async { [weak self] in
+            let result = ImageDroppedBatchLoader.inspect(urls)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if result.items.isEmpty {
+                    // The cat entry reports this itself; avoid a duplicate toast.
+                    if !presentWhenReady {
+                        self.toast(L(
+                            "没有找到可处理的图片",
+                            "No supported images were found",
+                            "Поддерживаемые изображения не найдены"
+                        ))
+                    }
+                    completion?(0)
+                    return
+                }
+                if presentWhenReady { self.presentWindow() }
+                self.applyPrepared(result)
+                completion?(result.items.count)
+            }
+        }
+    }
+
+    private func applyPrepared(_ result: ImageDroppedBatchLoader.Result) {
+        let added = coordinator.addPreparedItems(result.items)
+        guard !added.isEmpty else {
             toast(L(
-                "没有找到可处理的图片",
-                "No supported images were found",
-                "Поддерживаемые изображения не найдены"
+                "无法添加这些图片",
+                "These images could not be added",
+                "Не удалось добавить эти изображения"
             ))
+            refreshQueueUI()
             return
         }
-        ingest(sources: files.map { ImageInputSource.file($0) })
+
+        // Show the newest image the user just added.
+        if let last = added.last {
+            coordinator.select(id: last.id)
+        }
+        refreshQueueUI()
+        loadActiveImage()
+
+        if result.failures > 0 {
+            toast(L(
+                "已添加 \(added.count) 张，\(result.failures) 张无法读取",
+                "Added \(added.count); \(result.failures) could not be read",
+                "Добавлено \(added.count); \(result.failures) не удалось прочитать"
+            ))
+        }
     }
 
     private func ingest(sources: [ImageInputSource]) {

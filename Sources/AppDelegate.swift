@@ -146,6 +146,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         catView.onDropSkinFiles = { [weak self] urls in
             for url in urls { self?.importDroppedFile(from: url) }
         }
+        catView.canAcceptImageDrop = {
+            #if arch(arm64) && KURO_HAS_IMAGE_CORE
+            guard CatSettings.shared.toolsEnabled else { return false }
+            return ToolRegistry.shared.activeTools.contains { tool in
+                tool is ImageProcessorTool && !ToolPreferences.shared.isHidden(tool.id)
+            }
+            #else
+            return false
+            #endif
+        }
+        catView.onDropImageFiles = { [weak self] urls in
+            #if arch(arm64) && KURO_HAS_IMAGE_CORE
+            DispatchQueue.main.async { [weak self] in
+                self?.handleImageDropOnCat(urls)
+            }
+            #endif
+        }
 
         // Wire dual-layer InputEngine -> CatPhysics
         let engine = InputEngine.shared
@@ -1977,6 +1994,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         dressingRoom?.refresh()
         settingsWindow?.refresh()
     }
+
+    // MARK: - Image drops on the cat (arm64 only)
+
+    #if arch(arm64) && KURO_HAS_IMAGE_CORE
+    /// Loads a drop on the cat in the background and opens (or fronts) the
+    /// image processor window once the batch is ready.
+    private func handleImageDropOnCat(_ urls: [URL]) {
+        // Shown before the window appears; folder expansion and metadata
+        // inspection run off the main thread.
+        overlayWindow.catView.showToast(text: L(
+            "正在加载图片…",
+            "Loading images…",
+            "Загрузка изображений…"
+        ))
+
+        // Re-resolve at drop time: the tool may have been disabled or hidden
+        // after `canAcceptImageDrop` approved the drag.
+        guard let tool = ToolRegistry.shared.activeTools
+            .compactMap({ $0 as? ImageProcessorTool })
+            .first(where: { !ToolPreferences.shared.isHidden($0.id) })
+        else { return }
+
+        tool.handleDroppedFilesWhenReady(urls, from: .screen(NSEvent.mouseLocation)) { [weak self] count in
+            guard let self else { return }
+            if count == 0 {
+                self.overlayWindow.catView.showToast(text: L(
+                    "没有找到可处理的图片",
+                    "No processable images found",
+                    "Не найдено изображений для обработки"
+                ))
+            } else {
+                self.overlayWindow.catView.showToast(text: L(
+                    "收到！正在打开图片处理工具",
+                    "Got it! Opening Image Processor",
+                    "Принято! Открываю обработку изображений"
+                ))
+            }
+        }
+    }
+    #endif
 
     // MARK: - Imported skins (换装间)
 

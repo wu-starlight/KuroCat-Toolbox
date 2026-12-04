@@ -85,6 +85,33 @@ final class ImageQueueItem {
     }
 }
 
+// MARK: - Dropped batch loader
+
+/// Expands dropped URLs and inspects metadata without touching the coordinator.
+/// Safe to run on a background queue so a large folder never blocks the cat.
+enum ImageDroppedBatchLoader {
+    struct Result {
+        let items: [ImageQueueItem]
+        let failures: Int
+    }
+
+    static func inspect(_ urls: [URL]) -> Result {
+        let files = ImageInputScanner.expandURLs(urls)
+        var items: [ImageQueueItem] = []
+        var failures = 0
+        for file in files {
+            let source = ImageInputSource.file(file)
+            do {
+                let metadata = try ImageCodecBridge.inspectMetadata(from: source)
+                items.append(ImageQueueItem(source: source, metadata: metadata))
+            } catch {
+                failures += 1
+            }
+        }
+        return Result(items: items, failures: failures)
+    }
+}
+
 // MARK: - Batch summary
 
 struct BatchExportFailure: Equatable {
@@ -204,6 +231,18 @@ final class ImageJobCoordinator {
         if !hadSelection, selectFirst, let first = inspected.first {
             select(id: first.id)
         }
+    }
+
+    /// Appends items whose metadata was already inspected off the main thread.
+    @discardableResult
+    func addPreparedItems(_ prepared: [ImageQueueItem], selectFirst: Bool = false) -> [ImageQueueItem] {
+        guard !prepared.isEmpty else { return [] }
+        let hadSelection = selectedID != nil
+        items.append(contentsOf: prepared)
+        if !hadSelection, selectFirst, let first = prepared.first {
+            select(id: first.id)
+        }
+        return prepared
     }
 
     func select(id: UUID?) {
